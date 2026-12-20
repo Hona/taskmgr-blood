@@ -6189,7 +6189,9 @@ static void sample_tick_ex(bool fast_start) {
         sample_gpus(b);
     } else {
         g_s.proc_gpu_count = 0;
-        b->gpu_count = 0;
+        uint32_t ng = g_s.gpu_count < TM_MAX_GPUS ? g_s.gpu_count : TM_MAX_GPUS;
+        b->gpu_count = ng;
+        for (uint32_t gi = 0; gi < ng; gi++) b->gpus[gi] = g_s.gpu_defs[gi];
         b->gpu_total_pct = 0.0;
     }
     sample_processes(b, dt, valid_dt, total_phys, ep, fast_start);

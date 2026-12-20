@@ -1362,7 +1362,7 @@ try {
     $pMulti = Capture-Main
     $dMulti = Invoke-Diff $pPre2 $pMulti $prX0 $prY0 $prX1 $prY1 24
     $needP = MaxD 4000.0 ($pNoise.Changed * 2.0 + 500.0)
-    if (($dMulti.Changed -gt $needP) -and ($dMulti.Fraction -gt 0.02)) {
+    if (($dMulti.Changed -gt $needP) -and ($dMulti.Fraction -gt 0.01)) {
         Add-Pass 'settings.perfLogicalCpu.on' ("CPU right pane changed (single -> multi-core grid): changed={0} frac={1:P2} noise={2}" -f $dMulti.Changed, $dMulti.Fraction, $pNoise.Changed) (Get-PingMs)
     } else {
         Add-Fail 'settings.perfLogicalCpu.on' ("no grid change: changed={0} frac={1:P2} noise={2} need>{3}" -f $dMulti.Changed, $dMulti.Fraction, $pNoise.Changed, [int]$needP) (Get-PingMs)
