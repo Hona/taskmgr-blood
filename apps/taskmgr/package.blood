@@ -1,0 +1,33 @@
+Package {
+    name: "taskmgr"
+    entry: "taskmgr.main"
+    deps: [
+        Dep { name: "abi", allow_ffi: true },
+        Dep { name: "ui_tokens" },
+        Dep { name: "ui", allow_ffi: true },
+    ]
+    ffi: .Some { value: Ffi {
+        symbols: ["tm_*"]
+        windows: Link {
+            c_sources: ["c/tm_sys.c", "c/tm_meta.c", "c/tm_actions.c", "c/tm_win.c"]
+            include_dirs: ["c"]
+            c_flags: ["-std=c23", "-Oz", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE", "-DCOBJMACROS", "-Wno-unused-parameter"]
+            libs: [
+                "ntdll",
+                "user32",
+                "gdi32",
+                "dwmapi",
+                "comctl32",
+                "comdlg32",
+                "shell32",
+                "advapi32",
+                "ole32",
+                "iphlpapi",
+                "ws2_32",
+                "wtsapi32",
+                "version",
+                "powrprof",
+            ]
+        }
+    } }
+}

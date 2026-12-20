@@ -1,0 +1,280 @@
+namespace taskmgr
+
+// ---- Settings (Windows 11 25H2 Fluent 2 SettingsExpander cards) ----
+
+const SET_CMD_BAR_H: f32 = 50.0
+const SET_SCROLL_PAD_TOP: f32 = 18.0
+const SET_SCROLL_PAD_LEFT: f32 = 28.0
+const SET_SEC_GAP: f32 = 12.0
+const SET_HDR_H: f32 = 24.0
+const SET_CARD_GAP: f32 = 4.0
+const SET_CARD_PADX: f32 = 16.0
+const SET_CARD_PADY: f32 = 10.0
+const SET_CARD_TITLE_H: f32 = 20.0
+const SET_CARD_ROW_GAP: f32 = 2.0
+const SET_ROW_H: f32 = 30.0
+const SET_CHECK_H: f32 = 30.0
+const SET_DD_W: f32 = 160.0
+const SET_ABOUT_T_H: f32 = 22.0
+const SET_ABOUT_L_H: f32 = 17.0
+
+priv fn set_clamp_f32(x: f32, lo: f32, hi: f32) -> f32 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+priv fn set_content_w(s: App) -> f32 {
+    set_clamp_f32(card_w(s) - 56.0, 320.0, 780.0)
+}
+
+priv fn set_card_x(s: App) -> f32 {
+    rail_w(s) + SET_SCROLL_PAD_LEFT
+}
+
+priv fn set_dd_x(s: App) -> f32 {
+    set_card_x(s) + set_content_w(s) - SET_CARD_PADX - SET_DD_W
+}
+
+priv fn set_hov_rect(s: App, y: f32, h: f32) -> bool {
+    let x0: f32 = set_card_x(s) + SET_CARD_PADX
+    let x1: f32 = set_card_x(s) + set_content_w(s) - SET_CARD_PADX
+    s.mouse_x >= x0 && s.mouse_x < x1 && s.mouse_y >= y && s.mouse_y < y + h
+}
+
+priv fn set_hov_dd(s: App, y: f32) -> bool {
+    let x0: f32 = set_dd_x(s)
+    s.mouse_x >= x0 && s.mouse_x < x0 + SET_DD_W && s.mouse_y >= y && s.mouse_y < y + SET_ROW_H
+}
+
+priv fn set_f_label() -> ui.Font { ui.Font.sized(13.0, ui.FACE_REGULAR) }
+priv fn set_f_card_title() -> ui.Font { ui.Font.sized(13.0, ui.FACE_SEMIBOLD) }
+priv fn set_f_section() -> ui.Font { ui.Font.sized(14.0, ui.FACE_SEMIBOLD) }
+priv fn set_f_about_title() -> ui.Font { ui.Font.sized(14.0, ui.FACE_SEMIBOLD) }
+priv fn set_f_about_body() -> ui.Font { ui.Font.sized(12.0, ui.FACE_REGULAR) }
+priv fn set_f_about_small() -> ui.Font { ui.Font.sized(11.5, ui.FACE_REGULAR) }
+
+priv fn set_tab_label(tab: u32) -> str {
+    match tab {
+        0u32 => "Processes",
+        1u32 => "Performance",
+        2u32 => "App history",
+        3u32 => "Startup apps",
+        4u32 => "Users",
+        5u32 => "Details",
+        6u32 => "Services",
+        _ => "Processes",
+    }
+}
+
+priv fn set_speed_label(ms: i64) -> str {
+    match ms {
+        500i64 => "High",
+        1000i64 => "Normal",
+        4000i64 => "Low",
+        0i64 => "Paused",
+        _ => "Normal",
+    }
+}
+
+priv fn set_open_card(mut v: ui.View<Msg>, key: str, w: f32) -> ui.Group {
+    v.open_col(key, ui.Box {
+        w: .Fixed { pt: w },
+        h: .Hug,
+        bg: c_setting_card(),
+        border_w: 1.0,
+        border_color: c_setting_bdr(),
+        radius: 4.0,
+        pad: ui.Insets.xy(SET_CARD_PADX, SET_CARD_PADY),
+        gap: SET_CARD_ROW_GAP,
+        align: .Start,
+    })
+}
+
+priv fn set_section_header(mut v: ui.View<Msg>, key: str, label: str) {
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: SET_HDR_H }, align: .Center }, |mut v| {
+        draw_txt(mut v, "t", label, set_f_section(), c_text())
+    })
+}
+
+priv fn set_card_title(mut v: ui.View<Msg>, key: str, label: str) {
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: SET_CARD_TITLE_H }, align: .Center }, |mut v| {
+        draw_txt(mut v, "ttl", label, set_f_card_title(), c_text())
+    })
+}
+
+priv fn set_check_visual(mut v: ui.View<Msg>, key: str, checked: bool) {
+    if checked {
+        v.stack(key, ui.Box {
+            w: .Fixed { pt: 18.0 },
+            h: .Fixed { pt: 18.0 },
+            radius: 3.0,
+            bg: c_accent(),
+            border_w: 1.0,
+            border_color: c_accent(),
+            align: .Center,
+        }, |mut v| {
+            draw_glyph(mut v, "ck", IC_CHECK, 18.0, 11.0, rgb(0x000000u32))
+        })
+    } else {
+        v.stack(key, ui.Box {
+            w: .Fixed { pt: 18.0 },
+            h: .Fixed { pt: 18.0 },
+            radius: 3.0,
+            bg: c_input_bg(),
+            border_w: 1.0,
+            border_color: rgb(0x808080u32),
+        }, |mut v| {})
+    }
+}
+
+priv fn set_checkbox(mut v: ui.View<Msg>, key: str, label: str, checked: bool, hovered: bool, move msg: Msg) {
+    let bgc: ui.Color = if hovered { rgb(0x2B2B2Bu32) } else { ui.Color.clear() }
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed { pt: SET_CHECK_H }, radius: 4.0, bg: bgc }, |mut v| {
+        v.row("in", ui.Box { w: .Fill, h: .Fill, gap: 10.0, align: .Center }, |mut v| {
+            set_check_visual(mut v, "cb", checked)
+            draw_txt(mut v, "lb", label, set_f_label(), c_text())
+        })
+        v.button_box("hit", "", .Fill, .Fill, f_small(), move msg)
+        v.style(ui.Style { fill_color: .Some(ui.Color.clear()), border_w: 0.0, border_color: .Some(ui.Color.clear()) })
+    })
+}
+
+priv fn set_dropdown(mut v: ui.View<Msg>, key: str, label: str, hovered: bool, x_hint: f32, y_hint: f32, menu_kind: MenuKind) {
+    let bgc: ui.Color = if hovered { rgb(0x343434u32) } else { c_btn_bg() }
+    let bdc: ui.Color = if hovered { rgb(0x454545u32) } else { c_btn_border() }
+    let chev_ink: ui.Color = if hovered { c_text() } else { c_text_muted() }
+    v.stack(key, ui.Box {
+        w: .Fixed { pt: SET_DD_W },
+        h: .Fixed { pt: SET_ROW_H },
+        radius: 4.0,
+        bg: bgc,
+        border_w: 1.0,
+        border_color: bdc,
+    }, |mut v| {
+        v.row("in", ui.Box {
+            w: .Fill,
+            h: .Fill,
+            pad: ui.Insets { left: 10.0, top: 0.0, right: 8.0, bottom: 0.0 },
+            gap: 4.0,
+            align: .Center,
+        }, |mut v| {
+            draw_txt_fill(mut v, "val", label, f_cmd(), c_text())
+            draw_glyph(mut v, "chev", IC_CHEV_DOWN, 12.0, 10.0, chev_ink)
+        })
+        v.button_box("hit", "", .Fill, .Fill, f_cmd(), Msg.OpenMenu { kind: menu_kind, x: x_hint, y: y_hint, pid: 0u64, idx: 0u32, text: "" })
+        v.style(ui.Style { fill_color: .Some(ui.Color.clear()), border_w: 0.0, border_color: .Some(ui.Color.clear()) })
+    })
+}
+
+pub fn draw_settings(s: App, mut v: ui.View<Msg>) {
+    let cw: f32 = set_content_w(s)
+    let dd_x: f32 = set_dd_x(s)
+    let top0: f32 = TITLEBAR_H + SET_CMD_BAR_H + SET_SCROLL_PAD_TOP
+    let h_dd_card: f32 = SET_CARD_PADY * 2.0 + SET_ROW_H
+    let h_win: f32 = SET_CARD_PADY * 2.0 + SET_CARD_TITLE_H + 3.0 * SET_CHECK_H + 3.0 * SET_CARD_ROW_GAP
+    let h_proc: f32 = SET_CARD_PADY * 2.0 + SET_CARD_TITLE_H + 4.0 * SET_CHECK_H + 4.0 * SET_CARD_ROW_GAP
+    let h_perf: f32 = SET_CARD_PADY * 2.0 + SET_CARD_TITLE_H + 2.0 * SET_CHECK_H + 2.0 * SET_CARD_ROW_GAP
+
+    // Exact flow geometry (sync with card layouts below) for hover tints + dropdown anchors.
+    let y_c_start: f32 = top0 + SET_HDR_H + SET_CARD_GAP
+    let y_dd_start: f32 = y_c_start + SET_CARD_PADY
+    let y_a_start: f32 = y_dd_start + SET_ROW_H + 4.0
+    let y_c_speed: f32 = y_c_start + h_dd_card + SET_CARD_GAP
+    let y_dd_speed: f32 = y_c_speed + SET_CARD_PADY
+    let y_a_speed: f32 = y_dd_speed + SET_ROW_H + 4.0
+    let y_c_win: f32 = y_c_speed + h_dd_card + SET_CARD_GAP
+    let y_win_cb0: f32 = y_c_win + SET_CARD_PADY + SET_CARD_TITLE_H + SET_CARD_ROW_GAP
+    let y_win_cb1: f32 = y_win_cb0 + SET_CHECK_H + SET_CARD_ROW_GAP
+    let y_win_cb2: f32 = y_win_cb1 + SET_CHECK_H + SET_CARD_ROW_GAP
+    let y_s2: f32 = y_c_win + h_win + SET_SEC_GAP
+    let y_c_proc: f32 = y_s2 + SET_HDR_H + SET_CARD_GAP
+    let y_proc_cb0: f32 = y_c_proc + SET_CARD_PADY + SET_CARD_TITLE_H + SET_CARD_ROW_GAP
+    let y_proc_cb1: f32 = y_proc_cb0 + SET_CHECK_H + SET_CARD_ROW_GAP
+    let y_proc_cb2: f32 = y_proc_cb1 + SET_CHECK_H + SET_CARD_ROW_GAP
+    let y_proc_cb3: f32 = y_proc_cb2 + SET_CHECK_H + SET_CARD_ROW_GAP
+    let y_c_perf: f32 = y_c_proc + h_proc + SET_CARD_GAP
+    let y_perf_cb0: f32 = y_c_perf + SET_CARD_PADY + SET_CARD_TITLE_H + SET_CARD_ROW_GAP
+    let y_perf_cb1: f32 = y_perf_cb0 + SET_CHECK_H + SET_CARD_ROW_GAP
+
+    let hv_dd_start: bool = set_hov_dd(s, y_dd_start)
+    let hv_dd_speed: bool = set_hov_dd(s, y_dd_speed)
+    let hv_win0: bool = set_hov_rect(s, y_win_cb0, SET_CHECK_H)
+    let hv_win1: bool = set_hov_rect(s, y_win_cb1, SET_CHECK_H)
+    let hv_win2: bool = set_hov_rect(s, y_win_cb2, SET_CHECK_H)
+    let hv_proc0: bool = set_hov_rect(s, y_proc_cb0, SET_CHECK_H)
+    let hv_proc1: bool = set_hov_rect(s, y_proc_cb1, SET_CHECK_H)
+    let hv_proc2: bool = set_hov_rect(s, y_proc_cb2, SET_CHECK_H)
+    let hv_proc3: bool = set_hov_rect(s, y_proc_cb3, SET_CHECK_H)
+    let hv_perf0: bool = set_hov_rect(s, y_perf_cb0, SET_CHECK_H)
+    let hv_perf1: bool = set_hov_rect(s, y_perf_cb1, SET_CHECK_H)
+
+    let start_lbl: str = set_tab_label(s.default_tab)
+    let spd_lbl: str = set_speed_label(s.update_speed_ms)
+    let g_page = v.open_col("set_page", ui.Box { w: .Fill, h: .Fill })
+    draw_cmd_bar(mut v, "set_cmd", "Settings", |mut v| {})
+    let g_sc = v.open_scroll("set_sc", ui.Box {
+        w: .Fill,
+        h: .Fill,
+        pad: ui.Insets { left: SET_SCROLL_PAD_LEFT, top: SET_SCROLL_PAD_TOP, right: SET_SCROLL_PAD_LEFT, bottom: 28.0 },
+        gap: SET_SEC_GAP,
+    })
+    let g_s1 = v.open_col("sec_general", ui.Box { w: .Fixed { pt: cw }, h: .Hug, gap: SET_CARD_GAP, align: .Start })
+    set_section_header(mut v, "hdr", "General")
+    let g_c1 = set_open_card(mut v, "card_start", cw)
+    v.row("row", ui.Box { w: .Fill, h: .Fixed { pt: SET_ROW_H }, gap: 16.0, align: .Center }, |mut v| {
+        draw_txt(mut v, "lb", "Default start page", set_f_label(), c_text())
+        v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+        set_dropdown(mut v, "dd", start_lbl, hv_dd_start, dd_x, y_a_start, MenuKind.SettingsStartPage)
+    })
+    v.end(move g_c1)
+    let g_c2 = set_open_card(mut v, "card_speed", cw)
+    v.row("row", ui.Box { w: .Fill, h: .Fixed { pt: SET_ROW_H }, gap: 16.0, align: .Center }, |mut v| {
+        draw_txt(mut v, "lb", "Real-time update speed", set_f_label(), c_text())
+        v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+        set_dropdown(mut v, "dd", spd_lbl, hv_dd_speed, dd_x, y_a_speed, MenuKind.SettingsSpeed)
+    })
+    v.end(move g_c2)
+    let g_c3 = set_open_card(mut v, "card_win", cw)
+    set_card_title(mut v, "ttl", "Window management")
+    set_checkbox(mut v, "cb_top", "Always on top", s.always_on_top, hv_win0, Msg.ToggleAlwaysOnTop)
+    set_checkbox(mut v, "cb_minuse", "Minimize on use", s.min_on_use, hv_win1, Msg.ToggleMinOnUse)
+    set_checkbox(mut v, "cb_hidemin", "Hide when minimized", s.hide_min, hv_win2, Msg.ToggleHideMin)
+    v.end(move g_c3)
+    v.end(move g_s1)
+
+    let g_s2 = v.open_col("sec_proc", ui.Box { w: .Fixed { pt: cw }, h: .Hug, gap: SET_CARD_GAP, align: .Start })
+    set_section_header(mut v, "hdr", "Process list & Performance options")
+    let g_c4 = set_open_card(mut v, "card_proc", cw)
+    set_card_title(mut v, "ttl", "Processes & Users")
+    set_checkbox(mut v, "cb_group", "Group by type", s.group_by_type, hv_proc0, Msg.ToggleGroupByType)
+    set_checkbox(mut v, "cb_hist", "Show history for all processes", s.show_all_hist, hv_proc1, Msg.ToggleShowAllHist)
+    set_checkbox(mut v, "cb_user", "Show full account name", s.show_full_user, hv_proc2, Msg.ToggleShowFullUser)
+    set_checkbox(mut v, "cb_vals", "Show values instead of percentages", s.show_values, hv_proc3, Msg.ToggleShowValues)
+    v.end(move g_c4)
+    let g_c5 = set_open_card(mut v, "card_perf", cw)
+    set_card_title(mut v, "ttl", "Performance graphs")
+    set_checkbox(mut v, "cb_logical", "Show logical processors on CPU graph", s.show_logical_cpu, hv_perf0, Msg.ToggleLogicalCpu)
+    set_checkbox(mut v, "cb_kernel", "Show kernel times on CPU graph", s.show_kernel_times, hv_perf1, Msg.ToggleKernelTimes)
+    v.end(move g_c5)
+    v.end(move g_s2)
+
+    let g_s3 = v.open_col("sec_about", ui.Box { w: .Fixed { pt: cw }, h: .Hug, gap: SET_CARD_GAP, align: .Start })
+    set_section_header(mut v, "hdr", "About Task Manager")
+    let g_c6 = set_open_card(mut v, "card_about", cw)
+    v.row("ab_t", ui.Box { w: .Fill, h: .Fixed { pt: SET_ABOUT_T_H }, align: .Center }, |mut v| {
+        draw_txt(mut v, "t1", "Task Manager", set_f_about_title(), c_text())
+    })
+    v.row("ab_os", ui.Box { w: .Fill, h: .Fixed { pt: SET_ABOUT_L_H }, align: .Center }, |mut v| {
+        draw_txt_fill(mut v, "os", s.snap.os_ver, set_f_about_body(), c_text_muted())
+    })
+    v.row("ab_d1", ui.Box { w: .Fill, h: .Fixed { pt: SET_ABOUT_L_H }, align: .Center }, |mut v| {
+        draw_txt_fill(mut v, "d1", "Blood native UI (pkg/ui \u{00B7} D3D12 \u{00B7} DirectWrite \u{00B7} DirectComposition Mica)", set_f_about_body(), c_text_muted())
+    })
+    v.row("ab_d2", ui.Box { w: .Fill, h: .Fixed { pt: SET_ABOUT_L_H }, align: .Center }, |mut v| {
+        draw_txt_fill(mut v, "d2", "Single standalone binary \u{00B7} Zero external DLLs \u{00B7} Direct NT/Win32 telemetry", set_f_about_small(), rgb(0x888888u32))
+    })
+    v.end(move g_c6)
+    v.end(move g_s3)
+
+    v.end(move g_sc)
+    v.end(move g_page)
+}

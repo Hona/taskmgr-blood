@@ -1,0 +1,266 @@
+namespace taskmgr
+
+// ════════════════════════════════════════════════════════════════════════════
+// processes.blood — Processes tab (Windows 11 25H2 factory-default layout)
+//
+//   Command bar: "Processes"  [Run new task] | [End task] [Efficiency mode] [...]
+//   Two-line header: Name | Status | 0% CPU | 0% Memory | 0% Disk | 0% Network
+//   Virtualized rows: section headers (Apps / Background processes) + group/child
+//   rows with heat-mapped metric columns and a thin overlay scrollbar.
+// ════════════════════════════════════════════════════════════════════════════
+
+// Layout column widths (compensated for the 1 pt vertical divider children so
+// the visual divider marks land on the exact factory-default pixel positions).
+const PR_C_NAME: f32   = 233.0
+const PR_C_STATUS: f32 = 119.0
+const PR_C_CPU: f32    = 71.67
+const PR_C_MEM: f32    = 71.67
+const PR_C_DISK: f32   = 71.67
+const PR_C_NET: f32    = 71.67
+
+priv fn pr_max(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+priv fn pr_clamp(x: f32, lo: f32, hi: f32) -> f32 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+// Top centered sort chevron slot for a header cell.
+priv fn pr_hdr_chev<Msg>(mut v: ui.View<Msg>, slot_h: f32, sorted: bool, sort_asc: bool) {
+    v.row("chev", ui.Box { w: .Fill, h: .Fixed { pt: slot_h }, align: .Center }, |mut v| {
+        if sorted {
+            let ch: str = if sort_asc { IC_CHEV_UP } else { IC_CHEV_DOWN }
+            v.spacer("c0", .Fill, .Fixed { pt: 1.0 })
+            draw_glyph(mut v, "ci", ch, slot_h, 10.0, c_text_muted())
+            v.spacer("c1", .Fill, .Fixed { pt: 1.0 })
+        }
+    })
+}
+
+// Left-aligned single-line column header (Name, Status).
+priv fn draw_proc_text_hdr(mut v: ui.View<Msg>, key: str, label: str, col_idx: u32, w: f32, sort_col: u32, sort_asc: bool, pad_l: f32) {
+    let sorted: bool = sort_col == col_idx
+    let bg: ui.Color = if sorted { c_hdr_sorted() } else { c_card_bg() }
+    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fill, bg: bg }, |mut v| {
+        v.col("in", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: pad_l, top: 4.0, right: 8.0, bottom: 4.5 } }, |mut v| {
+            pr_hdr_chev(mut v, 12.0, sorted, sort_asc)
+            v.spacer("sp", .Fixed { pt: 1.0 }, .Fill)
+            draw_txt(mut v, "lb", label, f_hdr_sub_l(), c_text_soft())
+        })
+        if sorted {
+            v.row("bd", ui.Box { w: .Fill, h: .Fill, border_w: 1.0, border_color: c_hdr_focus_bdr() }, |mut v| {})
+        }
+        draw_hit_overlay(mut v, "hit", Msg.ProcSort { col: col_idx })
+    })
+}
+
+// Right-aligned two-line metric column header (big total % over column name).
+priv fn draw_proc_metric_hdr(mut v: ui.View<Msg>, key: str, big_val: str, label: str, col_idx: u32, w: f32, sort_col: u32, sort_asc: bool) {
+    let sorted: bool = sort_col == col_idx
+    let bg: ui.Color = if sorted { c_hdr_sorted() } else { c_card_bg() }
+    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fill, bg: bg }, |mut v| {
+        v.col("in", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 6.0, top: 2.0, right: 6.5, bottom: 4.5 } }, |mut v| {
+            pr_hdr_chev(mut v, 9.0, sorted, sort_asc)
+            draw_txt_fill(mut v, "big", big_val, f_hdr_big(), c_text())
+            v.spacer("sp", .Fixed { pt: 1.0 }, .Fill)
+            draw_txt_fill(mut v, "lb", label, f_hdr_sub_r(), c_text_muted())
+        })
+        if sorted {
+            v.row("bd", ui.Box { w: .Fill, h: .Fill, border_w: 1.0, border_color: c_hdr_focus_bdr() }, |mut v| {})
+        }
+        draw_hit_overlay(mut v, "hit", Msg.ProcSort { col: col_idx })
+    })
+}
+
+pub fn draw_processes(s: App, mut v: ui.View<Msg>) {
+    let has_sel: bool = s.proc_sel_pid != 0u64
+    let sel_pid: u64 = s.proc_sel_pid
+    let sel_eff: bool = s.proc_sel_eff
+    let sel_grp: u64 = s.proc_sel_grp
+    let sel_group_cc: i64 = proc_selected_group_count(s)
+    let sel_multi_grp: bool = sel_group_cc > 1i64
+    let win_w: f32 = s.win_w
+    let win_h: f32 = s.win_h
+    let sc: u32 = s.proc_sort_col
+    let sa: bool = s.proc_sort_asc
+    let hdr_cpu: str = s.snap.hdr_cpu
+    let hdr_mem: str = s.snap.hdr_mem
+    let hdr_disk: str = s.snap.hdr_disk
+    let hdr_net: str = s.snap.hdr_net
+    let list_top: f32 = TITLEBAR_H + CMDBAR_H + PROC_HDR_H + 2.0
+    let list_h: f32 = win_h - list_top
+    let total_rows: u32 = s.snap.proc_total_rows
+    let first_row: u32 = s.snap.proc_first
+    let nrows: u64 = s.snap.procs.len()
+    // Matches main.blood refresh_procs: visible_rows_for(win_h - TITLEBAR_H - CMDBAR_H - PROC_HDR_H, PROC_ROW_H)
+    let vis_rows: u32 = visible_rows_for(list_h + 2.0, PROC_ROW_H)
+    let card_x: f32 = rail_w(s)
+    let mx: f32 = s.mouse_x
+    let my: f32 = s.mouse_y
+
+    v.col("proc_root", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+        // ── Command bar ──────────────────────────────────────────────────────
+        draw_cmd_bar(mut v, "proc_cmd", "Processes", |mut v| {
+            draw_cmd_btn(mut v, "run", IC_RUN_TASK, "Run new task", true, Msg.OpenModal { kind: ModalKind.RunNewTask, pid: 0u64, title: "Create new task" })
+            draw_vline(mut v, "sep1", 31.0, c_divider())
+            let end_msg: Msg = if sel_multi_grp { Msg.EndGroup { group_id: sel_grp } } else { Msg.EndTask { pid: sel_pid } }
+            let eff_msg: Msg = if sel_multi_grp { Msg.ToggleEfficiencyGroup { group_id: sel_grp } } else { Msg.ToggleEfficiency { pid: sel_pid, on: !sel_eff } }
+            draw_cmd_btn(mut v, "end", IC_END_TASK, "End task", has_sel, end_msg)
+            draw_cmd_btn(mut v, "eff", IC_LEAF, "Efficiency mode", has_sel, eff_msg)
+            draw_cmd_btn_pt(mut v, "more", IC_MORE, "", true, 19.5, Msg.OpenMenu { kind: MenuKind.ProcMore, x: win_w - 220.0, y: TITLEBAR_H + CMDBAR_H - 4.0, pid: sel_pid, idx: 0u32, text: "" })
+        })
+        // ── Two-line column header ───────────────────────────────────────────
+        v.row("proc_hdr", ui.Box { w: .Fill, h: .Fixed { pt: PROC_HDR_H }, bg: c_card_bg() }, |mut v| {
+            draw_proc_text_hdr(mut v, "h_name", "Name", 0u32, PR_C_NAME, sc, sa, 18.0)
+            draw_vline_fill(mut v, "hv1", c_col_vline_soft())
+            draw_proc_text_hdr(mut v, "h_status", "Status", 1u32, PR_C_STATUS, sc, sa, 3.5)
+            draw_vline_fill(mut v, "hv2", c_col_vline_soft())
+            draw_proc_metric_hdr(mut v, "h_cpu", hdr_cpu, "CPU", 2u32, PR_C_CPU, sc, sa)
+            draw_vline_fill(mut v, "hv3", c_col_vline())
+            draw_proc_metric_hdr(mut v, "h_mem", hdr_mem, "Memory", 3u32, PR_C_MEM, sc, sa)
+            draw_vline_fill(mut v, "hv4", c_col_vline())
+            draw_proc_metric_hdr(mut v, "h_disk", hdr_disk, "Disk", 4u32, PR_C_DISK, sc, sa)
+            draw_vline_fill(mut v, "hv5", c_col_vline())
+            draw_proc_metric_hdr(mut v, "h_net", hdr_net, "Network", 5u32, PR_C_NET, sc, sa)
+            draw_vline_fill(mut v, "hv6", c_col_vline())
+            v.row("h_tail", ui.Box { w: .Fill, h: .Fill, bg: c_card_bg() }, |mut v| {})
+        })
+        draw_hline(mut v, "proc_hdr_div", c_divider())
+        // ── Virtualized rows + thin overlay scrollbar gutter ─────────────────
+        v.stack("proc_body", ui.Box { w: .Fill, h: .Fill, clip: true }, |mut v| {
+            v.row("proc_body_row", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+                v.col("proc_rows", ui.Box { w: .Fill, h: .Fill, clip: true }, |mut v| {
+                    let y: f32 = list_top
+                    for i in 0u64..nrows {
+                        let row: ProcRow = s.snap.procs[i].clone()
+                        let ry: f32 = y
+                        if row.kind == 0i64 {
+                            // Section header ("Apps (2)", "Background processes (66)"):
+                            // column divider lines run continuously through the row.
+                            v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: PROC_SEC_H }, bg: c_card_bg(), align: .Center }, |mut v| {
+                                v.row("c_name", ui.Box { w: .Fixed { pt: PR_C_NAME }, h: .Fill, bg: c_card_bg(), pad: ui.Insets { left: 18.0, top: 8.0, right: 6.0, bottom: 0.0 }, align: .Center, clip: true }, |mut v| {
+                                    draw_txt_fill(mut v, "st", row.sec_title, f_section(), c_text())
+                                })
+                                draw_vline_fill(mut v, "sv1", c_col_vline_soft())
+                                v.row("c_st", ui.Box { w: .Fixed { pt: PR_C_STATUS }, h: .Fill, bg: c_card_bg() }, |mut v| {})
+                                draw_vline_fill(mut v, "sv2", c_col_vline_soft())
+                                v.row("c_cpu", ui.Box { w: .Fixed { pt: PR_C_CPU }, h: .Fill, bg: c_card_bg() }, |mut v| {})
+                                draw_vline_fill(mut v, "sv3", c_col_vline())
+                                v.row("c_mem", ui.Box { w: .Fixed { pt: PR_C_MEM }, h: .Fill, bg: c_card_bg() }, |mut v| {})
+                                draw_vline_fill(mut v, "sv4", c_col_vline())
+                                v.row("c_dsk", ui.Box { w: .Fixed { pt: PR_C_DISK }, h: .Fill, bg: c_card_bg() }, |mut v| {})
+                                draw_vline_fill(mut v, "sv5", c_col_vline())
+                                v.row("c_net", ui.Box { w: .Fixed { pt: PR_C_NET }, h: .Fill, bg: c_card_bg() }, |mut v| {})
+                                draw_vline_fill(mut v, "sv6", c_col_vline())
+                                v.row("c_tail", ui.Box { w: .Fill, h: .Fill, bg: c_card_bg() }, |mut v| {})
+                            })
+                            y = y + PROC_SEC_H
+                        } else {
+                            let abs_idx: u32 = first_row + i.to_u32()
+                            let selected: bool = row.pid != 0u64 && row.pid == sel_pid
+                            let hovered: bool = mx >= card_x && mx < win_w && my >= ry && my < ry + PROC_ROW_H
+                            let base_bg: ui.Color = if selected { c_row_sel() } else if hovered { c_row_hover() } else { c_card_bg() }
+                            let indent: f32 = if row.kind == 2i64 { 52.0 } else { 16.0 }
+                            let cpu_bg: ui.Color = c_heat(row.cpu_heat, selected, hovered)
+                            let mem_bg: ui.Color = c_heat(row.mem_heat, selected, hovered)
+                            let dsk_bg: ui.Color = c_heat(row.disk_heat, selected, hovered)
+                            let net_bg: ui.Color = c_heat(row.net_heat, selected, hovered)
+                            let is_grp: bool = row.kind == 1i64 && row.child_count > 1i64
+                            let cc: u64 = if row.child_count > 0i64 { row.child_count.to_u64() } else { 0u64 }
+                            v.stack("pr_${i}", ui.Box { w: .Fill, h: .Fixed { pt: PROC_ROW_H } }, |mut v| {
+                                v.row("cells", ui.Box { w: .Fill, h: .Fill, align: .Center }, |mut v| {
+                                    // Name cell: expand arrow (groups) + app icon + label
+                                    v.row("nmc", ui.Box { w: .Fixed { pt: PR_C_NAME }, h: .Fill, bg: base_bg, pad: ui.Insets { left: indent, top: 0.0, right: 6.0, bottom: 0.0 }, align: .Center, clip: true }, |mut v| {
+                                        if is_grp {
+                                            let ch: str = if row.expanded { IC_CHEV_DOWN } else { IC_CHEV_RIGHT }
+                                            draw_glyph(mut v, "ch", ch, 16.0, 11.0, c_text_muted())
+                                        } else if row.kind == 1i64 {
+                                            v.spacer("chsp", .Fixed { pt: 16.0 }, .Fixed { pt: 1.0 })
+                                        }
+                                        v.spacer("g1", .Fixed { pt: 4.0 }, .Fixed { pt: 1.0 })
+                                        draw_icon_img(mut v, "ic", row.icon_slot, 16.0, s.icons)
+                                        v.spacer("g2", .Fixed { pt: 4.0 }, .Fixed { pt: 1.0 })
+                                        let label: str = if is_grp { "${row.name} (${cc})" } else { "${row.name}" }
+                                        draw_txt_fill(mut v, "nm", label, f_cell(), c_text())
+                                    })
+                                    draw_vline_fill(mut v, "v1", c_col_vline_soft())
+                                    // Status cell: text + efficiency leaf / suspended pause glyphs
+                                    v.row("stc", ui.Box { w: .Fixed { pt: PR_C_STATUS }, h: .Fill, bg: base_bg, pad: ui.Insets.xy(10.0, 0.0), align: .Center, gap: 6.0, clip: true }, |mut v| {
+                                        if row.status.len() > 0u64 {
+                                            draw_txt_fill(mut v, "ss", row.status, f_small(), c_text_soft())
+                                        }
+                                        if (row.status_flags & 1i64) != 0i64 {
+                                            draw_glyph(mut v, "lf", IC_LEAF, 14.0, 12.0, c_eff_leaf())
+                                        }
+                                        if (row.status_flags & 2i64) != 0i64 {
+                                            draw_glyph(mut v, "sp", IC_PAUSE, 12.0, 10.0, c_eff_leaf())
+                                        }
+                                    })
+                                    draw_vline_fill(mut v, "v2", c_col_vline_soft())
+                                    // CPU
+                                    v.row("cpc", ui.Box { w: .Fixed { pt: PR_C_CPU }, h: .Fill, bg: cpu_bg, pad: ui.Insets { left: 10.0, top: 0.0, right: 6.0, bottom: 0.0 }, align: .Center }, |mut v| {
+                                        draw_txt_fill(mut v, "cp", row.cpu, f_cell_r(), c_text())
+                                    })
+                                    draw_vline_fill(mut v, "v3", c_col_vline())
+                                    // Memory
+                                    v.row("mmc", ui.Box { w: .Fixed { pt: PR_C_MEM }, h: .Fill, bg: mem_bg, pad: ui.Insets { left: 10.0, top: 0.0, right: 6.0, bottom: 0.0 }, align: .Center }, |mut v| {
+                                        draw_txt_fill(mut v, "mm", row.mem, f_cell_r(), c_text())
+                                    })
+                                    draw_vline_fill(mut v, "v4", c_col_vline())
+                                    // Disk
+                                    v.row("dkc", ui.Box { w: .Fixed { pt: PR_C_DISK }, h: .Fill, bg: dsk_bg, pad: ui.Insets { left: 10.0, top: 0.0, right: 6.0, bottom: 0.0 }, align: .Center }, |mut v| {
+                                        draw_txt_fill(mut v, "dk", row.disk, f_cell_r(), c_text())
+                                    })
+                                    draw_vline_fill(mut v, "v5", c_col_vline())
+                                    // Network
+                                    v.row("ntc", ui.Box { w: .Fixed { pt: PR_C_NET }, h: .Fill, bg: net_bg, pad: ui.Insets { left: 10.0, top: 0.0, right: 6.0, bottom: 0.0 }, align: .Center }, |mut v| {
+                                        draw_txt_fill(mut v, "nt", row.net, f_cell_r(), c_text())
+                                    })
+                                    draw_vline_fill(mut v, "v6", c_col_vline())
+                                    v.row("tail", ui.Box { w: .Fill, h: .Fill, bg: base_bg }, |mut v| {})
+                                })
+                                draw_hit_overlay(mut v, "hit", Msg.ProcClickRow { idx: abs_idx, pid: row.pid, group_id: row.group_id, kind: row.kind })
+                                // Chevron hot zone: clicking the expand arrow toggles the group immediately.
+                                if is_grp {
+                                    v.row("expwrap", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+                                        v.spacer("e0", .Fixed { pt: 4.0 }, .Fixed { pt: 1.0 })
+                                        v.button_box("exp", "", .Fixed { pt: 22.0 }, .Fill, f_small(), Msg.ProcToggleGroup { group_id: row.group_id })
+                                        v.style(ui.Style { fill_color: .Some(ui.Color.clear()), border_w: 0.0, border_color: .Some(ui.Color.clear()) })
+                                        v.spacer("e1", .Fill, .Fixed { pt: 1.0 })
+                                    })
+                                }
+                            })
+                            y = y + PROC_ROW_H
+                        }
+                    }
+                })
+                // Thin Windows 11 overlay scrollbar: 17.5 pt #171717 gutter, 3.5 pt #959595 thumb.
+                if total_rows > vis_rows && total_rows > 0u32 {
+                    let total_f: f32 = total_rows.to_f32()
+                    let vis_f: f32 = vis_rows.to_f32()
+                    let track_h: f32 = pr_max(list_h - 34.0, 1.0)
+                    let raw_thumb: f32 = track_h * vis_f / total_f
+                    let thumb_h: f32 = pr_clamp(raw_thumb, 24.0, track_h)
+                    let max_scroll: f32 = pr_max(total_f - vis_f, 1.0)
+                    let frac: f32 = pr_clamp(s.proc_scroll / max_scroll, 0.0, 1.0)
+                    let thumb_top: f32 = 17.0 + frac * (track_h - thumb_h)
+                    let thumb_bg: ui.Color = rgb(0x959595u32)
+                    let gutter_bg: ui.Color = rgb(0x171717u32)
+                    v.col("sb_gutter", ui.Box { w: .Fixed { pt: 17.5 }, h: .Fill, bg: gutter_bg }, |mut v| {
+                        v.spacer("sb_top", .Fixed { pt: 1.0 }, .Fixed { pt: thumb_top })
+                        v.row("sb_th", ui.Box { w: .Fill, h: .Fixed { pt: thumb_h }, align: .Center }, |mut v| {
+                            v.spacer("sb_l", .Fill, .Fixed { pt: 1.0 })
+                            v.row("sb_thumb", ui.Box { w: .Fixed { pt: 3.5 }, h: .Fill, radius: 1.8, bg: thumb_bg }, |mut v| {})
+                            v.spacer("sb_r", .Fill, .Fixed { pt: 1.0 })
+                        })
+                        v.spacer("sb_bot", .Fixed { pt: 1.0 }, .Fill)
+                    })
+                }
+            })
+            if total_rows == 0u32 && s.search.value.len > 0u64 {
+                draw_empty_state(mut v, "proc_empty", "No matching processes")
+            }
+        })
+    })
+}

@@ -1,0 +1,46 @@
+{
+  "hardware": {
+    "cpu": "12th Gen Intel(R) Core(TM) i7-12800H",
+    "ram_gb": 31.7,
+    "os": "Windows 11 Pro 25H2 (26200)",
+    "os_build": "26200",
+    "gpu": "Intel Iris Xe + RTX 3080 Ti Laptop"
+  },
+  "launch": {
+    "ours": {
+      "hwnd_runs_ms": [53.3, 58.5, 56.9, 69.8, 52.5],
+      "painted_runs_ms": [91.4, 96.8, 91.9, 113.5, 95.8],
+      "hwnd_median_ms": 56.9,
+      "painted_median_ms": 95.8,
+      "internal_show_ms": 14.4,
+      "internal_first_frame_ms": 43.7
+    },
+    "stock": {
+      "hwnd_runs_ms": [587.5, 541.2, 550.6, 577.9, 577.5],
+      "painted_runs_ms": [721.5, 696.1, 691.3, 726.6, 695.2],
+      "hwnd_median_ms": 577.5,
+      "painted_median_ms": 696.1
+    }
+  },
+  "steady": {
+    "ours": {
+      "cpu_ms_per_s": 10.92,
+      "ws_mb": 53.89,
+      "priv_ws_mb": 28.05,
+      "commit_mb": 71.84,
+      "threads": 12,
+      "handles": 383,
+      "exe_bytes": 1395200
+    },
+    "stock": {
+      "cpu_ms_per_s": 65.62,
+      "ws_mb": 183.68,
+      "priv_ws_mb": 88.34,
+      "commit_mb": 109.65,
+      "threads": 34,
+      "handles": 1120,
+      "exe_bytes": 6134616
+    }
+  },
+  "stock_ui_stack_bytes": 31814720
+}

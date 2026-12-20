@@ -1,0 +1,58 @@
+namespace taskmgr
+
+pub extern service TmHost {
+    fn init(host: u64, w_pt: u32, h_pt: u32) -> u64 = "tm_init"
+    fn shutdown() = "tm_shutdown"
+    fn poll_gen() -> u64 = "tm_poll_gen"
+    fn snap_begin() -> u64 = "tm_snap_begin"
+    fn get_i64(cat: u32, a: u32, b: u32) -> i64 = "tm_get_i64"
+    fn get_f64(cat: u32, a: u32, b: u32) -> f64 = "tm_get_f64"
+    fn get_str(cat: u32, a: u32, b: u32, mut out: [u8]) -> u64 = "tm_get_str"
+    fn get_f32s(cat: u32, a: u32, b: u32, mut out: [f32]) -> u64 = "tm_get_f32s"
+    fn get_icon(slot: u32, mut out: [u8]) -> u64 = "tm_get_icon"
+    fn set_opt(key: u32, val: i64) = "tm_set_opt"
+    fn set_str(key: u32, s: [u8]) = "tm_set_str"
+    fn action(act: u32, a: u64, b: u64, text: [u8]) -> i64 = "tm_action"
+}
+
+pub fn c_str(cat: u32, a: u32, b: u32) -> str needs { TmHost } {
+    provide { std.mem.Arena } {
+        let scratch: [u8] = std.slice.new<u8>(1024u64, 0u8)
+        let n = TmHost.get_str(cat, a, b, mut scratch)
+        if n == 0u64 {
+            ""
+        } else {
+            let clamped = if n > 1024u64 { 1024u64 } else { n }
+            std.text.from_utf8_lossy(scratch[0u64..clamped])
+        }
+    }
+}
+
+pub fn c_i64(cat: u32, a: u32, b: u32) -> i64 needs { TmHost } {
+    TmHost.get_i64(cat, a, b)
+}
+
+pub fn c_f64(cat: u32, a: u32, b: u32) -> f64 needs { TmHost } {
+    TmHost.get_f64(cat, a, b)
+}
+
+pub fn c_hist60(cat: u32, a: u32, b: u32) -> [f32; 60] needs { TmHost } {
+    let out: [f32; 60] = [0.0f32; 60]
+    let _ = TmHost.get_f32s(cat, a, b, mut out)
+    out
+}
+
+pub fn c_set_str(key: u32, s: str) needs { TmHost } {
+    let bytes = ui.engine.shell_bytes(s)
+    TmHost.set_str(key, bytes)
+}
+
+pub fn c_action(act: u32, a: u64, b: u64) -> i64 needs { TmHost } {
+    let empty: [u8; 1] = [0u8]
+    TmHost.action(act, a, b, empty[0u64..0u64])
+}
+
+pub fn c_action_str(act: u32, a: u64, b: u64, s: str) -> i64 needs { TmHost } {
+    let bytes = ui.engine.shell_bytes(s)
+    TmHost.action(act, a, b, bytes)
+}

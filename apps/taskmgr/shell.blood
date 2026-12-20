@@ -1,0 +1,183 @@
+namespace taskmgr
+
+// ════════════════════════════════════════════════════════════════════════════
+// shell.blood — Windows 11 25H2 Task Manager window chrome (pure draw helpers)
+//
+//   ┌──────────────────────────────────────────────────────────────────────┐
+//   │ [icon] Task Manager            [ search box ]          _  □  ×      │  52 pt titlebar
+//   ├───────────────┬──────────────────────────────────────────────────────┤
+//   │ ☰             │                                                      │
+//   │ ▌ Processes   │         Main content card (8 pt top-left radius)     │
+//   │   Performance │         dispatch → active tab draw_*                 │
+//   │   ...         │                                                      │
+//   │   Settings    │                                                      │
+//   └───────────────┴──────────────────────────────────────────────────────┘
+// ════════════════════════════════════════════════════════════════════════════
+
+const SH_CAP_W: f32 = 46.0
+const SH_CAP_H: f32 = 32.0
+const SH_NAV_H: f32 = 36.0
+const SH_NAV_STEP: f32 = 40.0
+const SH_NAV_GAP: f32 = 4.0
+const SH_NAV_TOP_GAP: f32 = 7.0
+
+priv fn sh_in_rect(mx: f32, my: f32, x0: f32, y0: f32, w: f32, h: f32) -> bool {
+    mx >= x0 && mx < x0 + w && my >= y0 && my < y0 + h
+}
+
+// One Windows 11 caption button (46 × 32 pt, flush top-right, glyph centered).
+priv fn sh_cap_btn<Msg>(mut v: ui.View<Msg>, key: str, glyph: str, hovered: bool, hover_bg: ui.Color, draw_custom: bool, move msg: Msg) {
+    let bg: ui.Color = if draw_custom && hovered { hover_bg } else { ui.Color.clear() }
+    v.stack(key, ui.Box { w: .Fixed { pt: SH_CAP_W }, h: .Fixed { pt: SH_CAP_H }, bg: bg }, |mut v| {
+        if draw_custom {
+            v.row("g", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 5.3 }, align: .Center }, |mut v| {
+                v.spacer("s0", .Fill, .Fixed { pt: 1.0 })
+                draw_glyph(mut v, "ic", glyph, 16.0, 10.0, c_text())
+                v.spacer("s1", .Fill, .Fixed { pt: 1.0 })
+            })
+        }
+        draw_hit_overlay(mut v, "hit", move msg)
+    })
+}
+
+// One NavigationView destination row (36 pt tall, 4 pt radius, 3 pt accent pill).
+priv fn sh_nav_item<Msg>(mut v: ui.View<Msg>, key: str, glyph: str, label: str, active: bool, open: bool, accent_rgb: u32, hovered: bool, move msg: Msg) {
+    let bg: ui.Color = if active { c_nav_active() } else if hovered { c_nav_hover() } else { ui.Color.clear() }
+    let ink: ui.Color = if active { c_text() } else { c_text_soft() }
+    let pill: ui.Color = if active { c_nav_pill(accent_rgb) } else { ui.Color.clear() }
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed { pt: SH_NAV_H }, radius: 4.0, bg: bg }, |mut v| {
+        v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center }, |mut v| {
+            v.row("pill", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fixed { pt: 16.0 }, radius: 1.5, bg: pill }, |mut v| {})
+            v.spacer("sp1", .Fixed { pt: 10.0 }, .Fixed { pt: 1.0 })
+            draw_glyph(mut v, "ic", glyph, 18.0, 16.0, ink)
+            if open {
+                v.spacer("sp2", .Fixed { pt: 14.0 }, .Fixed { pt: 1.0 })
+                draw_txt(mut v, "lb", label, f_nav(), ink)
+            }
+        })
+        draw_hit_overlay(mut v, "hit", move msg)
+    })
+}
+
+pub fn draw_shell(s: App, mut v: ui.View<Msg>) {
+    let open: bool = eff_nav_open(s)
+    let rw: f32 = rail_w(s)
+    let ww: f32 = s.win_w
+    let wh: f32 = s.win_h
+    let mx: f32 = s.mouse_x
+    let my: f32 = s.mouse_y
+    let accent: u32 = s.accent_rgb
+    let opaque: bool = s.opaque
+    let maximized: bool = s.maximized
+    let tab: Tab = s.tab
+
+    // Titlebar geometry (shared with theme.blood; search box: 404 pt at 1200, 274.7 pt at 816)
+    let search_w: f32 = calc_search_w(ww)
+    let sx_left: f32 = calc_search_x(ww)
+    let has_q: bool = s.search.value.len() > 0u64
+    let q_ink: ui.Color = if (tab is Tab.Performance) || (tab is Tab.Settings) { rgb(0x767472u32) } else if has_q { c_text() } else { c_text_soft() }
+    let clr_hov: bool = has_q && sh_in_rect(mx, my, sx_left + search_w - 32.0, 10.0, 26.0, 28.0)
+    let cap_min: bool = my >= 0.0 && my < SH_CAP_H && mx >= ww - 138.0 - CAP_RPAD && mx < ww - 92.0 - CAP_RPAD
+    let cap_max: bool = my >= 0.0 && my < SH_CAP_H && mx >= ww - 92.0 - CAP_RPAD && mx < ww - 46.0 - CAP_RPAD
+    let cap_cls: bool = my >= 0.0 && my < SH_CAP_H && mx >= ww - 46.0 - CAP_RPAD && mx < ww - CAP_RPAD
+    let cap_glyph: str = if maximized { IC_RESTORE } else { IC_MAXIMIZE }
+
+    // Navigation rail geometry: titlebar 52 + rail pad 4 → hamburger 36 + gap 5.33 → first nav item at 97.33
+    let nav_y0: f32 = TITLEBAR_H + 4.0 + SH_NAV_H + SH_NAV_TOP_GAP
+    let ham_hov: bool = sh_in_rect(mx, my, 0.0, TITLEBAR_H + 4.0, rw, SH_NAV_H)
+    let hv_proc: bool = sh_in_rect(mx, my, 0.0, nav_y0, rw, SH_NAV_H)
+    let hv_perf: bool = sh_in_rect(mx, my, 0.0, nav_y0 + SH_NAV_STEP, rw, SH_NAV_H)
+    let hv_hist: bool = sh_in_rect(mx, my, 0.0, nav_y0 + SH_NAV_STEP * 2.0, rw, SH_NAV_H)
+    let hv_start: bool = sh_in_rect(mx, my, 0.0, nav_y0 + SH_NAV_STEP * 3.0, rw, SH_NAV_H)
+    let hv_users: bool = sh_in_rect(mx, my, 0.0, nav_y0 + SH_NAV_STEP * 4.0, rw, SH_NAV_H)
+    let hv_det: bool = sh_in_rect(mx, my, 0.0, nav_y0 + SH_NAV_STEP * 5.0, rw, SH_NAV_H)
+    let hv_svc: bool = sh_in_rect(mx, my, 0.0, nav_y0 + SH_NAV_STEP * 6.0, rw, SH_NAV_H)
+    let hv_set: bool = sh_in_rect(mx, my, 0.0, wh - 44.0, rw, SH_NAV_H)
+    let ham_bg: ui.Color = if ham_hov { c_nav_hover() } else { ui.Color.clear() }
+
+    v.col("shell_root", ui.Box { w: .Fill, h: .Fill, bg: c_chrome_bg(opaque) }, |mut v| {
+        // ── Top titlebar ─────────────────────────────────────────────────────
+        v.row("titlebar", ui.Box { w: .Fill, h: .Fixed { pt: TITLEBAR_H }, align: .Center }, |mut v| {
+            v.row("tb_left", ui.Box { w: .Fixed { pt: sx_left }, h: .Fill, align: .Center, pad: ui.Insets { left: 16.0, top: 0.0, right: 0.0, bottom: 0.0 }, gap: 22.0 }, |mut v| {
+                draw_icon_img(mut v, "app_ic", 1i64, 16.0, s.icons)
+                draw_txt(mut v, "app_t", "Task Manager", f_titlebar(), c_text())
+            })
+            v.col("search_slot", ui.Box { w: .Fixed { pt: search_w }, h: .Fill, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0 } }, |mut v| {
+                let s_dis: bool = (tab is Tab.Performance) || (tab is Tab.Settings)
+            let s_bg: ui.Color = if s_dis { rgb(0x272321u32) } else { c_search_bg() }
+            let s_bdr: ui.Color = if s_dis { rgb(0x2F2B29u32) } else { c_search_border() }
+            v.stack("search_wrap", ui.Box { w: .Fixed { pt: search_w }, h: .Fixed { pt: SH_CAP_H }, radius: 4.0, bg: s_bg, border_w: 1.0, border_color: s_bdr, clip: true }, |mut v| {
+                    v.col("sbot", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+                        v.spacer("sbot_sp", .Fixed { pt: 1.0 }, .Fill)
+                        draw_hline(mut v, "sbot_ln", c_search_bottom())
+                    })
+                    v.row("sin", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 14.5, top: 2.0, right: 6.0, bottom: 0.0 }, align: .Center, gap: 10.5 }, |mut v| {
+                        draw_glyph(mut v, "sic", IC_SEARCH, 14.0, 13.0, rgb(0xB8B7B8u32))
+                        v.field_in("search", "Type a name, publisher, or PID to search", .Fill, .Fixed { pt: 28.0 }, f_search(), s.search, on_search_change)
+                        v.style(ui.Style { fill_color: .Some(ui.Color.clear()), border_w: 0.0, border_color: .Some(ui.Color.clear()), ink_color: .Some(q_ink), caret_ink: .Some(c_text()) })
+                        if has_q {
+                            let clr_bg: ui.Color = if clr_hov { c_cap_hover() } else { ui.Color.clear() }
+                            v.stack("clr", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 }, radius: 3.0, bg: clr_bg }, |mut v| {
+                                draw_glyph(mut v, "clr_ic", IC_CLEAR, 24.0, 9.0, c_text_soft())
+                                draw_hit_overlay(mut v, "clr_hit", Msg.ClearSearch)
+                            })
+                        }
+                    })
+                })
+            })
+            v.row("tb_right", ui.Box { w: .Fill, h: .Fill, align: .Start }, |mut v| {
+                v.spacer("tb_rpush", .Fill, .Fixed { pt: 1.0 })
+                v.spacer("cap_rpad", .Fixed { pt: CAP_RPAD }, .Fixed { pt: 1.0 })
+                sh_cap_btn(mut v, "cap_min", IC_MINIMIZE, cap_min, c_cap_hover(), opaque, Msg.WinMin)
+                sh_cap_btn(mut v, "cap_max", cap_glyph, cap_max, c_cap_hover(), opaque, Msg.WinMax)
+                sh_cap_btn(mut v, "cap_cls", IC_CLOSE, cap_cls, c_close_hover(), opaque, Msg.WinClose)
+            })
+        })
+        // ── Body: NavigationView rail + main content card ────────────────────
+        v.row("shell_body", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+            v.col("rail", ui.Box { w: .Fixed { pt: rw }, h: .Fill, pad: ui.Insets { left: 4.0, top: 4.0, right: 4.0, bottom: 8.0 }, gap: 0.0 }, |mut v| {
+                v.stack("ham", ui.Box { w: .Fill, h: .Fixed { pt: SH_NAV_H }, radius: 4.0, bg: ham_bg }, |mut v| {
+                    v.row("ham_in", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 12.0, top: 2.5, right: 0.0, bottom: 0.0 }, align: .Center }, |mut v| {
+                        draw_glyph(mut v, "hic", IC_HAMBURGER, 18.0, 15.0, c_text_soft())
+                    })
+                    draw_hit_overlay(mut v, "hit", Msg.ToggleNav)
+                })
+                v.spacer("gap_h", .Fixed { pt: 1.0 }, .Fixed { pt: SH_NAV_TOP_GAP })
+                sh_nav_item(mut v, "nv_proc", IC_PROCESSES, "Processes", tab is Tab.Processes, open, accent, hv_proc, Msg.SelectTab { tab: Tab.Processes })
+                v.spacer("gap_n1", .Fixed { pt: 1.0 }, .Fixed { pt: SH_NAV_GAP })
+                sh_nav_item(mut v, "nv_perf", IC_PERF, "Performance", tab is Tab.Performance, open, accent, hv_perf, Msg.SelectTab { tab: Tab.Performance })
+                v.spacer("gap_n2", .Fixed { pt: 1.0 }, .Fixed { pt: SH_NAV_GAP })
+                sh_nav_item(mut v, "nv_hist", IC_HISTORY, "App history", tab is Tab.AppHistory, open, accent, hv_hist, Msg.SelectTab { tab: Tab.AppHistory })
+                v.spacer("gap_n3", .Fixed { pt: 1.0 }, .Fixed { pt: SH_NAV_GAP })
+                sh_nav_item(mut v, "nv_start", IC_STARTUP, "Startup apps", tab is Tab.Startup, open, accent, hv_start, Msg.SelectTab { tab: Tab.Startup })
+                v.spacer("gap_n4", .Fixed { pt: 1.0 }, .Fixed { pt: SH_NAV_GAP })
+                sh_nav_item(mut v, "nv_users", IC_USERS, "Users", tab is Tab.Users, open, accent, hv_users, Msg.SelectTab { tab: Tab.Users })
+                v.spacer("gap_n5", .Fixed { pt: 1.0 }, .Fixed { pt: SH_NAV_GAP })
+                sh_nav_item(mut v, "nv_det", IC_DETAILS, "Details", tab is Tab.Details, open, accent, hv_det, Msg.SelectTab { tab: Tab.Details })
+                v.spacer("gap_n6", .Fixed { pt: 1.0 }, .Fixed { pt: SH_NAV_GAP })
+                sh_nav_item(mut v, "nv_svc", IC_SERVICES, "Services", tab is Tab.Services, open, accent, hv_svc, Msg.SelectTab { tab: Tab.Services })
+                v.spacer("nav_push", .Fixed { pt: 1.0 }, .Fill)
+                sh_nav_item(mut v, "nv_set", IC_SETTINGS, "Settings", tab is Tab.Settings, open, accent, hv_set, Msg.SelectTab { tab: Tab.Settings })
+            })
+            let g = v.open_col("card", ui.Box { w: .Fill, h: .Fill, clip: true })
+            v.style(ui.Style {
+                fill_color: .Some(c_card_bg())
+                radii: .Some(ui.CornerRadii.new(8.0, 0.0, 0.0, 0.0))
+                border_w: 1.0
+                border_color: .Some(c_card_border())
+                clip_children: true
+            })
+            match tab {
+                Tab.Processes => draw_processes(s, mut v)
+                Tab.Performance => draw_performance(s, mut v)
+                Tab.AppHistory => draw_app_history(s, mut v)
+                Tab.Startup => draw_startup(s, mut v)
+                Tab.Users => draw_users(s, mut v)
+                Tab.Details => draw_details(s, mut v)
+                Tab.Services => draw_services(s, mut v)
+                Tab.Settings => draw_settings(s, mut v)
+            }
+            v.end(move g)
+        })
+    })
+}

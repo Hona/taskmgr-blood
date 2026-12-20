@@ -1,0 +1,458 @@
+namespace taskmgr
+
+@derive(Copy, Eq)
+pub enum Tab {
+    Processes
+    Performance
+    AppHistory
+    Startup
+    Users
+    Details
+    Services
+    Settings
+}
+
+pub fn tab_to_u32(t: Tab) -> u32 {
+    match t {
+        Tab.Processes => 0u32
+        Tab.Performance => 1u32
+        Tab.AppHistory => 2u32
+        Tab.Startup => 3u32
+        Tab.Users => 4u32
+        Tab.Details => 5u32
+        Tab.Services => 6u32
+        Tab.Settings => 7u32
+    }
+}
+
+pub fn tab_from_u32(v: u32) -> Tab {
+    match v {
+        0u32 => Tab.Processes
+        1u32 => Tab.Performance
+        2u32 => Tab.AppHistory
+        3u32 => Tab.Startup
+        4u32 => Tab.Users
+        5u32 => Tab.Details
+        6u32 => Tab.Services
+        _ => Tab.Settings
+    }
+}
+
+@derive(Copy, Eq)
+pub enum ModalKind {
+    None
+    RunNewTask
+    EndTaskConfirm
+    EndTreeConfirm
+    Affinity
+    WaitChain
+    DumpResult
+    SelectColumns
+    About
+}
+
+@derive(Copy, Eq)
+pub enum MenuKind {
+    None
+    ProcRow
+    ProcMore
+    PerfGraph
+    PerfMore
+    StartupRow
+    UserRow
+    DetailRow
+    DetailPriority
+    ServiceRow
+    HistoryRow
+    SvcMore
+    StartupMore
+    HistoryMore
+    UserMore
+    SettingsStartPage
+    SettingsSpeed
+}
+
+pub struct PendingAct {
+    act: u32
+    a: u64
+    b: u64
+    text: str = ""
+}
+
+pub enum Msg {
+    Noop
+    Quit
+    WinMin
+    WinMax
+    WinClose
+    ToggleNav
+    SelectTab { tab: Tab }
+    SelectPerfSub { sub: u32 }
+    SearchChange { ch: ui.FieldChange }
+    ClearSearch
+    // Processes
+    ProcClickRow { idx: u32, pid: u64, group_id: u64, kind: i64 }
+    ProcToggleGroup { group_id: u64 }
+    ProcSort { col: u32 }
+    // Tables
+    DetailSelect { idx: u32, pid: u64 }
+    DetailSort { col: u32 }
+    SvcSelect { idx: u32, name: str }
+    SvcSort { col: u32 }
+    StartupSelect { idx: u32, orig_idx: u64 }
+    StartupSort { col: u32 }
+    UserSelect { idx: u32, kind: i64, id: u64 }
+    UserToggle { session_id: u64 }
+    UserSort { col: u32 }
+    HistSelect { idx: u32 }
+    HistSort { col: u32 }
+    // Actions
+    EndTask { pid: u64 }
+    EndGroup { group_id: u64 }
+    EndTree { pid: u64 }
+    SwitchToProc { pid: u64 }
+    GoToService { pid: u64 }
+    ConfirmEndTask
+    ConfirmEndTree
+    RestartProc { pid: u64 }
+    ToggleEfficiency { pid: u64, on: bool }
+    ToggleEfficiencyGroup { group_id: u64 }
+    SetPriority { pid: u64, prio: u64 }
+    SuspendProc { pid: u64 }
+    ResumeProc { pid: u64 }
+    OpenLocation { pid: u64 }
+    OpenProperties { pid: u64 }
+    SearchOnline { name: str }
+    CreateDump { pid: u64 }
+    AnalyzeWaitChain { pid: u64 }
+    GoToDetails { pid: u64 }
+    CollapseAllGroups
+    ExpandAllGroups
+    ToggleGroupByType
+    ToggleShowValues
+    ForceRefresh
+    // Perf
+    ToggleLogicalCpu
+    ToggleKernelTimes
+    OpenResMon
+    CopyPerf
+    // Services
+    SvcStart { name: str }
+    SvcStop { name: str }
+    SvcRestart { name: str }
+    OpenServicesMsc
+    // Startup
+    StartupToggle { orig_idx: u64 }
+    StartupOpenLoc { orig_idx: u64 }
+    // History
+    DeleteHistory
+    // Users
+    UserDisconnect { session_id: u64 }
+    UserLogoff { session_id: u64 }
+    // Settings
+    SetDefaultTab { tab: u32 }
+    SetUpdateSpeed { ms: i64 }
+    ToggleAlwaysOnTop
+    ToggleMinOnUse
+    ToggleHideMin
+    ToggleShowFullUser
+    ToggleShowAllHist
+    // Overlays
+    OpenMenu { kind: MenuKind, x: f32, y: f32, pid: u64, idx: u32, text: str }
+    CloseMenu
+    OpenModal { kind: ModalKind, pid: u64, title: str }
+    CloseModal
+    RunTaskChange { ch: ui.FieldChange }
+    RunTaskToggleAdmin
+    RunTaskBrowse
+    RunTaskSubmit
+    AffinityToggleBit { bit: u32 }
+    AffinityToggleAll
+    AffinitySubmit
+    ToggleDetailCol { bit: u32 }
+    ScrollBy { dy: f32 }
+}
+
+pub fn on_search_change(move ch: ui.FieldChange) -> Msg { Msg.SearchChange { ch } }
+pub fn on_run_task_change(move ch: ui.FieldChange) -> Msg { Msg.RunTaskChange { ch } }
+
+// Snapshot row structs (populated in main.blood from TmHost; read purely in draw())
+pub struct ProcRow {
+    kind: i64          // 0=section, 1=group, 2=child
+    pid: u64
+    child_count: i64
+    expanded: bool
+    icon_slot: i64
+    status_flags: i64  // 1=efficiency, 2=suspended
+    group_id: u64
+    cpu_heat: i64
+    mem_heat: i64
+    disk_heat: i64
+    net_heat: i64
+    gpu_heat: i64
+    name: str
+    status: str
+    cpu: str
+    mem: str
+    disk: str
+    net: str
+    gpu: str
+    gpu_eng: str
+    sec_title: str
+}
+
+pub struct DetailRow {
+    pid: u64
+    icon_slot: i64
+    name: str
+    pid_s: str
+    status: str
+    user: str
+    cpu: str
+    mem: str
+    arch: str
+    desc: str
+    priority: str
+    threads: str
+    handles: str
+    cmdline: str
+}
+
+pub struct SvcRow {
+    pid: u64
+    running: i64 // 0=Stopped, 1=Running, 2=Paused, 3=Pending
+    name: str
+    pid_s: str
+    desc: str
+    status: str
+    group: str
+}
+
+pub struct StartupRow {
+    enabled: bool
+    impact: i64
+    icon_slot: i64
+    orig_idx: u64
+    name: str
+    publisher: str
+    status: str
+    impact_s: str
+}
+
+pub struct UserRow {
+    kind: i64 // 0=user, 1=proc
+    id: u64
+    expanded: bool
+    icon_slot: i64
+    name: str
+    status: str
+    cpu: str
+    mem: str
+    disk: str
+    net: str
+}
+
+pub struct HistRow {
+    icon_slot: i64
+    cpu_heat: i64
+    net_heat: i64
+    name: str
+    cpu_time: str
+    net: str
+    notifications: str
+}
+
+pub struct PerfSide {
+    id: u32       // 0=CPU, 1=Mem, 2..17=Disk, 18..33=Net, 34..41=GPU
+    kind: u32     // 0=CPU, 1=Mem, 2=Disk, 3=Net, 4=GPU
+    title: str
+    line1: str
+    line2: str
+    hist: [f32; 60]
+    hist2: [f32; 60]
+    has_hist2: bool
+}
+
+pub struct Snap {
+    hdr_cpu: str = "0%"
+    hdr_mem: str = "0%"
+    hdr_disk: str = "0%"
+    hdr_net: str = "0%"
+    hdr_gpu: str = "0%"
+    os_ver: str = "Windows 11"
+    last_msg: str = ""
+    bios_time: str = ""
+    hist_since: str = ""
+    grid_offset: i64 = 0
+    // Processes (visible slice or full)
+    proc_total_rows: u32 = 0u32
+    proc_first: u32 = 0u32
+    procs: Vec<ProcRow> = Vec.new<ProcRow>()
+    // Details
+    detail_total: u32 = 0u32
+    detail_first: u32 = 0u32
+    details: Vec<DetailRow> = Vec.new<DetailRow>()
+    // Services
+    svc_total: u32 = 0u32
+    svc_first: u32 = 0u32
+    svcs: Vec<SvcRow> = Vec.new<SvcRow>()
+    // Startup
+    startup_total: u32 = 0u32
+    startup_first: u32 = 0u32
+    startups: Vec<StartupRow> = Vec.new<StartupRow>()
+    // Users
+    user_total: u32 = 0u32
+    user_first: u32 = 0u32
+    users: Vec<UserRow> = Vec.new<UserRow>()
+    // App history
+    hist_total: u32 = 0u32
+    hist_first: u32 = 0u32
+    hists: Vec<HistRow> = Vec.new<HistRow>()
+    // Performance
+    perf_sides: Vec<PerfSide> = Vec.new<PerfSide>()
+    disk_count: u32 = 0u32
+    net_count: u32 = 0u32
+    gpu_count: u32 = 0u32
+    cpu_logical: u32 = 1u32
+    cpu_brand: str = ""
+    mem_hdr_right: str = ""
+    mem_top_scale: str = ""
+    perf_vals: Vec<str> = Vec.new<str>() // active sub-view strings (0..16)
+    perf_h1: [f32; 60] = [0.0f32; 60]
+    perf_h2: [f32; 60] = [0.0f32; 60]
+    perf_h3: [f32; 60] = [0.0f32; 60]
+    perf_h4: [f32; 60] = [0.0f32; 60]
+    perf_h5: [f32; 60] = [0.0f32; 60]
+    perf_h6: [f32; 60] = [0.0f32; 60]
+    mem_comp: [f32; 4] = [0.25f32, 0.02f32, 0.30f32, 0.43f32]
+    cpu_cores: Vec<f32> = Vec.new<f32>() // flattened logical_count * 60
+    wait_chain: Vec<str> = Vec.new<str>()
+    wait_deadlock: bool = false
+}
+
+pub struct App {
+    tab: Tab = Tab.Processes
+    perf_sub: u32 = 0u32 // 0=CPU, 1=Mem, 2..=Disk, 18..=Net, 34..=GPU
+    nav_open: bool = true
+    nav_user_set: bool = false
+    opaque: bool = false
+    maximized: bool = false
+    accent_rgb: u32 = 0x8A9AA3u32
+    win_w: f32 = 1200.0
+    win_h: f32 = 900.0
+    mouse_x: f32 = -100.0
+    mouse_y: f32 = -100.0
+    search: ui.TextField = ui.TextField {}
+    // Selection & scroll (per-tab row scroll offset in rows as f32)
+    proc_sel_pid: u64 = 0u64
+    proc_sel_grp: u64 = 0u64
+    proc_sel_name: str = ""
+    proc_sel_eff: bool = false
+    proc_scroll: f32 = 0.0
+    proc_sort_col: u32 = 0u32
+    proc_sort_asc: bool = true
+    detail_sel_pid: u64 = 0u64
+    detail_scroll: f32 = 0.0
+    detail_sort_col: u32 = 0u32
+    detail_sort_asc: bool = true
+    detail_col_mask: u32 = 0xFFu32 // Name,PID,Status,User,CPU,Mem,Arch,Desc
+    svc_sel_name: str = ""
+    svc_sel_running: i64 = 0
+    svc_scroll: f32 = 0.0
+    svc_sort_col: u32 = 0u32
+    svc_sort_asc: bool = true
+    startup_sel_idx: u64 = 0xFFFFFFFFu64
+    startup_sel_enabled: bool = false
+    startup_scroll: f32 = 0.0
+    startup_sort_col: u32 = 0u32
+    startup_sort_asc: bool = true
+    user_sel_id: u64 = 0xFFFFFFFFu64
+    user_sel_kind: i64 = -1
+    user_scroll: f32 = 0.0
+    user_sort_col: u32 = 0u32
+    user_sort_asc: bool = true
+    hist_sel_idx: u32 = 0xFFFFFFFFu32
+    hist_scroll: f32 = 0.0
+    hist_sort_col: u32 = 0u32
+    hist_sort_asc: bool = true
+    // Options
+    group_by_type: bool = true
+    show_values: bool = true
+    update_speed_ms: i64 = 1000
+    default_tab: u32 = 0u32
+    always_on_top: bool = false
+    min_on_use: bool = false
+    hide_min: bool = false
+    show_full_user: bool = false
+    show_all_hist: bool = false
+    show_logical_cpu: bool = false
+    show_kernel_times: bool = false
+    // Context menu
+    menu_kind: MenuKind = MenuKind.None
+    menu_x: f32 = 0.0
+    menu_y: f32 = 0.0
+    menu_pid: u64 = 0u64
+    menu_idx: u32 = 0u32
+    menu_text: str = ""
+    // Modal
+    modal: ModalKind = ModalKind.None
+    modal_pid: u64 = 0u64
+    modal_title: str = ""
+    run_field: ui.TextField = ui.TextField {}
+    run_admin: bool = false
+    aff_mask: u64 = 0xFFFFFFFFFFFFFFFFu64
+    aff_sys_mask: u64 = 0xFFFFFFFFFFFFFFFFu64
+    // Uploaded icon ImageIds indexed by slot [0..200)
+    icons: Vec<ui.ImageId> = Vec.new<ui.ImageId>()
+    // Snapshot & side-effect queue
+    snap: Snap = Snap {}
+    snap_gen: u64 = 0u64
+    want_refresh: bool = true
+    opts_dirty: bool = false
+    search_dirty: bool = false
+    pending: Vec<PendingAct> = Vec.new<PendingAct>()
+    // Sequence trackers
+    last_rclick_seq: i64 = 0
+    last_dblclick_seq: i64 = 0
+    last_wheel_seq: i64 = 0
+    last_ext_tab_seq: i64 = 0
+}
+
+pub fn eff_nav_open(s: App) -> bool {
+    if s.nav_user_set { s.nav_open } else { s.win_w >= 1000.0 }
+}
+
+pub fn rail_w(s: App) -> f32 {
+    if eff_nav_open(s) { RAIL_OPEN_W } else { RAIL_CLOSED_W }
+}
+
+pub fn card_w(s: App) -> f32 {
+    let w = s.win_w - rail_w(s)
+    if w < 300.0 { 300.0 } else { w }
+}
+
+pub fn card_h(s: App) -> f32 {
+    let h = s.win_h - TITLEBAR_H
+    if h < 200.0 { 200.0 } else { h }
+}
+
+// Child count of the currently selected group row (0 when a child or non-group row is selected).
+pub fn proc_selected_group_count(s: App) -> i64 {
+    if s.proc_sel_pid == 0u64 { return 0i64 }
+    let n = s.snap.procs.len()
+    let i: u64 = 0u64
+    while i < n {
+        let r: ProcRow = s.snap.procs[i].clone()
+        if r.kind == 1i64 && r.pid == s.proc_sel_pid && r.group_id == s.proc_sel_grp {
+            return r.child_count
+        }
+        i += 1u64
+    }
+    0i64
+}
+
+pub fn visible_rows_for(h_pt: f32, row_h: f32) -> u32 {
+    if h_pt <= 0.0 || row_h <= 0.0 { return 10u32 }
+    let n = (h_pt / row_h).to_u32() + 2u32
+    if n < 5u32 { 5u32 } else if n > 80u32 { 80u32 } else { n }
+}

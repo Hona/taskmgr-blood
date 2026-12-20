@@ -1,0 +1,1075 @@
+namespace taskmgr
+
+// ---- Overlays: floating context menus + modal dialogs ----
+
+@derive(Copy)
+struct OvMenuBox {
+    w: f32
+    h: f32
+}
+
+@derive(Copy)
+struct OvMenuCtx {
+    x0: f32
+    y0: f32
+    w: f32
+    cx: f32
+    cy: f32
+}
+
+const OV_ITEM_H: f32 = 28.0
+const OV_DIV_H: f32 = 7.0
+const OV_PANEL_PAD: f32 = 4.0
+const OV_SCREEN_MARGIN: f32 = 8.0
+const OV_SUB_W: f32 = 176.0
+const OV_BTN_W: f32 = 92.0
+const OV_BTN_H: f32 = 32.0
+const OV_FOOT_H: f32 = 61.0
+const OV_FOOT_ROW_H: f32 = 60.0
+const OV_FOOT_PADX: f32 = 20.0
+const OV_BTN_GAP: f32 = 8.0
+
+priv fn ov_clamp_f32(x: f32, lo: f32, hi: f32) -> f32 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+priv fn ov_or(a: str, b: str, fb: str) -> str {
+    if a.len > 0 { a.clone() } else if b.len > 0 { b.clone() } else { fb.clone() }
+}
+
+priv fn ov_chk(on: bool) -> str {
+    if on { IC_CHECK } else { "" }
+}
+
+priv fn ov_f_item() -> ui.Font { ui.Font.sized(12.5, ui.FACE_REGULAR) }
+priv fn ov_f_check() -> ui.Font { ui.Font.sized(12.5, ui.FACE_REGULAR) }
+priv fn ov_f_sub() -> ui.Font { ui.Font.sized(12.0, ui.FACE_REGULAR) }
+priv fn ov_f_btn() -> ui.Font { ui.Font.aligned(12.5, ui.FACE_REGULAR, ui.TextAlign.Center) }
+priv fn ov_f_semibold() -> ui.Font { ui.Font.sized(13.0, ui.FACE_SEMIBOLD) }
+
+priv fn ov_modal_border() -> ui.Color { rgb(0x3D3D3Du32) }
+priv fn ov_c_scrim() -> ui.Color { c_modal_scrim() }
+priv fn ov_input_bdr() -> ui.Color { rgb(0x454545u32) }
+priv fn ov_foot_sep() -> ui.Color { rgb(0x2D2D2Du32) }
+priv fn ov_item_hover() -> ui.Color { rgb(0x383838u32) }
+priv fn ov_danger_bg() -> ui.Color { rgb(0x543939u32) }
+priv fn ov_danger_bdr() -> ui.Color { rgb(0x9F4D4Du32) }
+priv fn ov_accent_soft() -> ui.Color { rgb(0x29383Fu32) }
+
+// ---- Entry ----
+
+pub fn draw_overlays(s: App, mut v: ui.View<Msg>) {
+    if !(s.modal is ModalKind.None) {
+        ov_draw_modal(s, mut v)
+    } else if !(s.menu_kind is MenuKind.None) {
+        ov_draw_menu(s, mut v)
+    }
+}
+
+// ---- Menu geometry ----
+
+priv fn ov_sub_h() -> f32 {
+    OV_PANEL_PAD * 2.0 + 6.0 * OV_ITEM_H
+}
+
+priv fn ov_proc_is_group(s: App) -> bool {
+    let np = s.snap.procs.len()
+    let pi: u64 = 0u64
+    while pi < np {
+        let r: ProcRow = s.snap.procs[pi].clone()
+        if r.kind == 1i64 && (r.pid == s.menu_pid || r.group_id == s.menu_pid) {
+            return true
+        }
+        pi += 1u64
+    }
+    false
+}
+
+// True when the right-clicked Processes row belongs to the "Apps (N)" section.
+priv fn ov_proc_in_apps(s: App) -> bool {
+    if !s.group_by_type { return true }
+    let np = s.snap.procs.len()
+    let idx: u64 = 0xFFFFFFFFFFFFFFFFu64
+    let pi: u64 = 0u64
+    while pi < np {
+        let r: ProcRow = s.snap.procs[pi].clone()
+        if r.kind != 0i64 && r.pid == s.menu_pid {
+            idx = pi
+            break
+        }
+        pi += 1u64
+    }
+    if idx == 0xFFFFFFFFFFFFFFFFu64 { return false }
+    let j: u64 = idx
+    while j > 0u64 {
+        j -= 1u64
+        let h: ProcRow = s.snap.procs[j].clone()
+        if h.kind == 0i64 {
+            return h.sec_title == "Apps (${h.child_count})"
+        }
+    }
+    false
+}
+
+priv fn ov_proc_switch_h(s: App) -> f32 {
+    if ov_proc_in_apps(s) { OV_ITEM_H } else { 0.0 }
+}
+
+priv fn ov_menu_box(s: App) -> OvMenuBox {
+    match s.menu_kind {
+        MenuKind.ProcRow => {
+            if ov_proc_is_group(s) {
+                OvMenuBox { w: 252.0, h: OV_PANEL_PAD * 2.0 + 10.0 * OV_ITEM_H + 2.0 * OV_DIV_H + ov_proc_switch_h(s) }
+            } else {
+                OvMenuBox { w: 252.0, h: OV_PANEL_PAD * 2.0 + 9.0 * OV_ITEM_H + 2.0 * OV_DIV_H + ov_proc_switch_h(s) }
+            }
+        }
+        MenuKind.ProcMore => OvMenuBox { w: 244.0, h: OV_PANEL_PAD * 2.0 + 6.0 * OV_ITEM_H + 2.0 * OV_DIV_H },
+        MenuKind.PerfGraph => {
+            if s.perf_sub == 0u32 {
+                OvMenuBox { w: 236.0, h: OV_PANEL_PAD * 2.0 + 6.0 * OV_ITEM_H + 2.0 * OV_DIV_H }
+            } else {
+                OvMenuBox { w: 236.0, h: OV_PANEL_PAD * 2.0 + 4.0 * OV_ITEM_H + 1.0 * OV_DIV_H }
+            }
+        }
+        MenuKind.PerfMore => {
+            if s.perf_sub == 0u32 {
+                OvMenuBox { w: 236.0, h: OV_PANEL_PAD * 2.0 + 6.0 * OV_ITEM_H + 2.0 * OV_DIV_H }
+            } else {
+                OvMenuBox { w: 236.0, h: OV_PANEL_PAD * 2.0 + 4.0 * OV_ITEM_H + 1.0 * OV_DIV_H }
+            }
+        }
+        MenuKind.StartupRow => OvMenuBox { w: 212.0, h: OV_PANEL_PAD * 2.0 + 4.0 * OV_ITEM_H + 1.0 * OV_DIV_H },
+        MenuKind.UserRow => OvMenuBox { w: 172.0, h: OV_PANEL_PAD * 2.0 + 2.0 * OV_ITEM_H },
+        MenuKind.DetailRow => OvMenuBox { w: 256.0, h: OV_PANEL_PAD * 2.0 + 12.0 * OV_ITEM_H + 3.0 * OV_DIV_H },
+        MenuKind.DetailPriority => OvMenuBox { w: OV_SUB_W, h: ov_sub_h() },
+        MenuKind.ServiceRow => OvMenuBox { w: 196.0, h: OV_PANEL_PAD * 2.0 + 6.0 * OV_ITEM_H + 1.0 * OV_DIV_H },
+        MenuKind.HistoryRow => OvMenuBox { w: 204.0, h: OV_PANEL_PAD * 2.0 + 1.0 * OV_ITEM_H },
+        MenuKind.SvcMore => OvMenuBox { w: 208.0, h: OV_PANEL_PAD * 2.0 + 3.0 * OV_ITEM_H + 1.0 * OV_DIV_H },
+        MenuKind.StartupMore => OvMenuBox { w: 204.0, h: OV_PANEL_PAD * 2.0 + 2.0 * OV_ITEM_H },
+        MenuKind.HistoryMore => OvMenuBox { w: 208.0, h: OV_PANEL_PAD * 2.0 + 2.0 * OV_ITEM_H + 1.0 * OV_DIV_H },
+        MenuKind.UserMore => OvMenuBox { w: 204.0, h: OV_PANEL_PAD * 2.0 + 2.0 * OV_ITEM_H },
+        MenuKind.SettingsStartPage => OvMenuBox { w: 188.0, h: OV_PANEL_PAD * 2.0 + 7.0 * OV_ITEM_H },
+        MenuKind.SettingsSpeed => OvMenuBox { w: 152.0, h: OV_PANEL_PAD * 2.0 + 4.0 * OV_ITEM_H },
+        _ => OvMenuBox { w: 200.0, h: 40.0 },
+    }
+}
+
+priv fn ov_panel_x(s: App, w: f32, x: f32) -> f32 {
+    let hi: f32 = s.win_w - w - OV_SCREEN_MARGIN
+    ov_clamp_f32(x, OV_SCREEN_MARGIN, if hi < OV_SCREEN_MARGIN { OV_SCREEN_MARGIN } else { hi })
+}
+
+priv fn ov_panel_y(s: App, h: f32, y: f32) -> f32 {
+    let hi: f32 = s.win_h - h - OV_SCREEN_MARGIN
+    ov_clamp_f32(y, OV_SCREEN_MARGIN, if hi < OV_SCREEN_MARGIN { OV_SCREEN_MARGIN } else { hi })
+}
+
+// ---- Menu primitives ----
+
+priv fn ov_mdiv(mut v: ui.View<Msg>, key: str) -> f32 {
+    v.col(key, ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 3.0) }, |mut v| {
+        v.row("ln", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, bg: rgb(0x3D3D3Du32) }, |mut v| {})
+    })
+    OV_DIV_H
+}
+
+priv fn ov_mitem(mut v: ui.View<Msg>, key: str, glyph: str, label: str, shortcut: str, trail: str, enabled: bool, mc: OvMenuCtx, y: f32, move msg: Msg) -> f32 {
+    let ink = if enabled { c_text() } else { c_text_disabled() }
+    let skin = if enabled { rgb(0x999999u32) } else { c_text_disabled() }
+    let hov: bool = enabled && mc.cx >= mc.x0 && mc.cx < mc.x0 + mc.w && mc.cy >= mc.y0 + y && mc.cy < mc.y0 + y + OV_ITEM_H
+    let bgc: ui.Color = if hov { ov_item_hover() } else { ui.Color.clear() }
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed { pt: OV_ITEM_H }, radius: 4.0, bg: bgc }, |mut v| {
+        v.row("in", ui.Box {
+            w: .Fill,
+            h: .Fill,
+            pad: ui.Insets.xy(10.0, 0.0),
+            gap: 10.0,
+            align: .Center,
+        }, |mut v| {
+            if glyph.len > 0 {
+                draw_glyph(mut v, "ic", glyph, 16.0, 13.0, ink)
+            } else {
+                v.spacer("ic", .Fixed { pt: 16.0 }, .Fixed { pt: 16.0 })
+            }
+            draw_txt(mut v, "lb", label, ov_f_item(), ink)
+            v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+            if trail.len > 0 {
+                draw_glyph(mut v, "tg", trail, 14.0, 10.0, ink)
+            } else if shortcut.len > 0 {
+                draw_txt(mut v, "sc", shortcut, f_small(), skin)
+            }
+        })
+        if enabled {
+            v.button_box("hit", "", .Fill, .Fill, f_small(), move msg)
+            v.style(ui.Style { fill_color: .Some(ui.Color.clear()), border_w: 0.0, border_color: .Some(ui.Color.clear()) })
+        }
+    })
+    OV_ITEM_H
+}
+
+priv fn ov_draw_menu(s: App, mut v: ui.View<Msg>) {
+    let mb = ov_menu_box(s)
+    let mx: f32 = ov_panel_x(s, mb.w, s.menu_x)
+    let my: f32 = ov_panel_y(s, mb.h, s.menu_y)
+    let mc = OvMenuCtx {
+        x0: mx + OV_PANEL_PAD,
+        y0: my + OV_PANEL_PAD,
+        w: mb.w - OV_PANEL_PAD * 2.0,
+        cx: s.mouse_x,
+        cy: s.mouse_y,
+    }
+    let g0 = v.open_stack("ov_menu", ui.Box { w: .Fill, h: .Fill })
+    v.style(ui.Style { overlay: true, blocks_input: true })
+    v.button_box("dismiss", "", .Fill, .Fill, f_small(), Msg.CloseMenu)
+    v.style(ui.Style { fill_color: .Some(ui.Color.clear()), border_w: 0.0, border_color: .Some(ui.Color.clear()) })
+    v.col("pos", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+        v.spacer("top", .Fixed { pt: 1.0 }, .Fixed { pt: my })
+        v.row("posr", ui.Box { w: .Fill, h: .Hug }, |mut v| {
+            v.spacer("left", .Fixed { pt: mx }, .Fixed { pt: 1.0 })
+            let pg = v.open_col("panel", ui.Box { w: .Fixed { pt: mb.w }, h: .Hug, gap: 0.0 })
+            v.style(ui.Style {
+                fill_color: .Some(c_menu_bg()),
+                border_w: 1.0,
+                border_color: .Some(c_menu_border()),
+                radius: 8.0,
+                shadow_blur: 20.0,
+                shadow_dy: 6.0,
+                shadow_alpha: 0.45,
+                pad: ui.Insets.all(OV_PANEL_PAD),
+                overlay: true,
+            })
+            ov_menu_body(s, mc, mut v)
+            v.end(move pg)
+        })
+    })
+    v.end(move g0)
+}
+
+priv fn ov_menu_body(s: App, mc: OvMenuCtx, mut v: ui.View<Msg>) {
+    match s.menu_kind {
+        MenuKind.ProcRow => { ov_menu_proc_row(s, mc, mut v) }
+        MenuKind.ProcMore => { ov_menu_proc_more(s, mc, mut v) }
+        MenuKind.PerfGraph => { ov_menu_perf(s, mc, mut v) }
+        MenuKind.PerfMore => { ov_menu_perf(s, mc, mut v) }
+        MenuKind.StartupRow => { ov_menu_startup(s, mc, mut v) }
+        MenuKind.UserRow => { ov_menu_user(s, mc, mut v) }
+        MenuKind.DetailRow => { ov_menu_detail(s, mc, mut v) }
+        MenuKind.DetailPriority => { ov_menu_priority(s, mc, mut v) }
+        MenuKind.ServiceRow => { ov_menu_service(s, mc, mut v) }
+        MenuKind.HistoryRow => { ov_menu_history(s, mc, mut v) }
+        MenuKind.SvcMore => { ov_menu_svc_more(s, mc, mut v) }
+        MenuKind.StartupMore => { ov_menu_startup_more(s, mc, mut v) }
+        MenuKind.HistoryMore => { ov_menu_history_more(s, mc, mut v) }
+        MenuKind.UserMore => { ov_menu_user_more(s, mc, mut v) }
+        MenuKind.SettingsStartPage => { ov_menu_set_start(s, mc, mut v) }
+        MenuKind.SettingsSpeed => { ov_menu_set_speed(s, mc, mut v) }
+        _ => {}
+    }
+}
+
+// ---- Menus ----
+
+priv fn ov_menu_proc_row(s: App, mc: OvMenuCtx, mut v: ui.View<Msg>) {
+    let nm = ov_or(s.menu_text, s.proc_sel_name, "process")
+    let is_grp: bool = ov_proc_is_group(s)
+    let grp_exp: bool = false
+    let grp_id: u64 = s.proc_sel_grp
+    let grp_cc: i64 = 0i64
+    if is_grp {
+        let np = s.snap.procs.len()
+        let pi: u64 = 0u64
+        while pi < np {
+            let r: ProcRow = s.snap.procs[pi].clone()
+            if r.kind == 1i64 && (r.pid == s.menu_pid || r.group_id == s.menu_pid) {
+                grp_exp = r.expanded
+                grp_id = r.group_id
+                grp_cc = r.child_count
+                break
+            }
+            pi += 1u64
+        }
+    }
+    let multi_grp: bool = is_grp && grp_cc > 1i64
+    let y: f32 = 0.0
+    if ov_proc_in_apps(s) {
+        y += ov_mitem(mut v, "switch", IC_OPEN_EXT, "Switch to", "", "", true, mc, y, Msg.SwitchToProc { pid: s.menu_pid })
+    }
+    if is_grp {
+        if grp_exp {
+            y += ov_mitem(mut v, "collapse", IC_COLLAPSE, "Collapse", "", "", true, mc, y, Msg.ProcToggleGroup { group_id: grp_id })
+        } else {
+            y += ov_mitem(mut v, "expand", IC_EXPAND, "Expand", "", "", true, mc, y, Msg.ProcToggleGroup { group_id: grp_id })
+        }
+    }
+    if multi_grp {
+        y += ov_mitem(mut v, "end", IC_END_TASK, "End task", "Del", "", true, mc, y, Msg.EndGroup { group_id: grp_id })
+    } else {
+        y += ov_mitem(mut v, "end", IC_END_TASK, "End task", "Del", "", true, mc, y, Msg.OpenModal { kind: ModalKind.EndTaskConfirm, pid: s.menu_pid, title: nm.clone() })
+    }
+    y += ov_mitem(mut v, "tree", IC_END_TASK, "End process tree", "", "", true, mc, y, Msg.OpenModal { kind: ModalKind.EndTreeConfirm, pid: s.menu_pid, title: nm.clone() })
+    y += ov_mitem(mut v, "restart", IC_REFRESH, "Restart", "", "", true, mc, y, Msg.RestartProc { pid: s.menu_pid })
+    y += ov_mdiv(mut v, "d1")
+    let eff_g = if s.proc_sel_eff { IC_CHECK } else { IC_LEAF }
+    if multi_grp {
+        y += ov_mitem(mut v, "eff", eff_g, "Efficiency mode", "", "", true, mc, y, Msg.ToggleEfficiencyGroup { group_id: grp_id })
+    } else {
+        y += ov_mitem(mut v, "eff", eff_g, "Efficiency mode", "", "", true, mc, y, Msg.ToggleEfficiency { pid: s.menu_pid, on: !s.proc_sel_eff })
+    }
+    y += ov_mdiv(mut v, "d2")
+    y += ov_mitem(mut v, "dump", "", "Create memory dump file", "", "", true, mc, y, Msg.CreateDump { pid: s.menu_pid })
+    y += ov_mitem(mut v, "details", IC_DETAILS, "Go to details", "", "", true, mc, y, Msg.GoToDetails { pid: s.menu_pid })
+    y += ov_mitem(mut v, "loc", IC_FOLDER, "Open file location", "", "", true, mc, y, Msg.OpenLocation { pid: s.menu_pid })
+    y += ov_mitem(mut v, "search", IC_GLOBE, "Search online", "", "", true, mc, y, Msg.SearchOnline { name: nm })
+    y += ov_mitem(mut v, "props", IC_INFO, "Properties", "", "", true, mc, y, Msg.OpenProperties { pid: s.menu_pid })
+}
+
+priv fn ov_menu_proc_more(s: App, mc: OvMenuCtx, mut v: ui.View<Msg>) {
+    let y: f32 = 0.0
+    y += ov_mitem(mut v, "group", ov_chk(s.group_by_type), "Group by type", "", "", true, mc, y, Msg.ToggleGroupByType)
+    y += ov_mitem(mut v, "collapse", IC_COLLAPSE, "Collapse all groups", "", "", true, mc, y, Msg.CollapseAllGroups)
+    y += ov_mitem(mut v, "expand", IC_EXPAND, "Expand all groups", "", "", true, mc, y, Msg.ExpandAllGroups)
+    y += ov_mdiv(mut v, "d1")
+    y += ov_mitem(mut v, "values", ov_chk(s.show_values), "Show values", "", "", true, mc, y, Msg.ToggleShowValues)
+    y += ov_mdiv(mut v, "d2")
+    y += ov_mitem(mut v, "refresh", IC_REFRESH, "Refresh now", "F5", "", true, mc, y, Msg.ForceRefresh)
+    y += ov_mitem(mut v, "top", ov_chk(s.always_on_top), "Always on top", "", "", true, mc, y, Msg.ToggleAlwaysOnTop)
+}
+
+priv fn ov_menu_perf(s: App, mc: OvMenuCtx, mut v: ui.View<Msg>) {
+    let y: f32 = 0.0
+    if s.perf_sub == 0u32 {
+        y += ov_mitem(mut v, "overall", ov_chk(!s.show_logical_cpu), "Overall utilization", "", "", s.show_logical_cpu, mc, y, Msg.ToggleLogicalCpu)
+        y += ov_mitem(mut v, "logical", ov_chk(s.show_logical_cpu), "Logical processors", "", "", !s.show_logical_cpu, mc, y, Msg.ToggleLogicalCpu)
+        y += ov_mitem(mut v, "kernel", ov_chk(s.show_kernel_times), "Show kernel times", "", "", true, mc, y, Msg.ToggleKernelTimes)
+        y += ov_mdiv(mut v, "d1")
+    }
+    y += ov_mitem(mut v, "copy", IC_COPY, "Copy", "", "", true, mc, y, Msg.CopyPerf)
+    y += ov_mitem(mut v, "resmon", IC_PERF, "Open Resource Monitor", "", "", true, mc, y, Msg.OpenResMon)
+    y += ov_mdiv(mut v, "d2")
+    y += ov_mitem(mut v, "refresh", IC_REFRESH, "Refresh now", "F5", "", true, mc, y, Msg.ForceRefresh)
+}
+
+priv fn ov_menu_startup(s: App, mc: OvMenuCtx, mut v: ui.View<Msg>) {
+    let oi: u64 = s.menu_idx.to_u64()
+    let en: bool = s.startup_sel_enabled
+    let n = s.snap.startups.len()
+    let i: u64 = 0u64
+    while i < n {
+        let r: StartupRow = s.snap.startups[i].clone()
+        if s.menu_text.len > 0 && r.name == s.menu_text {
+            oi = r.orig_idx
+            en = r.enabled
+            break
+        }
+        i += 1u64
+    }
+    let nm = ov_or(s.menu_text, "", "startup app")
+    let y: f32 = 0.0
+    y += ov_mitem(mut v, "enable", IC_ENABLE, "Enable", "", "", !en, mc, y, Msg.StartupToggle { orig_idx: oi })
+    y += ov_mitem(mut v, "disable", IC_DISABLE, "Disable", "", "", en, mc, y, Msg.StartupToggle { orig_idx: oi })
+    y += ov_mdiv(mut v, "d1")
+    y += ov_mitem(mut v, "loc", IC_FOLDER, "Open file location", "", "", true, mc, y, Msg.StartupOpenLoc { orig_idx: oi })
+    y += ov_mitem(mut v, "search", IC_GLOBE, "Search online", "", "", true, mc, y, Msg.SearchOnline { name: nm })
+}
+
+priv fn ov_menu_user(s: App, mc: OvMenuCtx, mut v: ui.View<Msg>) {
+    let sid: u64 = if s.user_sel_id != 0xFFFFFFFFu64 { s.user_sel_id } else { s.menu_pid }
+    let y: f32 = 0.0
+    y += ov_mitem(mut v, "disc", IC_DISCONNECT, "Disconnect", "", "", true, mc, y, Msg.UserDisconnect { session_id: sid })
+    y += ov_mitem(mut v, "signoff", IC_DISABLE, "Sign off", "", "", true, mc, y, Msg.UserLogoff { session_id: sid })
+}
+
+priv fn ov_menu_detail(s: App, mc: OvMenuCtx, mut v: ui.View<Msg>) {
+    let nm = ov_or(s.menu_text, "process", "process")
+    let pbox = ov_menu_box(s)
+    let pmx: f32 = ov_panel_x(s, pbox.w, s.menu_x)
+    let pmy: f32 = ov_panel_y(s, pbox.h, s.menu_y)
+    let y: f32 = 0.0
+    y += ov_mitem(mut v, "end", IC_END_TASK, "End task", "", "", true, mc, y, Msg.OpenModal { kind: ModalKind.EndTaskConfirm, pid: s.menu_pid, title: nm.clone() })
+    y += ov_mitem(mut v, "tree", IC_END_TASK, "End process tree", "", "", true, mc, y, Msg.OpenModal { kind: ModalKind.EndTreeConfirm, pid: s.menu_pid, title: nm.clone() })
+    y += ov_mdiv(mut v, "d1")
+    let sub_x_right: f32 = pmx + pbox.w - 2.0
+    let sub_x_raw: f32 = if sub_x_right + OV_SUB_W <= s.win_w - OV_SCREEN_MARGIN { sub_x_right } else { pmx - OV_SUB_W + 2.0 }
+    let sub_x: f32 = ov_panel_x(s, OV_SUB_W, sub_x_raw)
+    let sub_y: f32 = ov_panel_y(s, ov_sub_h(), pmy + OV_PANEL_PAD + y)
+    y += ov_mitem(mut v, "prio", "", "Set priority", "", IC_CHEV_RIGHT, true, mc, y, Msg.OpenMenu { kind: MenuKind.DetailPriority, x: sub_x, y: sub_y, pid: s.menu_pid, idx: s.menu_idx, text: s.menu_text.clone() })
+    y += ov_mitem(mut v, "aff", "", "Set affinity...", "", "", true, mc, y, Msg.OpenModal { kind: ModalKind.Affinity, pid: s.menu_pid, title: nm.clone() })
+    y += ov_mitem(mut v, "wait", "", "Analyze wait chain...", "", "", true, mc, y, Msg.AnalyzeWaitChain { pid: s.menu_pid })
+    y += ov_mdiv(mut v, "d2")
+    y += ov_mitem(mut v, "susp", IC_PAUSE, "Suspend", "", "", true, mc, y, Msg.SuspendProc { pid: s.menu_pid })
+    y += ov_mitem(mut v, "res", IC_PLAY, "Resume", "", "", true, mc, y, Msg.ResumeProc { pid: s.menu_pid })
+    y += ov_mdiv(mut v, "d3")
+    y += ov_mitem(mut v, "dump", "", "Create memory dump file", "", "", true, mc, y, Msg.CreateDump { pid: s.menu_pid })
+    y += ov_mitem(mut v, "svc", IC_SERVICES, "Go to service(s)", "", "", s.menu_pid != 0u64, mc, y, Msg.GoToService { pid: s.menu_pid })
+    y += ov_mitem(mut v, "loc", IC_FOLDER, "Open file location", "", "", true, mc, y, Msg.OpenLocation { pid: s.menu_pid })
+    y += ov_mitem(mut v, "props", IC_INFO, "Properties", "", "", true, mc, y, Msg.OpenProperties { pid: s.menu_pid })
+    y += ov_mitem(mut v, "cols", IC_DETAILS, "Select columns...", "", "", true, mc, y, Msg.OpenModal { kind: ModalKind.SelectColumns, pid: 0u64, title: "" })
+}
+
+priv fn ov_menu_priority(s: App, mc: OvMenuCtx, mut v: ui.View<Msg>) {
+    let y: f32 = 0.0
+    y += ov_mitem(mut v, "p0", "", "Realtime", "", "", true, mc, y, Msg.SetPriority { pid: s.menu_pid, prio: 0u64 })
+    y += ov_mitem(mut v, "p1", "", "High", "", "", true, mc, y, Msg.SetPriority { pid: s.menu_pid, prio: 1u64 })
+    y += ov_mitem(mut v, "p2", "", "Above normal", "", "", true, mc, y, Msg.SetPriority { pid: s.menu_pid, prio: 2u64 })
+    y += ov_mitem(mut v, "p3", "", "Normal", "", "", true, mc, y, Msg.SetPriority { pid: s.menu_pid, prio: 3u64 })
+    y += ov_mitem(mut v, "p4", "", "Below normal", "", "", true, mc, y, Msg.SetPriority { pid: s.menu_pid, prio: 4u64 })
+    y += ov_mitem(mut v, "p5", "", "Low", "", "", true, mc, y, Msg.SetPriority { pid: s.menu_pid, prio: 5u64 })
+}
+
+priv fn ov_menu_service(s: App, mc: OvMenuCtx, mut v: ui.View<Msg>) {
+    let nm = ov_or(s.menu_text, s.svc_sel_name, "service")
+    let run: i64 = s.svc_sel_running
+    let n = s.snap.svcs.len()
+    let i: u64 = 0u64
+    while i < n {
+        let r: SvcRow = s.snap.svcs[i].clone()
+        if nm.len > 0 && r.name == nm {
+            run = r.running
+            break
+        }
+        i += 1u64
+    }
+    let can_start: bool = run == 0i64
+    let can_stop: bool = run == 1i64
+    let can_restart: bool = run == 1i64
+    let y: f32 = 0.0
+    y += ov_mitem(mut v, "details", IC_DETAILS, "Go to details", "", "", s.menu_pid != 0u64, mc, y, Msg.GoToDetails { pid: s.menu_pid })
+    y += ov_mitem(mut v, "start", IC_PLAY, "Start", "", "", can_start, mc, y, Msg.SvcStart { name: nm.clone() })
+    y += ov_mitem(mut v, "stop", IC_STOP, "Stop", "", "", can_stop, mc, y, Msg.SvcStop { name: nm.clone() })
+    y += ov_mitem(mut v, "restart", IC_REFRESH, "Restart", "", "", can_restart, mc, y, Msg.SvcRestart { name: nm.clone() })
+    y += ov_mdiv(mut v, "d1")
+    y += ov_mitem(mut v, "msc", IC_SETTINGS, "Open Services", "", "", true, mc, y, Msg.OpenServicesMsc)
+    y += ov_mitem(mut v, "search", IC_GLOBE, "Search online", "", "", true, mc, y, Msg.SearchOnline { name: nm })
+}
+
+priv fn ov_menu_history(s: App, mc: OvMenuCtx, mut v: ui.View<Msg>) {
+    let y: f32 = 0.0
+    y += ov_mitem(mut v, "del", IC_DELETE, "Delete usage history", "", "", true, mc, y, Msg.DeleteHistory)
+}
+
+priv fn ov_menu_svc_more(s: App, mc: OvMenuCtx, mut v: ui.View<Msg>) {
+    let y: f32 = 0.0
+    y += ov_mitem(mut v, "msc", IC_SETTINGS, "Open Services", "", "", true, mc, y, Msg.OpenServicesMsc)
+    y += ov_mdiv(mut v, "d1")
+    y += ov_mitem(mut v, "refresh", IC_REFRESH, "Refresh now", "F5", "", true, mc, y, Msg.ForceRefresh)
+    y += ov_mitem(mut v, "top", ov_chk(s.always_on_top), "Always on top", "", "", true, mc, y, Msg.ToggleAlwaysOnTop)
+}
+
+priv fn ov_menu_startup_more(s: App, mc: OvMenuCtx, mut v: ui.View<Msg>) {
+    let y: f32 = 0.0
+    y += ov_mitem(mut v, "refresh", IC_REFRESH, "Refresh now", "F5", "", true, mc, y, Msg.ForceRefresh)
+    y += ov_mitem(mut v, "top", ov_chk(s.always_on_top), "Always on top", "", "", true, mc, y, Msg.ToggleAlwaysOnTop)
+}
+
+priv fn ov_menu_history_more(s: App, mc: OvMenuCtx, mut v: ui.View<Msg>) {
+    let y: f32 = 0.0
+    y += ov_mitem(mut v, "del", IC_DELETE, "Delete usage history", "", "", true, mc, y, Msg.DeleteHistory)
+    y += ov_mdiv(mut v, "d1")
+    y += ov_mitem(mut v, "refresh", IC_REFRESH, "Refresh now", "F5", "", true, mc, y, Msg.ForceRefresh)
+}
+
+priv fn ov_menu_user_more(s: App, mc: OvMenuCtx, mut v: ui.View<Msg>) {
+    let y: f32 = 0.0
+    y += ov_mitem(mut v, "refresh", IC_REFRESH, "Refresh now", "F5", "", true, mc, y, Msg.ForceRefresh)
+    y += ov_mitem(mut v, "top", ov_chk(s.always_on_top), "Always on top", "", "", true, mc, y, Msg.ToggleAlwaysOnTop)
+}
+
+priv fn ov_menu_set_start(s: App, mc: OvMenuCtx, mut v: ui.View<Msg>) {
+    let y: f32 = 0.0
+    y += ov_mitem(mut v, "sp0", ov_chk(s.default_tab == 0u32), "Processes", "", "", s.default_tab != 0u32, mc, y, Msg.SetDefaultTab { tab: 0u32 })
+    y += ov_mitem(mut v, "sp1", ov_chk(s.default_tab == 1u32), "Performance", "", "", s.default_tab != 1u32, mc, y, Msg.SetDefaultTab { tab: 1u32 })
+    y += ov_mitem(mut v, "sp2", ov_chk(s.default_tab == 2u32), "App history", "", "", s.default_tab != 2u32, mc, y, Msg.SetDefaultTab { tab: 2u32 })
+    y += ov_mitem(mut v, "sp3", ov_chk(s.default_tab == 3u32), "Startup apps", "", "", s.default_tab != 3u32, mc, y, Msg.SetDefaultTab { tab: 3u32 })
+    y += ov_mitem(mut v, "sp4", ov_chk(s.default_tab == 4u32), "Users", "", "", s.default_tab != 4u32, mc, y, Msg.SetDefaultTab { tab: 4u32 })
+    y += ov_mitem(mut v, "sp5", ov_chk(s.default_tab == 5u32), "Details", "", "", s.default_tab != 5u32, mc, y, Msg.SetDefaultTab { tab: 5u32 })
+    y += ov_mitem(mut v, "sp6", ov_chk(s.default_tab == 6u32), "Services", "", "", s.default_tab != 6u32, mc, y, Msg.SetDefaultTab { tab: 6u32 })
+}
+
+priv fn ov_menu_set_speed(s: App, mc: OvMenuCtx, mut v: ui.View<Msg>) {
+    let y: f32 = 0.0
+    y += ov_mitem(mut v, "ss0", ov_chk(s.update_speed_ms == 500i64), "High", "", "", s.update_speed_ms != 500i64, mc, y, Msg.SetUpdateSpeed { ms: 500i64 })
+    y += ov_mitem(mut v, "ss1", ov_chk(s.update_speed_ms == 1000i64), "Normal", "", "", s.update_speed_ms != 1000i64, mc, y, Msg.SetUpdateSpeed { ms: 1000i64 })
+    y += ov_mitem(mut v, "ss2", ov_chk(s.update_speed_ms == 4000i64), "Low", "", "", s.update_speed_ms != 4000i64, mc, y, Msg.SetUpdateSpeed { ms: 4000i64 })
+    y += ov_mitem(mut v, "ss3", ov_chk(s.update_speed_ms == 0i64), "Paused", "", "", s.update_speed_ms != 0i64, mc, y, Msg.SetUpdateSpeed { ms: 0i64 })
+}
+
+// ---- Modal primitives ----
+
+priv fn ov_check_visual(mut v: ui.View<Msg>, key: str, checked: bool) {
+    if checked {
+        v.stack(key, ui.Box {
+            w: .Fixed { pt: 16.0 },
+            h: .Fixed { pt: 16.0 },
+            radius: 3.0,
+            bg: c_accent(),
+            border_w: 1.0,
+            border_color: c_accent(),
+            align: .Center,
+        }, |mut v| {
+            draw_glyph(mut v, "ck", IC_CHECK, 16.0, 10.0, rgb(0x000000u32))
+        })
+    } else {
+        v.stack(key, ui.Box {
+            w: .Fixed { pt: 16.0 },
+            h: .Fixed { pt: 16.0 },
+            radius: 3.0,
+            bg: c_input_bg(),
+            border_w: 1.0,
+            border_color: rgb(0x808080u32),
+        }, |mut v| {})
+    }
+}
+
+priv fn ov_check(mut v: ui.View<Msg>, key: str, label: str, checked: bool, move msg: Msg) {
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, radius: 4.0 }, |mut v| {
+        v.row("in", ui.Box { w: .Fill, h: .Fill, gap: 10.0, align: .Center }, |mut v| {
+            ov_check_visual(mut v, "cb", checked)
+            draw_txt(mut v, "lb", label, ov_f_check(), c_text())
+        })
+        v.button_box("hit", "", .Fill, .Fill, f_small(), move msg)
+        v.style(ui.Style { fill_color: .Some(ui.Color.clear()), border_w: 0.0, border_color: .Some(ui.Color.clear()) })
+    })
+}
+
+priv fn ov_check_cell(mut v: ui.View<Msg>, key: str, label: str, checked: bool, width: f32, move msg: Msg) {
+    v.stack(key, ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 28.0 }, radius: 4.0 }, |mut v| {
+        v.row("in", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center }, |mut v| {
+            ov_check_visual(mut v, "cb", checked)
+            draw_txt(mut v, "lb", label, ov_f_item(), c_text())
+        })
+        v.button_box("hit", "", .Fill, .Fill, f_small(), move msg)
+        v.style(ui.Style { fill_color: .Some(ui.Color.clear()), border_w: 0.0, border_color: .Some(ui.Color.clear()) })
+    })
+}
+
+priv fn ov_btn(mut v: ui.View<Msg>, key: str, label: str, primary: bool, enabled: bool, hovered: bool, move msg: Msg) {
+    let hov: bool = hovered && enabled
+    let sec_bg: ui.Color = if hov { ov_item_hover() } else { c_btn_bg() }
+    let acc_bg: ui.Color = if hov { rgb(0x7AD8FFu32) } else { c_btn_accent() }
+    let bgc: ui.Color = if !enabled { c_btn_bg() } else if primary { acc_bg } else { sec_bg }
+    let bdc = if primary && enabled { c_btn_accent() } else { c_btn_border() }
+    let ink = if !enabled { c_text_disabled() } else if primary { c_btn_accent_ink() } else { c_text() }
+    v.stack(key, ui.Box {
+        w: .Fixed { pt: OV_BTN_W },
+        h: .Fixed { pt: OV_BTN_H },
+        radius: 4.0,
+        bg: bgc,
+        border_w: 1.0,
+        border_color: bdc,
+    }, |mut v| {
+        v.row("in", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(8.0, 0.0), align: .Center }, |mut v| {
+            v.text_box("lb", label, .Fill, .Hug, ov_f_btn())
+            v.style(ui.Style { ink_color: .Some(ink), text_align: .Some(ui.TextAlign.Center), text_trim: ui.TextTrim.Cap, clip_children: true })
+        })
+        if enabled {
+            v.button_box("hit", "", .Fill, .Fill, f_small(), move msg)
+            v.style(ui.Style { fill_color: .Some(ui.Color.clear()), border_w: 0.0, border_color: .Some(ui.Color.clear()) })
+        }
+    })
+}
+
+priv fn ov_footer(mut v: ui.View<Msg>, key: str, left: |mut ui.View<Msg>| -> (), buttons: |mut ui.View<Msg>| -> ()) {
+    let fg = v.open_col(key, ui.Box {
+        w: .Fill,
+        h: .Fixed { pt: OV_FOOT_H },
+        bg: c_modal_footer(),
+        gap: 0.0,
+    })
+    v.style(ui.Style { radii: .Some(ui.CornerRadii.new(0.0, 0.0, 8.0, 8.0)) })
+    draw_hline(mut v, "fsep", ov_foot_sep())
+    let fr = v.open_row("frow", ui.Box {
+        w: .Fill,
+        h: .Fixed { pt: OV_FOOT_ROW_H },
+        pad: ui.Insets { left: OV_FOOT_PADX, top: 0.0, right: OV_FOOT_PADX, bottom: 0.0 },
+        gap: OV_BTN_GAP,
+        align: .Center,
+    })
+    left(mut v)
+    v.spacer("fsp", .Fill, .Fixed { pt: 1.0 })
+    buttons(mut v)
+    v.end(move fr)
+    v.end(move fg)
+}
+
+priv fn ov_dialog_style() -> ui.Style {
+    ui.Style {
+        fill_color: .Some(c_modal_bg()),
+        border_w: 1.0,
+        border_color: .Some(ov_modal_border()),
+        radius: 8.0,
+        shadow_blur: 28.0,
+        shadow_dy: 8.0,
+        shadow_alpha: 0.55,
+        clip_children: true,
+        overlay: true,
+    }
+}
+
+priv fn ov_dlg_left(s: App, w: f32) -> f32 {
+    (s.win_w - w) * 0.5
+}
+
+priv fn ov_dlg_top(s: App, h: f32) -> f32 {
+    (s.win_h - h) * 0.5
+}
+
+priv fn ov_btn_hov(s: App, x: f32, y: f32) -> bool {
+    s.mouse_x >= x && s.mouse_x < x + OV_BTN_W && s.mouse_y >= y && s.mouse_y < y + OV_BTN_H
+}
+
+// ---- Modal host ----
+
+priv fn ov_draw_modal(s: App, mut v: ui.View<Msg>) {
+    let g0 = v.open_stack("ov_modal", ui.Box { w: .Fill, h: .Fill })
+    v.style(ui.Style { overlay: true, blocks_input: true })
+    v.col("mv_scrim", ui.Box { w: .Fill, h: .Fill, bg: ov_c_scrim() }, |mut v| {})
+    v.button_box("mv_scrim_hit", "", .Fill, .Fill, f_small(), Msg.CloseModal)
+    v.style(ui.Style { fill_color: .Some(ui.Color.clear()), border_w: 0.0, border_color: .Some(ui.Color.clear()) })
+    v.row("mv_vc", ui.Box { w: .Fill, h: .Fill, align: .Center }, |mut v| {
+        v.spacer("mv_ml", .Fill, .Fixed { pt: 1.0 })
+        v.col("mv_hc", ui.Box { w: .Hug, h: .Hug, align: .Center }, |mut v| {
+            match s.modal {
+                ModalKind.RunNewTask => { ov_modal_run(s, mut v) }
+                ModalKind.EndTaskConfirm => { ov_modal_end(s, mut v, false) }
+                ModalKind.EndTreeConfirm => { ov_modal_end(s, mut v, true) }
+                ModalKind.Affinity => { ov_modal_affinity(s, mut v) }
+                ModalKind.WaitChain => { ov_modal_wait(s, mut v) }
+                ModalKind.DumpResult => { ov_modal_dump(s, mut v) }
+                ModalKind.SelectColumns => { ov_modal_cols(s, mut v) }
+                ModalKind.About => { ov_modal_about(s, mut v) }
+                _ => {}
+            }
+        })
+        v.spacer("mv_mr", .Fill, .Fixed { pt: 1.0 })
+    })
+    v.end(move g0)
+}
+
+// ---- Dialogs ----
+
+priv fn ov_modal_run(s: App, mut v: ui.View<Msg>) {
+    let w: f32 = 440.0
+    let body_h: f32 = 202.0
+    let total_h: f32 = body_h + OV_FOOT_H
+    let left: f32 = ov_dlg_left(s, w)
+    let top: f32 = ov_dlg_top(s, total_h)
+    let btn_y: f32 = top + body_h + 15.0
+    let browse_x: f32 = left + OV_FOOT_PADX
+    let cancel_x: f32 = left + w - OV_FOOT_PADX - OV_BTN_W
+    let ok_x: f32 = cancel_x - OV_BTN_GAP - OV_BTN_W
+    let hov_browse: bool = ov_btn_hov(s, browse_x, btn_y)
+    let hov_ok: bool = ov_btn_hov(s, ok_x, btn_y)
+    let hov_cancel: bool = ov_btn_hov(s, cancel_x, btn_y)
+    let pg = v.open_col("dlg_run", ui.Box { w: .Fixed { pt: w }, h: .Hug })
+    v.style(ov_dialog_style())
+    v.col("body", ui.Box {
+        w: .Fill,
+        h: .Fixed { pt: body_h },
+        pad: ui.Insets { left: 24.0, top: 20.0, right: 24.0, bottom: 18.0 },
+        gap: 12.0,
+    }, |mut v| {
+        v.row("tr", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center }, |mut v| {
+            draw_txt(mut v, "title", "Create new task", f_modal_t(), c_text())
+        })
+        v.col("sub", ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, gap: 0.0 }, |mut v| {
+            v.row("s1r", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, align: .Center }, |mut v| {
+                draw_txt_fill(mut v, "s1", "Type the name of a program, folder, document, or Internet", ov_f_sub(), c_text_muted())
+            })
+            v.row("s2r", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, align: .Center }, |mut v| {
+                draw_txt_fill(mut v, "s2", "resource, and Windows will open it for you.", ov_f_sub(), c_text_muted())
+            })
+        })
+        v.row("orow", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, gap: 10.0, align: .Center }, |mut v| {
+            draw_txt(mut v, "lbl", "Open:", ov_f_item(), c_text())
+            v.stack("run_wrap", ui.Box {
+                w: .Fill,
+                h: .Fixed { pt: 32.0 },
+                radius: 4.0,
+                bg: c_input_bg(),
+                border_w: 1.0,
+                border_color: ov_input_bdr(),
+                clip: true,
+            }, |mut v| {
+                v.col("rbot", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+                    v.spacer("rbot_sp", .Fixed { pt: 1.0 }, .Fill)
+                    v.row("rbot_ln", ui.Box { w: .Fill, h: .Fixed { pt: 2.0 }, bg: c_search_focus() }, |mut v| {})
+                })
+                v.row("rin", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 9.0, top: 0.0, right: 9.0, bottom: 0.0 }, align: .Center }, |mut v| {
+                    v.field_in("run_in", "e.g. notepad, cmd, wt", .Fill, .Fixed { pt: 28.0 }, f_cmd(), s.run_field, on_run_task_change)
+                    v.style(ui.Style { fill_color: .Some(ui.Color.clear()), border_w: 0.0, border_color: .Some(ui.Color.clear()), ink_color: .Some(c_text()), caret_ink: .Some(c_text()) })
+                })
+            })
+        })
+        ov_check(mut v, "admin", "Create this task with administrative privileges.", s.run_admin, Msg.RunTaskToggleAdmin)
+    })
+    ov_footer(mut v, "foot", |mut v| {
+        ov_btn(mut v, "browse", "Browse...", false, true, hov_browse, Msg.RunTaskBrowse)
+    }, |mut v| {
+        ov_btn(mut v, "ok", "OK", true, true, hov_ok, Msg.RunTaskSubmit)
+        ov_btn(mut v, "cancel", "Cancel", false, true, hov_cancel, Msg.CloseModal)
+    })
+    v.end(move pg)
+}
+
+priv fn ov_modal_end(s: App, mut v: ui.View<Msg>, tree: bool) {
+    let nm = s.modal_title
+    let w: f32 = 420.0
+    let has_nm: bool = nm.len > 0
+    let warn_h: f32 = if tree { 60.0 } else { 40.0 }
+    let name_h: f32 = if has_nm { 22.0 } else { 0.0 }
+    let gaps_h: f32 = if has_nm { 20.0 } else { 10.0 }
+    let body_h: f32 = 40.0 + 28.0 + name_h + warn_h + gaps_h
+    let total_h: f32 = body_h + OV_FOOT_H
+    let left: f32 = ov_dlg_left(s, w)
+    let top: f32 = ov_dlg_top(s, total_h)
+    let btn_y: f32 = top + body_h + 15.0
+    let cancel_x: f32 = left + w - OV_FOOT_PADX - OV_BTN_W
+    let end_x: f32 = cancel_x - OV_BTN_GAP - OV_BTN_W
+    let hov_end: bool = ov_btn_hov(s, end_x, btn_y)
+    let hov_cancel: bool = ov_btn_hov(s, cancel_x, btn_y)
+    let pg = v.open_col("dlg_end", ui.Box { w: .Fixed { pt: w }, h: .Hug })
+    v.style(ov_dialog_style())
+    v.col("body", ui.Box {
+        w: .Fill,
+        h: .Fixed { pt: body_h },
+        pad: ui.Insets { left: 24.0, top: 20.0, right: 24.0, bottom: 20.0 },
+        gap: 10.0,
+    }, |mut v| {
+        v.row("tr", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center }, |mut v| {
+            if tree {
+                draw_txt(mut v, "title", "End process tree?", f_modal_t(), c_text())
+            } else {
+                draw_txt(mut v, "title", "End task?", f_modal_t(), c_text())
+            }
+        })
+        if has_nm {
+            v.row("nmr", ui.Box { w: .Fill, h: .Fixed { pt: 22.0 }, align: .Center }, |mut v| {
+                draw_txt_fill(mut v, "nm", nm, ov_f_semibold(), c_text())
+            })
+        }
+        if tree {
+            v.col("warn", ui.Box { w: .Fill, h: .Fixed { pt: warn_h }, gap: 0.0 }, |mut v| {
+                v.row("w1r", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, align: .Center }, |mut v| {
+                    draw_txt_fill(mut v, "w1", "If you end this process tree, this process and all of", ov_f_sub(), c_text_soft())
+                })
+                v.row("w2r", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, align: .Center }, |mut v| {
+                    draw_txt_fill(mut v, "w2", "its child processes will end. Any unsaved data in", ov_f_sub(), c_text_soft())
+                })
+                v.row("w3r", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, align: .Center }, |mut v| {
+                    draw_txt_fill(mut v, "w3", "these processes will be lost.", ov_f_sub(), c_text_soft())
+                })
+            })
+        } else {
+            v.col("warn", ui.Box { w: .Fill, h: .Fixed { pt: warn_h }, gap: 0.0 }, |mut v| {
+                v.row("w1r", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, align: .Center }, |mut v| {
+                    draw_txt_fill(mut v, "w1", "If you end this process, its data will be lost and it", ov_f_sub(), c_text_soft())
+                })
+                v.row("w2r", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, align: .Center }, |mut v| {
+                    draw_txt_fill(mut v, "w2", "will not be saved.", ov_f_sub(), c_text_soft())
+                })
+            })
+        }
+    })
+    if tree {
+        ov_footer(mut v, "foot", |mut v| {}, |mut v| {
+            ov_btn(mut v, "go", "End process", true, true, hov_end, Msg.ConfirmEndTree)
+            ov_btn(mut v, "cancel", "Cancel", false, true, hov_cancel, Msg.CloseModal)
+        })
+    } else {
+        ov_footer(mut v, "foot", |mut v| {}, |mut v| {
+            ov_btn(mut v, "go", "End process", true, true, hov_end, Msg.ConfirmEndTask)
+            ov_btn(mut v, "cancel", "Cancel", false, true, hov_cancel, Msg.CloseModal)
+        })
+    }
+    v.end(move pg)
+}
+
+priv fn ov_aff_count(s: App) -> u64 {
+    let n: u64 = s.snap.cpu_logical.to_u64()
+    if n < 1u64 { 1u64 } else if n > 64u64 { 64u64 } else { n }
+}
+
+priv fn ov_aff_all(s: App) -> bool {
+    let n: u64 = ov_aff_count(s)
+    if n >= 64u64 { return s.aff_mask == 0xFFFFFFFFFFFFFFFFu64 }
+    let full: u64 = (1u64 << n) - 1u64
+    (s.aff_mask & full) == full
+}
+
+priv fn ov_modal_affinity(s: App, mut v: ui.View<Msg>) {
+    let w: f32 = 400.0
+    let n: u64 = ov_aff_count(s)
+    let cols: u64 = 4u64
+    let rows: u64 = (n + cols - 1u64) / cols
+    let grid_h: f32 = if rows > 12u64 { 336.0 } else { (rows * 28u64).to_f32() }
+    let body_h: f32 = 146.0 + grid_h
+    let total_h: f32 = body_h + OV_FOOT_H
+    let left: f32 = ov_dlg_left(s, w)
+    let top: f32 = ov_dlg_top(s, total_h)
+    let btn_y: f32 = top + body_h + 15.0
+    let cancel_x: f32 = left + w - OV_FOOT_PADX - OV_BTN_W
+    let ok_x: f32 = cancel_x - OV_BTN_GAP - OV_BTN_W
+    let hov_ok: bool = ov_btn_hov(s, ok_x, btn_y)
+    let hov_cancel: bool = ov_btn_hov(s, cancel_x, btn_y)
+    let pg = v.open_col("dlg_aff", ui.Box { w: .Fixed { pt: w }, h: .Hug })
+    v.style(ov_dialog_style())
+    v.col("body", ui.Box {
+        w: .Fill,
+        h: .Fixed { pt: body_h },
+        pad: ui.Insets { left: 24.0, top: 20.0, right: 24.0, bottom: 20.0 },
+        gap: 10.0,
+    }, |mut v| {
+        v.row("tr", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center }, |mut v| {
+            draw_txt(mut v, "title", "Processor affinity", f_modal_t(), c_text())
+        })
+        v.row("sr", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, align: .Center }, |mut v| {
+            draw_txt_fill(mut v, "sub", "Select the processors that this process can use.", ov_f_sub(), c_text_muted())
+        })
+        ov_check(mut v, "all", "<All Processors>", ov_aff_all(s), Msg.AffinityToggleAll)
+        let sg = v.open_scroll("aff_sc", ui.Box { w: .Fill, h: .Fixed { pt: grid_h }, gap: 0.0 })
+        let r: u64 = 0u64
+        while r < rows {
+            let rg = v.open_row("ar_${r}", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: 4.0, align: .Center })
+            let c: u64 = 0u64
+            while c < cols {
+                let idx: u64 = r * cols + c
+                if idx < n {
+                    let on: bool = ((s.aff_mask >> idx) & 1u64) != 0u64
+                    ov_check_cell(mut v, "ac_${idx}", "CPU ${idx}", on, 84.0, Msg.AffinityToggleBit { bit: idx.to_u32() })
+                } else {
+                    v.spacer("as_${idx}", .Fixed { pt: 84.0 }, .Fixed { pt: 1.0 })
+                }
+                c += 1u64
+            }
+            v.end(move rg)
+            r += 1u64
+        }
+        v.end(move sg)
+    })
+    ov_footer(mut v, "foot", |mut v| {}, |mut v| {
+        ov_btn(mut v, "ok", "OK", true, true, hov_ok, Msg.AffinitySubmit)
+        ov_btn(mut v, "cancel", "Cancel", false, true, hov_cancel, Msg.CloseModal)
+    })
+    v.end(move pg)
+}
+
+priv fn ov_modal_wait(s: App, mut v: ui.View<Msg>) {
+    let w: f32 = 460.0
+    let n = s.snap.wait_chain.len()
+    let dl: bool = s.snap.wait_deadlock
+    let badge_h: f32 = if dl { 26.0 } else { 0.0 }
+    let badge_gap: f32 = if dl { 10.0 } else { 0.0 }
+    let body_h: f32 = if n == 0u64 { 98.0 + badge_h + badge_gap } else { 40.0 + 28.0 + badge_h + badge_gap + 10.0 + 280.0 }
+    let total_h: f32 = body_h + OV_FOOT_H
+    let left: f32 = ov_dlg_left(s, w)
+    let top: f32 = ov_dlg_top(s, total_h)
+    let btn_y: f32 = top + body_h + 15.0
+    let close_x: f32 = left + w - OV_FOOT_PADX - OV_BTN_W
+    let hov_close: bool = ov_btn_hov(s, close_x, btn_y)
+    let pg = v.open_col("dlg_wait", ui.Box { w: .Fixed { pt: w }, h: .Hug })
+    v.style(ov_dialog_style())
+    v.col("body", ui.Box {
+        w: .Fill,
+        h: .Fixed { pt: body_h },
+        pad: ui.Insets { left: 24.0, top: 20.0, right: 24.0, bottom: 20.0 },
+        gap: 10.0,
+    }, |mut v| {
+        v.row("tr", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center }, |mut v| {
+            draw_txt(mut v, "title", "Analyze wait chain", f_modal_t(), c_text())
+        })
+        if dl {
+            v.row("dlrow", ui.Box { w: .Fill, h: .Fixed { pt: 26.0 }, align: .Center }, |mut v| {
+                v.row("dlbadge", ui.Box {
+                    w: .Hug,
+                    h: .Hug,
+                    pad: ui.Insets.xy(8.0, 4.0),
+                    radius: 4.0,
+                    bg: ov_danger_bg(),
+                    border_w: 1.0,
+                    border_color: ov_danger_bdr(),
+                }, |mut v| {
+                    draw_txt(mut v, "t", "Deadlock detected", ov_f_check(), rgb(0xFF8A8Au32))
+                })
+            })
+        }
+        if n == 0u64 {
+            v.row("empty_r", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, align: .Center }, |mut v| {
+                draw_txt_fill(mut v, "empty", "No wait chain information is available for this process.", ov_f_sub(), c_text_muted())
+            })
+        } else {
+            let wl = v.open_scroll("wlist", ui.Box {
+                w: .Fill,
+                h: .Fixed { pt: 280.0 },
+                gap: 4.0,
+                pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 0.0 },
+            })
+            let i: u64 = 0u64
+            while i < n {
+                v.row("wl_${i}", ui.Box {
+                    w: .Fill,
+                    h: .Hug,
+                    pad: ui.Insets.all(8.0),
+                    radius: 4.0,
+                    bg: rgb(0x2A2A2Au32),
+                    gap: 8.0,
+                    align: .Start,
+                }, |mut v| {
+                    draw_txt(mut v, "bul", "\u{2022}", ov_f_sub(), c_text_muted())
+                    draw_txt_fill(mut v, "wt", s.snap.wait_chain[i], ov_f_sub(), c_text_soft())
+                })
+                i += 1u64
+            }
+            v.end(move wl)
+        }
+    })
+    ov_footer(mut v, "foot", |mut v| {}, |mut v| {
+        ov_btn(mut v, "close", "Close", true, true, hov_close, Msg.CloseModal)
+    })
+    v.end(move pg)
+}
+
+priv fn ov_modal_dump(s: App, mut v: ui.View<Msg>) {
+    let w: f32 = 440.0
+    let body_h: f32 = 124.0
+    let total_h: f32 = body_h + OV_FOOT_H
+    let left: f32 = ov_dlg_left(s, w)
+    let top: f32 = ov_dlg_top(s, total_h)
+    let btn_y: f32 = top + body_h + 15.0
+    let ok_x: f32 = left + w - OV_FOOT_PADX - OV_BTN_W
+    let hov_ok: bool = ov_btn_hov(s, ok_x, btn_y)
+    let msg = if s.snap.last_msg.len > 0 { s.snap.last_msg } else { "Memory dump completed." }
+    let pg = v.open_col("dlg_dump", ui.Box { w: .Fixed { pt: w }, h: .Hug })
+    v.style(ov_dialog_style())
+    v.col("body", ui.Box {
+        w: .Fill,
+        h: .Fixed { pt: body_h },
+        pad: ui.Insets { left: 24.0, top: 20.0, right: 24.0, bottom: 20.0 },
+        gap: 12.0,
+    }, |mut v| {
+        v.row("tr", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center }, |mut v| {
+            draw_txt(mut v, "title", "Memory dump file", f_modal_t(), c_text())
+        })
+        v.row("msgrow", ui.Box { w: .Fill, h: .Fixed { pt: 44.0 }, gap: 10.0, align: .Start }, |mut v| {
+            draw_glyph(mut v, "ic", IC_INFO, 18.0, 16.0, c_accent())
+            draw_txt_fill(mut v, "msg", msg, ov_f_sub(), c_text_soft())
+        })
+    })
+    ov_footer(mut v, "foot", |mut v| {}, |mut v| {
+        ov_btn(mut v, "ok", "OK", true, true, hov_ok, Msg.CloseModal)
+    })
+    v.end(move pg)
+}
+
+priv fn ov_col_name(i: u64) -> str {
+    match i {
+        0u64 => "Name",
+        1u64 => "PID",
+        2u64 => "Status",
+        3u64 => "User name",
+        4u64 => "CPU",
+        5u64 => "Memory",
+        6u64 => "Architecture",
+        7u64 => "Description",
+        8u64 => "Base priority",
+        9u64 => "Threads",
+        10u64 => "Handles",
+        11u64 => "Command line",
+        _ => "",
+    }
+}
+
+priv fn ov_modal_cols(s: App, mut v: ui.View<Msg>) {
+    let w: f32 = 360.0
+    let body_h: f32 = 496.0
+    let total_h: f32 = body_h + OV_FOOT_H
+    let left: f32 = ov_dlg_left(s, w)
+    let top: f32 = ov_dlg_top(s, total_h)
+    let btn_y: f32 = top + body_h + 15.0
+    let cancel_x: f32 = left + w - OV_FOOT_PADX - OV_BTN_W
+    let ok_x: f32 = cancel_x - OV_BTN_GAP - OV_BTN_W
+    let hov_ok: bool = ov_btn_hov(s, ok_x, btn_y)
+    let hov_cancel: bool = ov_btn_hov(s, cancel_x, btn_y)
+    let pg = v.open_col("dlg_cols", ui.Box { w: .Fixed { pt: w }, h: .Hug })
+    v.style(ov_dialog_style())
+    v.col("body", ui.Box {
+        w: .Fill,
+        h: .Fixed { pt: body_h },
+        pad: ui.Insets { left: 24.0, top: 20.0, right: 24.0, bottom: 14.0 },
+        gap: 6.0,
+    }, |mut v| {
+        v.row("tr", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center }, |mut v| {
+            draw_txt(mut v, "title", "Select columns", f_modal_t(), c_text())
+        })
+        v.row("sr", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, align: .Center }, |mut v| {
+            draw_txt_fill(mut v, "sub", "Choose the columns to show in the Details view.", ov_f_sub(), c_text_muted())
+        })
+        let i: u64 = 0u64
+        while i < 12u64 {
+            let b: u32 = i.to_u32()
+            let on: bool = ((s.detail_col_mask >> b) & 1u32) != 0u32
+            ov_check(mut v, "col_${i}", ov_col_name(i), on, Msg.ToggleDetailCol { bit: b })
+            i += 1u64
+        }
+    })
+    ov_footer(mut v, "foot", |mut v| {}, |mut v| {
+        ov_btn(mut v, "ok", "OK", true, true, hov_ok, Msg.CloseModal)
+        ov_btn(mut v, "cancel", "Cancel", false, true, hov_cancel, Msg.CloseModal)
+    })
+    v.end(move pg)
+}
+
+priv fn ov_modal_about(s: App, mut v: ui.View<Msg>) {
+    let w: f32 = 380.0
+    let body_h: f32 = 151.0
+    let total_h: f32 = body_h + OV_FOOT_H
+    let left: f32 = ov_dlg_left(s, w)
+    let top: f32 = ov_dlg_top(s, total_h)
+    let btn_y: f32 = top + body_h + 15.0
+    let close_x: f32 = left + w - OV_FOOT_PADX - OV_BTN_W
+    let hov_close: bool = ov_btn_hov(s, close_x, btn_y)
+    let tt = if s.modal_title.len > 0 { s.modal_title } else { "Task Manager" }
+    let pg = v.open_col("dlg_about", ui.Box { w: .Fixed { pt: w }, h: .Hug })
+    v.style(ov_dialog_style())
+    v.col("body", ui.Box {
+        w: .Fill,
+        h: .Fixed { pt: body_h },
+        pad: ui.Insets { left: 24.0, top: 20.0, right: 24.0, bottom: 20.0 },
+        gap: 12.0,
+    }, |mut v| {
+        v.row("hdr", ui.Box { w: .Fill, h: .Fixed { pt: 48.0 }, gap: 12.0, align: .Center }, |mut v| {
+            v.stack("icbox", ui.Box {
+                w: .Fixed { pt: 36.0 },
+                h: .Fixed { pt: 36.0 },
+                radius: 8.0,
+                bg: ov_accent_soft(),
+                align: .Center,
+            }, |mut v| {
+                draw_glyph(mut v, "ic", IC_PERF, 24.0, 20.0, c_accent())
+            })
+            v.col("ht", ui.Box { w: .Fill, h: .Fixed { pt: 42.0 }, gap: 0.0 }, |mut v| {
+                v.row("ttr", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, align: .Center }, |mut v| {
+                    draw_txt_fill(mut v, "t", tt, f_modal_t(), c_text())
+                })
+                v.row("osr", ui.Box { w: .Fill, h: .Fixed { pt: 18.0 }, align: .Center }, |mut v| {
+                    draw_txt_fill(mut v, "os", s.snap.os_ver, ov_f_sub(), c_text_muted())
+                })
+            })
+        })
+        v.col("desc", ui.Box { w: .Fill, h: .Fixed { pt: 51.0 }, gap: 0.0 }, |mut v| {
+            v.row("d1r", ui.Box { w: .Fill, h: .Fixed { pt: 17.0 }, align: .Center }, |mut v| {
+                draw_txt_fill(mut v, "d1", "Built natively in Blood with pkg/ui (D3D12 +", ov_f_sub(), c_text_soft())
+            })
+            v.row("d2r", ui.Box { w: .Fill, h: .Fixed { pt: 17.0 }, align: .Center }, |mut v| {
+                draw_txt_fill(mut v, "d2", "DirectWrite + DirectComposition Mica).", ov_f_sub(), c_text_soft())
+            })
+            v.row("d3r", ui.Box { w: .Fill, h: .Fixed { pt: 17.0 }, align: .Center }, |mut v| {
+                draw_txt_fill(mut v, "d3", "Zero external DLLs \u{2022} Direct NT/Win32 telemetry", ui.Font.sized(11.5, ui.FACE_REGULAR), rgb(0x888888u32))
+            })
+        })
+    })
+    ov_footer(mut v, "foot", |mut v| {}, |mut v| {
+        ov_btn(mut v, "close", "Close", true, true, hov_close, Msg.CloseModal)
+    })
+    v.end(move pg)
+}

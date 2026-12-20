@@ -1,0 +1,290 @@
+namespace taskmgr
+
+// Custom registered font face slot for Segoe Fluent Icons (registered in main.blood)
+pub const FACE_ICONS: u8 = 16u8 // ui.FACE_USER
+
+// Verified Segoe Fluent Icons codepoints (matching Windows 11 25H2 Taskmgr.exe)
+pub const IC_HAMBURGER: str   = "\u{E700}"
+pub const IC_PROCESSES: str   = "\u{ECAA}" // Panes / window layout
+pub const IC_PERF: str        = "\u{E9D9}" // LineChart / pulse
+pub const IC_HISTORY: str     = "\u{E81C}" // History clock
+pub const IC_STARTUP: str     = "\u{EC4A}" // Speed / gauge
+pub const IC_USERS: str       = "\u{E716}" // People
+pub const IC_DETAILS: str     = "\u{E8FD}" // BulletedList
+pub const IC_SERVICES: str    = "\u{EA86}" // Puzzle piece
+pub const IC_SETTINGS: str    = "\u{E713}" // Gear
+pub const IC_SEARCH: str      = "\u{E721}" // Search magnifier
+pub const IC_CLEAR: str       = "\u{E894}" // Clear X
+pub const IC_RUN_TASK: str    = "\u{EFDA}" // Run new task (panes + plus badge)
+pub const IC_END_TASK: str    = "\u{F140}" // StatusCircleBlock / End task
+pub const IC_LEAF: str        = "\u{F1E8}" // Two-leaf / Efficiency mode
+pub const IC_MORE: str        = "\u{E712}" // More "..."
+pub const IC_CHEV_RIGHT: str  = "\u{E76C}" // ChevronRight
+pub const IC_CHEV_DOWN: str   = "\u{E70D}" // ChevronDown
+pub const IC_CHEV_UP: str     = "\u{E70E}" // ChevronUp
+pub const IC_PLAY: str        = "\u{E768}" // Play / Start
+pub const IC_STOP: str        = "\u{E71A}" // Stop
+pub const IC_REFRESH: str     = "\u{E72C}" // Refresh / Restart
+pub const IC_CHECK: str       = "\u{E73E}" // CheckMark
+pub const IC_ENABLE: str      = "\u{E930}" // Completed / Enable
+pub const IC_DISABLE: str     = "\u{E8D8}" // BlockContact / Disable
+pub const IC_INFO: str        = "\u{E946}" // Info / Properties
+pub const IC_DISCONNECT: str  = "\u{E8CD}" // Disconnect / SignOut
+pub const IC_MANAGE_USR: str  = "\u{E77B}" // Contact / Manage user
+pub const IC_OPEN_EXT: str    = "\u{E8A7}" // OpenInNewWindow
+pub const IC_COPY: str        = "\u{E8C8}" // Copy
+pub const IC_MINIMIZE: str    = "\u{E921}" // ChromeMinimize
+pub const IC_MAXIMIZE: str    = "\u{E922}" // ChromeMaximize
+pub const IC_RESTORE: str     = "\u{E923}" // ChromeRestore
+pub const IC_CLOSE: str       = "\u{E8BB}" // ChromeClose
+pub const IC_USER: str        = "\u{E77B}" // User icon
+pub const IC_PAUSE: str       = "\u{E769}" // Pause
+pub const IC_FOLDER: str      = "\u{E838}" // FolderOpen
+pub const IC_GLOBE: str       = "\u{E774}" // Search online
+pub const IC_DELETE: str      = "\u{E74D}" // Delete
+pub const IC_EXPAND: str      = "\u{E740}" // Expand
+pub const IC_COLLAPSE: str    = "\u{E73F}" // Collapse
+pub const IC_PIN: str         = "\u{E718}" // Pin / Always on top
+
+// Exact layout metrics (logical pt, verified at 1.5x DPI on blade Windows 11 25H2)
+pub const TITLEBAR_H: f32     = 52.0
+pub const RAIL_OPEN_W: f32    = 242.0
+pub const RAIL_CLOSED_W: f32  = 50.0
+pub const CMDBAR_H: f32       = 49.0
+pub const PROC_HDR_H: f32     = 53.0
+pub const PROC_ROW_H: f32     = 28.0
+pub const PROC_SEC_H: f32     = 34.0
+pub const TBL_HDR_H: f32      = 36.0
+pub const COMPACT_ROW_H: f32  = 20.0
+pub const COMPACT_HDR_H: f32  = 22.0
+pub const PERF_SIDE_W: f32    = 222.0
+pub const PERF_ITEM_H: f32    = 60.0
+
+// Shared titlebar geometry (search box + caption right padding; single source for UI + hit-testing)
+pub const CAP_RPAD: f32 = 2.5
+
+pub fn calc_search_w(win_w: f32) -> f32 {
+    let w: f32 = win_w * 0.33667
+    if w < 230.0 { 230.0 } else if w > 440.0 { 440.0 } else { w }
+}
+
+pub fn calc_search_x(win_w: f32) -> f32 {
+    let x: f32 = (win_w - calc_search_w(win_w)) * 0.5 - 18.0
+    if x < 40.0 { 40.0 } else if x > 620.0 { 620.0 } else { x }
+}
+
+// Exact Processes default column widths (logical pt, verified against blade factory default)
+pub const COL_PROC_NAME_W: f32   = 233.0
+pub const COL_PROC_STATUS_W: f32 = 120.0
+pub const COL_PROC_CPU_W: f32    = 73.0
+pub const COL_PROC_MEM_W: f32    = 73.0
+pub const COL_PROC_DISK_W: f32   = 72.0
+pub const COL_PROC_NET_W: f32    = 73.0
+
+// Exact sampled RGB colors (Windows 11 25H2 Dark Mode on blade)
+pub fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
+pub fn rgba(hex: u32, a: f32) -> ui.Color { ui.Color.from_rgb(hex, a) }
+
+pub fn c_chrome_bg(opaque: bool) -> ui.Color {
+    if opaque { rgb(0x201E1Cu32) } else { ui.Color.clear() }
+}
+pub fn c_card_bg() -> ui.Color          { rgb(0x191919u32) }
+pub fn c_card_border() -> ui.Color      { rgb(0x212121u32) }
+pub fn c_divider() -> ui.Color          { rgb(0x2C2C2Cu32) }
+pub fn c_col_vline() -> ui.Color        { rgb(0x2D2D2Du32) }
+pub fn c_col_vline_soft() -> ui.Color   { rgb(0x2D2D2Du32) }
+pub fn c_text() -> ui.Color             { rgb(0xFFFFFFu32) }
+pub fn c_text_soft() -> ui.Color        { rgb(0xD4D4D4u32) }
+pub fn c_text_muted() -> ui.Color       { rgb(0xA6A6A6u32) }
+pub fn c_text_disabled() -> ui.Color    { rgb(0x727272u32) }
+pub fn c_link() -> ui.Color             { rgb(0x99EBFFu32) }
+pub fn c_accent() -> ui.Color           { rgb(0x60CDFFu32) }
+pub fn c_nav_active() -> ui.Color       { rgb(0x312C2Au32) }
+pub fn c_nav_hover() -> ui.Color        { rgb(0x252525u32) }
+pub fn c_nav_pill(accent_rgb: u32) -> ui.Color {
+    if accent_rgb == 0x8A9AA3u32 { rgb(0x9EABAEu32) } else if accent_rgb != 0u32 { rgb(accent_rgb) } else { rgb(0x9EABAEu32) }
+}
+pub fn c_search_bg() -> ui.Color        { rgb(0x2E2C2Fu32) }
+pub fn c_search_border() -> ui.Color    { rgb(0x343134u32) }
+pub fn c_search_bottom() -> ui.Color    { rgb(0x312F32u32) }
+pub fn c_search_focus() -> ui.Color     { rgb(0x60CDFFu32) }
+pub fn c_row_sel() -> ui.Color          { rgb(0x2B2B2Bu32) }
+pub fn c_row_hover() -> ui.Color        { rgb(0x272727u32) }
+pub fn c_hdr_sorted() -> ui.Color       { rgb(0x272727u32) }
+pub fn c_hdr_focus_bdr() -> ui.Color    { rgb(0xFFFFFFu32) }
+pub fn c_side_sel() -> ui.Color         { rgb(0x272727u32) }
+pub fn c_side_hover() -> ui.Color       { rgb(0x222222u32) }
+pub fn c_btn_bg() -> ui.Color           { rgb(0x2D2D2Du32) }
+pub fn c_btn_border() -> ui.Color       { rgb(0x3D3D3Du32) }
+pub fn c_btn_accent() -> ui.Color       { rgb(0x60CDFFu32) }
+pub fn c_btn_accent_ink() -> ui.Color   { rgb(0x000000u32) }
+pub fn c_menu_bg() -> ui.Color          { rgb(0x2C2C2Cu32) }
+pub fn c_menu_border() -> ui.Color      { rgb(0x404040u32) }
+pub fn c_modal_bg() -> ui.Color         { rgb(0x202020u32) }
+pub fn c_modal_footer() -> ui.Color     { rgb(0x181818u32) }
+pub fn c_modal_scrim() -> ui.Color      { rgba(0x000000u32, 0.45) }
+pub fn c_close_hover() -> ui.Color      { rgb(0xC42B1Cu32) }
+pub fn c_cap_hover() -> ui.Color        { rgb(0x2D2D2Du32) }
+pub fn c_eff_leaf() -> ui.Color         { rgb(0x6CCB5Fu32) }
+pub fn c_running() -> ui.Color          { rgb(0x6CCB5Fu32) }
+pub fn c_input_bg() -> ui.Color         { rgb(0x272727u32) }
+pub fn c_setting_card() -> ui.Color     { rgb(0x222222u32) }
+pub fn c_setting_bdr() -> ui.Color      { rgb(0x2E2E2Eu32) }
+
+// Exact Processes heat-map palette (sampled from blade factory default 0_processes.png)
+pub fn c_heat(level: i64, selected: bool, hovered: bool) -> ui.Color {
+    if selected { return rgb(0x2B2F34u32) }
+    if hovered {
+        if level >= 2 { return rgb(0x2B2F35u32) }
+        return rgb(0x27292Bu32)
+    }
+    match level {
+        0 => rgb(0x1D1F21u32)
+        1 => rgb(0x21262Au32)
+        2 => rgb(0x262D34u32)
+        3 => rgb(0x2C3640u32)
+        _ => rgb(0x34414Eu32)
+    }
+}
+
+// Exact Performance graph colors (sampled from blade 1_perf_mem.png)
+pub fn c_graph_bg() -> ui.Color         { rgb(0x191919u32) }
+pub fn c_graph_border() -> ui.Color     { rgb(0x757575u32) }
+pub fn c_graph_grid() -> ui.Color       { rgb(0x2C2C2Cu32) }
+pub fn c_graph_curve() -> ui.Color      { rgb(0x5C9EFAu32) }
+pub fn c_graph_fill() -> ui.Color       { rgb(0x0F1D34u32) }
+pub fn c_graph_curve_mem() -> ui.Color  { rgb(0x5C9EFAu32) }
+pub fn c_graph_fill_mem() -> ui.Color   { rgb(0x0F1D34u32) }
+pub fn c_graph_curve_disk() -> ui.Color { rgb(0x5C9EFAu32) }
+pub fn c_graph_fill_disk() -> ui.Color  { rgb(0x0F1D34u32) }
+pub fn c_graph_curve_net() -> ui.Color  { rgb(0x5C9EFAu32) }
+pub fn c_graph_fill_net() -> ui.Color   { rgb(0x0F1D34u32) }
+pub fn c_graph_curve_gpu() -> ui.Color  { rgb(0x5C9EFAu32) }
+pub fn c_graph_fill_gpu() -> ui.Color   { rgb(0x0F1D34u32) }
+pub fn c_comp_border() -> ui.Color      { rgb(0x5C9EFAu32) }
+pub fn c_comp_in_use() -> ui.Color      { rgb(0x0F1D34u32) }
+pub fn c_comp_modified() -> ui.Color    { rgb(0x1C3559u32) }
+pub fn c_comp_standby() -> ui.Color     { rgb(0x191919u32) }
+pub fn c_comp_free() -> ui.Color        { rgb(0x191919u32) }
+
+// Exact typography presets (Windows 11 uses Regular 400 almost everywhere!)
+pub fn f_titlebar() -> ui.Font          { ui.Font.sized(12.8, ui.FACE_REGULAR) }
+pub fn f_page_title() -> ui.Font        { ui.Font.sized(14.5, ui.FACE_SEMIBOLD) }
+pub fn f_nav() -> ui.Font               { ui.Font.sized(14.0, ui.FACE_REGULAR) }
+pub fn f_cmd() -> ui.Font               { ui.Font.sized(12.5, ui.FACE_REGULAR) }
+pub fn f_search() -> ui.Font            { ui.Font.sized(12.5, ui.FACE_REGULAR) }
+pub fn f_hdr_big() -> ui.Font           { ui.Font.aligned(15.5, ui.FACE_REGULAR, ui.TextAlign.Right) }
+pub fn f_hdr_sub_l() -> ui.Font         { ui.Font.aligned(11.5, ui.FACE_REGULAR, ui.TextAlign.Left) }
+pub fn f_hdr_sub_r() -> ui.Font         { ui.Font.aligned(11.5, ui.FACE_REGULAR, ui.TextAlign.Right) }
+pub fn f_section() -> ui.Font           { ui.Font.sized(15.5, ui.FACE_REGULAR) }
+pub fn f_cell() -> ui.Font              { ui.Font.sized(12.0, ui.FACE_REGULAR) }
+pub fn f_cell_r() -> ui.Font            { ui.Font.aligned(12.0, ui.FACE_REGULAR, ui.TextAlign.Right) }
+pub fn f_cell_c() -> ui.Font            { ui.Font.aligned(12.0, ui.FACE_REGULAR, ui.TextAlign.Center) }
+pub fn f_small() -> ui.Font             { ui.Font.sized(11.0, ui.FACE_REGULAR) }
+pub fn f_small_r() -> ui.Font           { ui.Font.aligned(11.0, ui.FACE_REGULAR, ui.TextAlign.Right) }
+pub fn f_perf_title() -> ui.Font        { ui.Font.sized(24.0, ui.FACE_REGULAR) }
+pub fn f_perf_hw() -> ui.Font           { ui.Font.aligned(13.0, ui.FACE_REGULAR, ui.TextAlign.Right) }
+pub fn f_perf_side_t() -> ui.Font       { ui.Font.sized(13.5, ui.FACE_REGULAR) }
+pub fn f_perf_side_s() -> ui.Font       { ui.Font.sized(11.0, ui.FACE_REGULAR) }
+pub fn f_kpi_lbl() -> ui.Font           { ui.Font.sized(11.5, ui.FACE_REGULAR) }
+pub fn f_kpi_val() -> ui.Font           { ui.Font.sized(19.0, ui.FACE_REGULAR) }
+pub fn f_spec_k() -> ui.Font            { ui.Font.sized(11.5, ui.FACE_REGULAR) }
+pub fn f_spec_v() -> ui.Font            { ui.Font.sized(11.5, ui.FACE_REGULAR) }
+pub fn f_modal_t() -> ui.Font           { ui.Font.sized(18.0, ui.FACE_SEMIBOLD) }
+pub fn f_icon(pt: f32) -> ui.Font       { ui.Font.aligned(pt, FACE_ICONS, ui.TextAlign.Center) }
+
+// Compact reusable UI helpers (pure)
+pub fn draw_txt<Msg>(mut v: ui.View<Msg>, key: str, text: str, font: ui.Font, col: ui.Color) {
+    v.text_box(key, text, .Hug, .Hug, font)
+    v.style(ui.Style { ink_color: .Some(col), text_trim: ui.TextTrim.Cap })
+}
+
+pub fn draw_txt_fill<Msg>(mut v: ui.View<Msg>, key: str, text: str, font: ui.Font, col: ui.Color) {
+    v.text_box(key, text, .Fill, .Hug, font)
+    v.style(ui.Style { ink_color: .Some(col), clip_children: true, text_trim: ui.TextTrim.Cap })
+}
+
+pub fn draw_txt_fixed<Msg>(mut v: ui.View<Msg>, key: str, text: str, w: f32, font: ui.Font, col: ui.Color) {
+    v.text_box(key, text, .Fixed { pt: w }, .Hug, font)
+    v.style(ui.Style { ink_color: .Some(col), clip_children: true, text_trim: ui.TextTrim.Cap })
+}
+
+pub fn draw_glyph<Msg>(mut v: ui.View<Msg>, key: str, glyph: str, box_pt: f32, font_pt: f32, col: ui.Color) {
+    v.text_box(key, glyph, .Fixed { pt: box_pt }, .Fixed { pt: box_pt }, f_icon(font_pt))
+    v.style(ui.Style { ink_color: .Some(col) })
+}
+
+pub fn draw_hline<Msg>(mut v: ui.View<Msg>, key: str, col: ui.Color) {
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, bg: col }, |mut v| {})
+}
+
+pub fn draw_vline<Msg>(mut v: ui.View<Msg>, key: str, h: f32, col: ui.Color) {
+    v.row(key, ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: h }, bg: col }, |mut v| {})
+}
+
+pub fn draw_vline_fill<Msg>(mut v: ui.View<Msg>, key: str, col: ui.Color) {
+    v.row(key, ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, bg: col }, |mut v| {})
+}
+
+pub fn draw_icon_img<Msg>(mut v: ui.View<Msg>, key: str, slot: i64, size: f32, icons: Vec<ui.ImageId>) {
+    let idx: u64 = if slot >= 0 && slot.to_u64() < icons.len() { slot.to_u64() } else { 2u64 }
+    let img = if idx < icons.len() { icons[idx] } else { ui.ImageId.none() }
+    if !img.is_none() {
+        v.image(key, ui.Size { w: size, h: size }, img)
+    } else if icons.len() > 2u64 && !icons[2u64].is_none() {
+        v.image(key, ui.Size { w: size, h: size }, icons[2u64])
+    } else {
+        v.spacer(key, .Fixed { pt: size }, .Fixed { pt: size })
+    }
+}
+
+pub fn draw_cmd_btn<Msg>(mut v: ui.View<Msg>, key: str, glyph: str, label: str, enabled: bool, move msg: Msg) {
+    draw_cmd_btn_pt(mut v, key, glyph, label, enabled, 14.0, move msg)
+}
+
+pub fn draw_cmd_btn_pt<Msg>(mut v: ui.View<Msg>, key: str, glyph: str, label: str, enabled: bool, gpt: f32, move msg: Msg) {
+    let ink = if enabled { c_text() } else { c_text_disabled() }
+    v.stack(key, ui.Box { w: .Hug, h: .Fixed { pt: 32.0 }, radius: 4.0 }, |mut v| {
+        v.row("in", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets.xy(10.0, 0.0), gap: 7.0, align: .Center }, |mut v| {
+            if glyph.len > 0 {
+                draw_glyph(mut v, "ic", glyph, 16.0, gpt, ink)
+            }
+            if label.len > 0 {
+                draw_txt(mut v, "lb", label, f_cmd(), ink)
+            }
+        })
+        if enabled {
+            v.button_box("hit", "", .Fill, .Fill, f_cmd(), move msg)
+            v.style(ui.Style { fill_color: .Some(ui.Color.clear()), border_w: 0.0, border_color: .Some(ui.Color.clear()) })
+        }
+    })
+}
+
+pub fn draw_cmd_bar<Msg>(mut v: ui.View<Msg>, key: str, title: str, right: |mut ui.View<Msg>| -> ()) {
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: CMDBAR_H }, pad: ui.Insets { left: 16.0, top: 0.0, right: 12.0, bottom: 0.0 }, align: .Center, gap: 4.0 }, |mut v| {
+        v.row("tw", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 }, align: .Center }, |mut v| {
+            draw_txt(mut v, "title", title, f_page_title(), c_text())
+        })
+        v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+        right(mut v)
+    })
+    draw_hline(mut v, "${key}_div", c_divider())
+}
+
+pub fn draw_hit_overlay<Msg>(mut v: ui.View<Msg>, key: str, move msg: Msg) {
+    v.button_box(key, "", .Fill, .Fill, f_small(), move msg)
+    v.style(ui.Style { fill_color: .Some(ui.Color.clear()), border_w: 0.0, border_color: .Some(ui.Color.clear()) })
+}
+
+// Centered muted empty-state message for a zero-row search result (keeps headers visible).
+pub fn draw_empty_state<Msg>(mut v: ui.View<Msg>, key: str, msg: str) {
+    v.col(key, ui.Box { w: .Fill, h: .Fill, align: .Center }, |mut v| {
+        v.spacer("et", .Fixed { pt: 1.0 }, .Fill)
+        v.row("er", ui.Box { w: .Fill, h: .Hug, align: .Center }, |mut v| {
+            v.spacer("el", .Fill, .Fixed { pt: 1.0 })
+            draw_txt(mut v, "em", msg, ui.Font.sized(13.0, ui.FACE_REGULAR), rgb(0x8A8A8Au32))
+            v.spacer("er2", .Fill, .Fixed { pt: 1.0 })
+        })
+        v.spacer("eb", .Fixed { pt: 1.0 }, .Fill)
+    })
+}
