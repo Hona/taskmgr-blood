@@ -26,12 +26,13 @@ pub const IC_PLAY: str        = "\u{E768}" // Play / Start
 pub const IC_STOP: str        = "\u{E71A}" // Stop
 pub const IC_REFRESH: str     = "\u{E72C}" // Refresh / Restart
 pub const IC_CHECK: str       = "\u{E73E}" // CheckMark
-pub const IC_ENABLE: str      = "\u{E930}" // Completed / Enable
-pub const IC_DISABLE: str     = "\u{E8D8}" // BlockContact / Disable
-pub const IC_INFO: str        = "\u{E946}" // Info / Properties
-pub const IC_DISCONNECT: str  = "\u{E8CD}" // Disconnect / SignOut
-pub const IC_MANAGE_USR: str  = "\u{E77B}" // Contact / Manage user
-pub const IC_OPEN_EXT: str    = "\u{E8A7}" // OpenInNewWindow
+pub const IC_ENABLE: str      = "\u{F78C}" // Completed / Enable
+pub const IC_DISABLE: str     = "\u{E733}" // BlockContact / Disable
+pub const IC_INFO: str        = "\u{E946}" // Info
+pub const IC_PROPERTIES: str  = "\u{E9A4}" // Properties list card
+pub const IC_DISCONNECT: str  = "\u{F69B}" // Disconnect / SignOut
+pub const IC_MANAGE_USR: str  = "\u{E716}" // Contact / Manage user
+pub const IC_OPEN_EXT: str    = "\u{E7C5}" // OpenInNewWindow
 pub const IC_COPY: str        = "\u{E8C8}" // Copy
 pub const IC_MINIMIZE: str    = "\u{E921}" // ChromeMinimize
 pub const IC_MAXIMIZE: str    = "\u{E922}" // ChromeMaximize
@@ -48,28 +49,42 @@ pub const IC_PIN: str         = "\u{E718}" // Pin / Always on top
 
 // Exact layout metrics (logical pt, verified at 1.5x DPI on blade Windows 11 25H2)
 pub const TITLEBAR_H: f32     = 52.0
-pub const RAIL_OPEN_W: f32    = 242.0
-pub const RAIL_CLOSED_W: f32  = 50.0
-pub const CMDBAR_H: f32       = 49.0
+pub const RAIL_OPEN_W: f32    = 241.3333
+pub const RAIL_CLOSED_W: f32  = 49.3333
+pub const CMDBAR_H: f32       = 48.6667
 pub const PROC_HDR_H: f32     = 53.0
 pub const PROC_ROW_H: f32     = 28.0
-pub const PROC_SEC_H: f32     = 34.0
+pub const PROC_SEC_H: f32     = 38.6667
 pub const TBL_HDR_H: f32      = 36.0
-pub const COMPACT_ROW_H: f32  = 20.0
-pub const COMPACT_HDR_H: f32  = 22.0
+pub const COMPACT_ROW_H: f32  = 19.333
+pub const COMPACT_HDR_H: f32  = 21.333
 pub const PERF_SIDE_W: f32    = 222.0
 pub const PERF_ITEM_H: f32    = 60.0
 
 // Shared titlebar geometry (search box + caption right padding; single source for UI + hit-testing)
 pub const CAP_RPAD: f32 = 2.5
 
+// Linear fits through the two measured REF titlebars (exact to 0 px at both):
+//   window 816 pt (1224 px):     search x = 254.667 pt, w = 276.000 pt  (px 382..795)
+//   window 1202.667 pt (1804 px): search x = 382.667 pt, w = 405.333 pt (px 574..1181)
 pub fn calc_search_w(win_w: f32) -> f32 {
-    let w: f32 = win_w * 0.33667
+    // Ultrawide (> 1400 pt): grow smoothly from 440 pt to 540 pt by 3840 pt.
+    if win_w > 1400.0 {
+        let t: f32 = (win_w - 1400.0) / 2440.0
+        let k: f32 = if t > 1.0 { 1.0 } else { t }
+        return 440.0 + 100.0 * k
+    }
+    let w: f32 = 276.0 + (win_w - 816.0) * 0.33448276
     if w < 230.0 { 230.0 } else if w > 440.0 { 440.0 } else { w }
 }
 
 pub fn calc_search_x(win_w: f32) -> f32 {
-    let x: f32 = (win_w - calc_search_w(win_w)) * 0.5 - 18.0
+    // Ultrawide (> 1400 pt): keep the wider search box gracefully centered.
+    if win_w > 1400.0 {
+        let w: f32 = calc_search_w(win_w)
+        return (win_w - w) * 0.49
+    }
+    let x: f32 = 254.66667 + (win_w - 816.0) * 0.33103448
     if x < 40.0 { 40.0 } else if x > 620.0 { 620.0 } else { x }
 }
 
@@ -90,6 +105,8 @@ pub fn c_chrome_bg(opaque: bool) -> ui.Color {
 }
 pub fn c_card_bg() -> ui.Color          { rgb(0x191919u32) }
 pub fn c_card_border() -> ui.Color      { rgb(0x212121u32) }
+// 2 px top/left Mica seam around the content card (REF #211B1A over #251E1D = 10% black)
+pub fn c_card_seam() -> ui.Color        { rgba(0x000000u32, 0.10) }
 pub fn c_divider() -> ui.Color          { rgb(0x2C2C2Cu32) }
 pub fn c_col_vline() -> ui.Color        { rgb(0x2D2D2Du32) }
 pub fn c_col_vline_soft() -> ui.Color   { rgb(0x2D2D2Du32) }
@@ -99,14 +116,14 @@ pub fn c_text_muted() -> ui.Color       { rgb(0xA6A6A6u32) }
 pub fn c_text_disabled() -> ui.Color    { rgb(0x727272u32) }
 pub fn c_link() -> ui.Color             { rgb(0x99EBFFu32) }
 pub fn c_accent() -> ui.Color           { rgb(0x60CDFFu32) }
-pub fn c_nav_active() -> ui.Color       { rgb(0x312C2Au32) }
-pub fn c_nav_hover() -> ui.Color        { rgb(0x252525u32) }
+pub fn c_nav_active() -> ui.Color       { rgba(0xFFFFFFu32, 0.059) }
+pub fn c_nav_hover() -> ui.Color        { rgba(0xFFFFFFu32, 0.042) }
 pub fn c_nav_pill(accent_rgb: u32) -> ui.Color {
     if accent_rgb == 0x8A9AA3u32 { rgb(0x9EABAEu32) } else if accent_rgb != 0u32 { rgb(accent_rgb) } else { rgb(0x9EABAEu32) }
 }
-pub fn c_search_bg() -> ui.Color        { rgb(0x2E2C2Fu32) }
-pub fn c_search_border() -> ui.Color    { rgb(0x343134u32) }
-pub fn c_search_bottom() -> ui.Color    { rgb(0x312F32u32) }
+pub fn c_search_bg() -> ui.Color        { rgba(0xFFFFFFu32, 0.059) }
+pub fn c_search_border() -> ui.Color    { rgba(0xFFFFFFu32, 0.015) }
+pub fn c_search_bottom() -> ui.Color    { rgba(0xFFFFFFu32, 0.015) }
 pub fn c_search_focus() -> ui.Color     { rgb(0x60CDFFu32) }
 pub fn c_row_sel() -> ui.Color          { rgb(0x2B2B2Bu32) }
 pub fn c_row_hover() -> ui.Color        { rgb(0x272727u32) }
@@ -130,6 +147,14 @@ pub fn c_running() -> ui.Color          { rgb(0x6CCB5Fu32) }
 pub fn c_input_bg() -> ui.Color         { rgb(0x272727u32) }
 pub fn c_setting_card() -> ui.Color     { rgb(0x222222u32) }
 pub fn c_setting_bdr() -> ui.Color      { rgb(0x2E2E2Eu32) }
+pub fn c_toast_bg() -> ui.Color         { rgb(0x2C2C2Cu32) }
+pub fn c_toast_err_bg() -> ui.Color     { rgb(0x442726u32) }
+pub fn c_toast_err_bdr() -> ui.Color    { rgb(0x8C3D3Bu32) }
+pub fn c_toast_bdr() -> ui.Color        { rgb(0x454545u32) }
+pub fn c_avatar_bg() -> ui.Color        { rgb(0x2D3238u32) }
+pub fn c_cmd_hover() -> ui.Color        { rgb(0x2B2B2Bu32) }
+pub fn c_col_drop() -> ui.Color         { rgb(0x9EABAEu32) }
+pub fn c_col_drag_bg() -> ui.Color      { rgb(0x32363Au32) }
 
 // Exact Processes heat-map palette (sampled from blade factory default 0_processes.png)
 pub fn c_heat(level: i64, selected: bool, hovered: bool) -> ui.Color {
@@ -168,15 +193,15 @@ pub fn c_comp_standby() -> ui.Color     { rgb(0x191919u32) }
 pub fn c_comp_free() -> ui.Color        { rgb(0x191919u32) }
 
 // Exact typography presets (Windows 11 uses Regular 400 almost everywhere!)
-pub fn f_titlebar() -> ui.Font          { ui.Font.sized(12.8, ui.FACE_REGULAR) }
+pub fn f_titlebar() -> ui.Font          { ui.Font.sized(12.4, ui.FACE_REGULAR) }
 pub fn f_page_title() -> ui.Font        { ui.Font.sized(14.5, ui.FACE_SEMIBOLD) }
 pub fn f_nav() -> ui.Font               { ui.Font.sized(14.0, ui.FACE_REGULAR) }
 pub fn f_cmd() -> ui.Font               { ui.Font.sized(12.5, ui.FACE_REGULAR) }
-pub fn f_search() -> ui.Font            { ui.Font.sized(12.5, ui.FACE_REGULAR) }
-pub fn f_hdr_big() -> ui.Font           { ui.Font.aligned(15.5, ui.FACE_REGULAR, ui.TextAlign.Right) }
-pub fn f_hdr_sub_l() -> ui.Font         { ui.Font.aligned(11.5, ui.FACE_REGULAR, ui.TextAlign.Left) }
-pub fn f_hdr_sub_r() -> ui.Font         { ui.Font.aligned(11.5, ui.FACE_REGULAR, ui.TextAlign.Right) }
-pub fn f_section() -> ui.Font           { ui.Font.sized(15.5, ui.FACE_REGULAR) }
+pub fn f_search() -> ui.Font            { ui.Font.sized(14.0, ui.FACE_REGULAR) }
+pub fn f_hdr_big() -> ui.Font           { ui.Font.aligned(16.0, ui.FACE_REGULAR, ui.TextAlign.Right) }
+pub fn f_hdr_sub_l() -> ui.Font         { ui.Font.aligned(12.0, ui.FACE_REGULAR, ui.TextAlign.Left) }
+pub fn f_hdr_sub_r() -> ui.Font         { ui.Font.aligned(12.0, ui.FACE_REGULAR, ui.TextAlign.Right) }
+pub fn f_section() -> ui.Font           { ui.Font.sized(16.0, ui.FACE_REGULAR) }
 pub fn f_cell() -> ui.Font              { ui.Font.sized(12.0, ui.FACE_REGULAR) }
 pub fn f_cell_r() -> ui.Font            { ui.Font.aligned(12.0, ui.FACE_REGULAR, ui.TextAlign.Right) }
 pub fn f_cell_c() -> ui.Font            { ui.Font.aligned(12.0, ui.FACE_REGULAR, ui.TextAlign.Center) }
@@ -188,8 +213,8 @@ pub fn f_perf_side_t() -> ui.Font       { ui.Font.sized(13.5, ui.FACE_REGULAR) }
 pub fn f_perf_side_s() -> ui.Font       { ui.Font.sized(11.0, ui.FACE_REGULAR) }
 pub fn f_kpi_lbl() -> ui.Font           { ui.Font.sized(11.5, ui.FACE_REGULAR) }
 pub fn f_kpi_val() -> ui.Font           { ui.Font.sized(19.0, ui.FACE_REGULAR) }
-pub fn f_spec_k() -> ui.Font            { ui.Font.sized(11.5, ui.FACE_REGULAR) }
-pub fn f_spec_v() -> ui.Font            { ui.Font.sized(11.5, ui.FACE_REGULAR) }
+pub fn f_spec_k() -> ui.Font            { ui.Font.sized(12.0, ui.FACE_REGULAR) }
+pub fn f_spec_v() -> ui.Font            { ui.Font.sized(12.0, ui.FACE_REGULAR) }
 pub fn f_modal_t() -> ui.Font           { ui.Font.sized(18.0, ui.FACE_SEMIBOLD) }
 pub fn f_icon(pt: f32) -> ui.Font       { ui.Font.aligned(pt, FACE_ICONS, ui.TextAlign.Center) }
 
@@ -239,13 +264,13 @@ pub fn draw_icon_img<Msg>(mut v: ui.View<Msg>, key: str, slot: i64, size: f32, i
 }
 
 pub fn draw_cmd_btn<Msg>(mut v: ui.View<Msg>, key: str, glyph: str, label: str, enabled: bool, move msg: Msg) {
-    draw_cmd_btn_pt(mut v, key, glyph, label, enabled, 14.0, move msg)
+    draw_cmd_btn_pt(mut v, key, glyph, label, enabled, 15.5, move msg)
 }
 
 pub fn draw_cmd_btn_pt<Msg>(mut v: ui.View<Msg>, key: str, glyph: str, label: str, enabled: bool, gpt: f32, move msg: Msg) {
     let ink = if enabled { c_text() } else { c_text_disabled() }
     v.stack(key, ui.Box { w: .Hug, h: .Fixed { pt: 32.0 }, radius: 4.0 }, |mut v| {
-        v.row("in", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets.xy(10.0, 0.0), gap: 7.0, align: .Center }, |mut v| {
+        v.row("in", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { left: 10.0, top: 1.3333, right: 10.0, bottom: 0.0 }, gap: 7.0, align: .Center }, |mut v| {
             if glyph.len > 0 {
                 draw_glyph(mut v, "ic", glyph, 16.0, gpt, ink)
             }
@@ -260,8 +285,46 @@ pub fn draw_cmd_btn_pt<Msg>(mut v: ui.View<Msg>, key: str, glyph: str, label: st
     })
 }
 
+pub fn draw_cmd_btn_hov<Msg>(mut v: ui.View<Msg>, key: str, glyph: str, label: str, enabled: bool, hovered: bool, icon_pt: f32, move msg: Msg) {
+    let ink = if enabled { c_text() } else { c_text_disabled() }
+    let bg = if enabled && hovered { c_cmd_hover() } else { ui.Color.clear() }
+    v.stack(key, ui.Box { w: .Hug, h: .Fixed { pt: 32.0 }, radius: 4.0, bg: bg }, |mut v| {
+        v.row("in", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { left: 10.0, top: 1.3333, right: 10.0, bottom: 0.0 }, gap: 7.0, align: .Center }, |mut v| {
+            if glyph.len > 0 {
+                draw_glyph(mut v, "ic", glyph, 16.0, icon_pt, ink)
+            }
+            if label.len > 0 {
+                draw_txt(mut v, "lb", label, f_cmd(), ink)
+            }
+        })
+        if enabled {
+            v.button_box("hit", "", .Fill, .Fill, f_cmd(), move msg)
+            v.style(ui.Style { fill_color: .Some(ui.Color.clear()), border_w: 0.0, border_color: .Some(ui.Color.clear()) })
+        }
+    })
+}
+
+pub fn draw_cmd_sep<Msg>(mut v: ui.View<Msg>, key: str) {
+    v.row(key, ui.Box { w: .Fixed { pt: 1.3333 }, h: .Fixed { pt: 30.6667 }, bg: c_divider() }, |mut v| {})
+}
+
+pub fn draw_cmd_more<Msg>(mut v: ui.View<Msg>, key: str, move msg: Msg) {
+    draw_cmd_more_hov(mut v, key, false, move msg)
+}
+
+pub fn draw_cmd_more_hov<Msg>(mut v: ui.View<Msg>, key: str, hovered: bool, move msg: Msg) {
+    let bg: ui.Color = if hovered { c_cmd_hover() } else { ui.Color.clear() }
+    v.stack(key, ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, radius: 4.0, bg: bg }, |mut v| {
+        v.row("in", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 4.0, top: 0.0, right: 0.0, bottom: 0.0 }, align: .Center }, |mut v| {
+            draw_glyph(mut v, "ic", IC_MORE, 24.0, 19.5, c_text())
+        })
+        v.button_box("hit", "", .Fill, .Fill, f_cmd(), move msg)
+        v.style(ui.Style { fill_color: .Some(ui.Color.clear()), border_w: 0.0, border_color: .Some(ui.Color.clear()) })
+    })
+}
+
 pub fn draw_cmd_bar<Msg>(mut v: ui.View<Msg>, key: str, title: str, right: |mut ui.View<Msg>| -> ()) {
-    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: CMDBAR_H }, pad: ui.Insets { left: 16.0, top: 0.0, right: 12.0, bottom: 0.0 }, align: .Center, gap: 4.0 }, |mut v| {
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: CMDBAR_H }, pad: ui.Insets { left: 16.0, top: 0.0, right: 14.0, bottom: 0.0 }, align: .Center, gap: 4.0 }, |mut v| {
         v.row("tw", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 }, align: .Center }, |mut v| {
             draw_txt(mut v, "title", title, f_page_title(), c_text())
         })

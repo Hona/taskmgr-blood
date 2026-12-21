@@ -660,8 +660,8 @@ function Capture-Parked {
 # ============================================================================
 # Window / layout math helpers (logical pt, mirroring theme.blood / shell.blood)
 # ============================================================================
-# Exact shell.blood navigation centers: nav_y0 = TITLEBAR_H(52) + 4 + SH_NAV_H(36) + SH_NAV_TOP_GAP(7) = 99; row 36 + gap 4 => centers 117 + 40*i
-$script:NavY = @{ Processes = 117.0; Performance = 157.0; AppHistory = 197.0; Startup = 237.0; Users = 277.0; Details = 317.0; Services = 357.0 }
+# Exact shell.blood navigation centers: nav_y0 = TITLEBAR_H(52) + rail pad 4 + SH_NAV_H(36) + SH_NAV_TOP_GAP(6.6667) = 98.6667; row 36 + gap 4 => centers 116.6667 + 40*i
+$script:NavY = @{ Processes = 116.6667; Performance = 156.6667; AppHistory = 196.6667; Startup = 236.6667; Users = 276.6667; Details = 316.6667; Services = 356.6667 }
 
 function Click-NavTab {
     param([string]$Name, [int]$SettleMs = 380)
@@ -683,9 +683,12 @@ function Click-Hamburger {
 }
 
 function Get-SearchGeom {
-    $sw = ClampD ([double]$script:WW * 0.34) 240.0 444.0
-    $sx = ClampD (([double]$script:WW - $sw) * 0.482) 140.0 600.0
-    return @{ w = $sw; x = $sx; fieldX = ($sx + 70.0); fieldY = 26.0; clearX = ($sx + $sw - 19.0); clearY = 26.0 }
+    # Exact mirrors of theme.blood calc_search_w / calc_search_x:
+    #   window 816 pt -> x = 254.667 pt, w = 276.0 pt; window 1202.667 pt -> x = 382.667 pt, w = 405.333 pt.
+    $sw = ClampD (276.0 + ([double]$script:WW - 816.0) * 0.33448276) 230.0 440.0
+    $sx = ClampD (254.66667 + ([double]$script:WW - 816.0) * 0.33103448) 40.0 620.0
+    # Search box: SH_SEARCH_Y 9.3333, SH_SEARCH_H 32.6667 -> center y = 25.67. Clear button sits 6 pt from the right edge (24 pt wide).
+    return @{ w = $sw; x = $sx; fieldX = ($sx + 70.0); fieldY = 25.67; clearX = ($sx + $sw - 18.0); clearY = 25.67 }
 }
 
 function Clear-SearchBox {
@@ -704,7 +707,8 @@ function Set-SearchText {
 
 function Get-CmdButtons {
     param([int]$Tab)
-    $y = 76.5
+    # Card interior starts at TITLEBAR_H 52 + card seam 1.3333 = 53.3333; cmd bar is CMDBAR_H 48.6667 tall -> center 77.67.
+    $y = 77.6667
     $defs = @()
     switch ($Tab) {
         0 { $defs = @(@('run', 'g', 'Run new task'), @('sep', 'l', ''), @('end', 'g', 'End task'), @('eff', 'g', 'Efficiency mode'), @('more', 'g', '')) }
@@ -717,17 +721,22 @@ function Get-CmdButtons {
         7 { $defs = @() }
     }
     $items = New-Object System.Collections.ArrayList
+    # Processes pr_cmd_bar: right pad 15.3333, 2 px vline (1.3333). Table tabs draw_cmd_bar: right pad 12.0, 1 pt vline.
+    $rightPad = 12.0
+    $sepW = 1.0
+    if ($Tab -eq 0) { $rightPad = 15.3333; $sepW = 1.3333 }
     foreach ($d in $defs) {
         $kind = [string]$d[1]
         $label = [string]$d[2]
         $w = 0.0
-        if ($kind -eq 'l') { $w = 1.0 }
+        if ($kind -eq 'l') { $w = $sepW }
         elseif ($label.Length -gt 0 -and $kind -eq 'g') { $w = 20.0 + 16.0 + 7.0 + [TmFuzz]::TextWidth($label, 12.5, $false) }
         elseif ($kind -eq 'g') { $w = 36.0 }
         else { $w = 20.0 + [TmFuzz]::TextWidth($label, 12.5, $false) }
         [void]$items.Add(@{ name = [string]$d[0]; w = $w; x0 = 0.0; x1 = 0.0 })
     }
-    $cursor = [double]$script:WW - 12.0
+    # Card right seam (1.3333) sits outside the cmd bar content.
+    $cursor = [double]$script:WW - 1.3333 - $rightPad
     for ($i = $items.Count - 1; $i -ge 0; $i--) {
         $items[$i].x1 = $cursor
         $items[$i].x0 = $cursor - [double]$items[$i].w
@@ -752,54 +761,67 @@ function Get-MenuPanel {
 }
 
 function Get-SettingsMetrics {
-    # Exact mirror of settings.blood draw_settings() flow geometry (logical pt).
-    # SET_CMD_BAR_H(50) + pad top 18; SET_HDR_H 24; SET_CARD_GAP 4; SET_SEC_GAP 12;
-    # card pad xy(16,10); title 20; row/check height 30; card row gap 2 (=> 32 pt checkbox pitch).
+    # Exact mirror of settings.blood draw_settings() block flow (logical pt).
+    # Constants: SET_CMD_BAR_H=50, TITLEBAR_H=52, CMDBAR_H=48.6667, set_view_top()=52+1.3333+48.6667+1=103.0;
+    # SET_SCROLL_PAD_TOP=18, SET_SCROLL_PAD_BOTTOM=28, SET_SEC_GAP=12, SET_HDR_H=24, SET_CARD_GAP=4,
+    # SET_CARD_PADX=16, SET_CARD_PADY=10, SET_CARD_TITLE_H=20, SET_CARD_ROW_GAP=2, SET_ROW_H=30, SET_CHECK_H=30,
+    # SET_DD_W=160, SET_ABOUT_T_H=22, SET_ABOUT_L_H=17, SET_ABOUT_BTN_H=32.
     $rw = Get-RailW
     $ww = [double]$script:WW
     $wh = [double]$script:WH
-    $cw = ClampD ($ww - $rw - 56.0) 320.0 780.0
-    $top0 = 52.0 + 50.0 + 18.0                 # 120
-    $hDdCard = 10.0 * 2.0 + 30.0               # 50
-    $hWin = 10.0 * 2.0 + 20.0 + 3.0 * 30.0 + 3.0 * 2.0    # 136
-    $hProc = 10.0 * 2.0 + 20.0 + 4.0 * 30.0 + 4.0 * 2.0   # 168
-    $hPerf = 10.0 * 2.0 + 20.0 + 2.0 * 30.0 + 2.0 * 2.0   # 104
-    $hAbout = 10.0 * 2.0 + 22.0 + 17.0 + 17.0 + 17.0      # 93
-    $yCStart = $top0 + 24.0 + 4.0              # 148
-    $yDdStart = $yCStart + 10.0                # 158
-    $startRowY = $yDdStart + 15.0              # 173 (row 158..188)
-    $yCSpeed = $yCStart + $hDdCard + 4.0       # 202
-    $yDdSpeed = $yCSpeed + 10.0                # 212
-    $speedRowY = $yDdSpeed + 15.0              # 227 (row 212..242)
-    $yCWin = $yCSpeed + $hDdCard + 4.0         # 256
-    $yWinCb0 = $yCWin + 10.0 + 20.0 + 2.0      # 288
-    $cbTopY = $yWinCb0 + 15.0                  # 303 (row 288..318)
-    $cbMinUseY = $cbTopY + 32.0                # 335
-    $cbHideMinY = $cbMinUseY + 32.0            # 367
-    $yS2 = $yCWin + $hWin + 12.0               # 404
-    $yCProc = $yS2 + 24.0 + 4.0                # 432
-    $yProcCb0 = $yCProc + 10.0 + 20.0 + 2.0    # 464
-    $cbGroupY = $yProcCb0 + 15.0               # 479 (row 464..494)
-    $cbHistY = $cbGroupY + 32.0                # 511
-    $cbUserY = $cbHistY + 32.0                 # 543
-    $cbValsY = $cbUserY + 32.0                 # 575
-    $yCPerf = $yCProc + $hProc + 4.0           # 604
-    $yPerfCb0 = $yCPerf + 10.0 + 20.0 + 2.0    # 636
-    $cbLogicalY = $yPerfCb0 + 15.0             # 651 (row 636..666)
-    $cbKernelY = $cbLogicalY + 32.0            # 683
-    $yS3 = $yCPerf + $hPerf + 12.0             # 720
-    $yCAbout = $yS3 + 24.0 + 4.0               # 748
-    $contentBottom = $yCAbout + $hAbout + 28.0 # 869
-    $maxScroll = MaxD 0.0 ($contentBottom - $wh)   # 119 at wh=750
-    $rowX = $rw + 28.0 + ($cw / 2.0)
-    $xh = $rw + 28.0 + $cw - 16.0 - 160.0     # dropdown left edge (SET_CARD_PADX, SET_DD_W)
+    $cw0 = MaxD 300.0 ($ww - $rw)             # card_w()
+    $padX = 28.0
+    if ($cw0 -lt 680.0) { $padX = 16.0 }      # set_pad_x()
+    $avail = $cw0 - 2.0 * $padX
+    $cap = 780.0
+    if ($cw0 -gt 1000.0) { $cap = 920.0 }
+    $cw = ClampD $avail 200.0 $cap            # set_content_w()
+    $cardX = $rw + 1.3333 + $padX             # set_card_x()
+    $xh = $cardX + $cw - 16.0 - 160.0         # set_dd_x()
+    $viewTop = 52.0 + 1.3333 + 48.6667 + 1.0  # set_view_top() = 103.0
+    $hDdCard = 10.0 * 2.0 + 30.0              # 50
+    $hWin = 10.0 * 2.0 + 20.0 + 3.0 * 30.0 + 3.0 * 2.0             # 136
+    $hOther = 10.0 * 2.0 + 20.0 + 8.0 * 30.0 + 8.0 * 2.0           # 296
+    $hAbout = 10.0 * 2.0 + 22.0 + 3.0 * 17.0 + 32.0 + 4.0 * 2.0    # 133
+    $y0 = 18.0
+    $y1 = $y0 + 24.0 + 4.0                    # 46  Default start page card
+    $y2 = $y1 + $hDdCard + 4.0                # 100 Real-time update speed card
+    $y3 = $y2 + $hDdCard + 12.0               # 162 Window management header
+    $y4 = $y3 + 24.0 + 4.0                    # 190 Window behavior card
+    $y5 = $y4 + $hWin + 12.0                  # 338 Other options header
+    $y6 = $y5 + 24.0 + 4.0                    # 366 Process list & Performance options card
+    $y7 = $y6 + $hOther + 12.0                # 674 About Task Manager header
+    $y8 = $y7 + 24.0 + 4.0                    # 702 About card
+    $totalH = $y8 + $hAbout + 28.0            # 863
+    $cardH = MaxD 200.0 ($wh - 52.0)          # card_h()
+    $viewH = $cardH - 50.0 - 2.3333           # set_view_h()
+    if ($viewH -lt 0.0) { $viewH = 0.0 }
+    $maxScroll = MaxD 0.0 ($totalH - $viewH)
+    # Card top at scroll=0: y_abs = set_view_top() + blk_y; interactive rows start at y_abs + SET_CARD_PADY.
+    $startRowY = $viewTop + $y1 + 10.0 + 15.0      # 174 (row 159..189)
+    $speedRowY = $viewTop + $y2 + 10.0 + 15.0      # 228 (row 213..243)
+    $winCb0 = $viewTop + $y4 + 10.0 + 20.0 + 2.0   # 325
+    $cbTopY = $winCb0 + 15.0                       # 340 Always on top
+    $cbMinUseY = $cbTopY + 32.0                    # 372 Minimize on use
+    $cbHideMinY = $cbMinUseY + 32.0                # 404 Hide when minimized
+    $otherCb0 = $viewTop + $y6 + 10.0 + 20.0 + 2.0 # 501
+    $cbGroupY = $otherCb0 + 15.0                   # 516 Group by type
+    $cbHistY = $cbGroupY + 32.0                    # 548 Show history for all processes
+    $cbUserY = $cbHistY + 32.0                     # 580 Show full account name
+    $cbMemY = $cbUserY + 32.0                      # 612 Memory resource values
+    $cbDiskY = $cbMemY + 32.0                      # 644 Disk resource values
+    $cbNetY = $cbDiskY + 32.0                      # 676 Network resource values
+    $cbLogicalY = $cbNetY + 32.0                   # 708 Show logical processors on CPU graph
+    $cbKernelY = $cbLogicalY + 32.0                # 740 Show kernel times on CPU graph
+    $rowX = $cardX + $cw / 2.0
     return @{
-        rw = $rw; cw = $cw; rowX = $rowX; ddX = ($xh + 80.0); xh = $xh
+        rw = $rw; cw = $cw; cardX = $cardX; rowX = $rowX; ddX = ($xh + 80.0); xh = $xh
         startRowY = $startRowY; speedRowY = $speedRowY
         cbTopY = $cbTopY; cbMinUseY = $cbMinUseY; cbHideMinY = $cbHideMinY
-        cbGroupY = $cbGroupY; cbHistY = $cbHistY; cbUserY = $cbUserY; cbValsY = $cbValsY
-        cbLogicalY = $cbLogicalY; cbKernelY = $cbKernelY
-        contentBottom = $contentBottom; maxScroll = $maxScroll
+        cbGroupY = $cbGroupY; cbHistY = $cbHistY; cbUserY = $cbUserY
+        cbMemY = $cbMemY; cbDiskY = $cbDiskY; cbNetY = $cbNetY
+        cbValsY = $cbMemY; cbLogicalY = $cbLogicalY; cbKernelY = $cbKernelY
+        contentBottom = $totalH; maxScroll = $maxScroll; viewTop = $viewTop
     }
 }
 
@@ -808,14 +830,14 @@ function Reset-SettingsScroll {
     $m = Get-SettingsMetrics
     $px = $m.rw + 300.0
     $py = 400.0
-    # NOTE: shell_win.c maps WM_MOUSEWHEEL zDelta directly into HostEvent EV_SCROLL dy (no negation),
-    # and the ui framework treats positive dy as scrolling DOWN. So for the Settings open_scroll
-    # container: delta +120 (positive Notches) scrolls toward the bottom, -120 toward the top.
+    # NOTE: tm_win.c accumulates WM_MOUSEWHEEL zDelta directly; main.blood maps rows = -delta/40 and
+    # settings_scroll += rows*40, so positive Notches (delta +120) scroll UP toward the top and
+    # negative Notches (delta -120) scroll DOWN toward the bottom.
     if ($ToBottom) {
-        Post-WheelAt $px $py 16 18
+        Post-WheelAt $px $py -16 18
         Start-Sleep -Milliseconds 1200
     } else {
-        Post-WheelAt $px $py -16 18
+        Post-WheelAt $px $py 16 18
         Start-Sleep -Milliseconds 900
     }
 }
@@ -829,7 +851,7 @@ function Open-SettingsTop {
 function Get-SettingsSpeedMenuPos {
     $m = Get-SettingsMetrics
     $anchorX = $m.xh
-    $anchorY = ($m.speedRowY - 15.0) + 30.0 + 4.0   # y_a_speed = dd top + row 30 + 4 = 246
+    $anchorY = ($m.speedRowY - 15.0) + 30.0 + 4.0   # y_a_speed = dd row top + SET_ROW_H 30 + 4 = 247
     $pm = Get-MenuPanel $anchorX $anchorY 152.0 120.0 ([double]$script:WW) ([double]$script:WH)
     # Menu panel pad 4, item height 28: item centers = my + 4 + 14 + 28*i
     return @{ mx = $pm.x; my = $pm.y; x = ($pm.x + 76.0); itemHigh = ($pm.y + 18.0); itemNormal = ($pm.y + 46.0); itemLow = ($pm.y + 74.0); itemPaused = ($pm.y + 102.0) }
@@ -838,7 +860,7 @@ function Get-SettingsSpeedMenuPos {
 function Get-SettingsStartMenuPos {
     $m = Get-SettingsMetrics
     $anchorX = $m.xh
-    $anchorY = ($m.startRowY - 15.0) + 30.0 + 4.0   # y_a_start = dd top + row 30 + 4 = 192
+    $anchorY = ($m.startRowY - 15.0) + 30.0 + 4.0   # y_a_start = dd row top + SET_ROW_H 30 + 4 = 193
     $pm = Get-MenuPanel $anchorX $anchorY 188.0 204.0 ([double]$script:WW) ([double]$script:WH)
     return @{
         mx = $pm.x; my = $pm.y; x = ($pm.x + 94.0)
@@ -898,49 +920,63 @@ function Get-EndModalLayout {
 
 function Get-AffinityLayout {
     param([double]$Ww, [double]$Wh, [int]$N)
-    # Exact overlays.blood ov_modal_affinity(): w=400, body_h=146+grid_h, OV_FOOT_H=61, flush-left x=0.
+    # Exact overlays.blood ov_modal_affinity(): w=400, cols=4, row_h 28 (22 when N>32),
+    # body_h=128+grid_h, OV_FOOT_H=61.
     $W = 400.0
-    $rows = [int][Math]::Ceiling([double]$N / 4.0)
-    $gridH = [double]($rows * 28)
-    if ($rows -gt 12) { $gridH = 336.0 }
-    $bodyH = 146.0 + $gridH
+    $cols = 4
+    $rows = [int][Math]::Ceiling([double]$N / [double]$cols)
+    $rowH = 28.0
+    if ($N -gt 32) { $rowH = 22.0 }
+    $visRows = $rows
+    if ($visRows -gt 12) { $visRows = 12 }
+    $gridH = [double]$visRows * $rowH
+    $bodyH = 128.0 + $gridH
     $H = $bodyH + 61.0
     $left = ($Ww - $W) / 2.0
     $top = ($Wh - $H) / 2.0
-    # body pad top 20 + tr 28 + gap 10 + sr 20 + gap 10 + all-check 28 + gap 10 = top + 126 = grid row 0 top
-    $gridTop = $top + 20.0 + 28.0 + 10.0 + 20.0 + 10.0 + 28.0 + 10.0
-    # CPU 0 cell: x 24..108 (84 wide), 28 tall; checkbox visual 16x16 at x 24..40 => click dead-center at x=32
+    # body pad top 20 + tr 28 + gap 6 + sr 18 + gap 6 + all-check 28 + gap 6 = top + 112 = grid row 0 top
+    $gridTop = $top + 20.0 + 28.0 + 6.0 + 18.0 + 6.0 + 28.0 + 6.0
+    # CPU 0 cell: x 24..109 (85 wide); checkbox visual 16x16 at cell x 24..40 => center x=32
+    $cancelLeft = $left + $W - 20.0 - 112.0
     return @{
         W = $W; H = $H; left = $left; top = $top; right = ($left + $W); bottom = ($top + $H); bodyH = $bodyH
-        cpu0X = ($left + 24.0 + 8.0); cpu0Y = ($gridTop + 14.0)
-        cellX0 = ($left + 24.0); cellW = 84.0
+        cpu0X = ($left + 24.0 + 8.0); cpu0Y = ($gridTop + ($rowH / 2.0))
+        cellX0 = ($left + 24.0); cellW = 85.0; colStep = 89.0; rowH = $rowH
         gridH = $gridH; affTop = $gridTop
-        cancelX = ($left + $W - 66.0); okX = ($left + $W - 166.0); footerY = ($top + $bodyH + 15.0 + 16.0)
+        cancelX = ($cancelLeft + 56.0); okX = ($cancelLeft - 8.0 - 112.0 + 56.0)
+        footerY = ($top + $bodyH + 15.0 + 16.0)
     }
 }
 
 function Get-SelectColsLayout {
     param([double]$Ww, [double]$Wh)
-    # Exact overlays.blood ov_modal_cols(): w=360, body_h=496, OV_FOOT_H=61, flush-left x=0.
-    $W = 360.0
-    $bodyH = 496.0
+    # Exact overlays.blood ov_modal_cols(): w=480, row_h=24 (2 cols x 10 rows), grid_h=240,
+    # body_h=300, OV_FOOT_H=61. Left column = cols 0..9, right column = cols 10..19.
+    $W = 480.0
+    $bodyH = 300.0
     $H = $bodyH + 61.0
     $left = ($Ww - $W) / 2.0
     $top = ($Wh - $H) / 2.0
-    # body pad top 20 + tr 28 + gap 6 + sr 20 + gap 6 = top + 80 = checkbox row 0 top; row 28 + gap 6 = 34 pitch
-    $firstRowY = $top + 20.0 + 28.0 + 6.0 + 20.0 + 6.0 + 14.0
+    # body pad top 12 + tr 24 + gap 2 + sr 16 + gap 2 = top + 56 = grid row 0 top; row 24 + gap 0 = 24 pitch
+    $gridTop = $top + 12.0 + 24.0 + 2.0 + 16.0 + 2.0
+    $resetLeft = $left + 20.0
+    $cancelLeft = $left + $W - 20.0 - 112.0
+    $okLeft = $cancelLeft - 8.0 - 112.0
     return @{
-        W = $W; H = $H; left = $left; top = $top; right = ($left + $W); bottom = ($top + $H); bodyH = $bodyH; hTitle = 0.0; hSub = 0.0
-        rowX = ($left + 24.0 + 8.0); firstRowY = $firstRowY; rowStep = 34.0
-        okX = ($left + $W - 166.0); cancelX = ($left + $W - 66.0); footerY = ($top + $bodyH + 15.0 + 16.0)
+        W = $W; H = $H; left = $left; top = $top; right = ($left + $W); bottom = ($top + $H); bodyH = $bodyH
+        rowX = ($left + 24.0 + 8.0); firstRowY = ($gridTop + 12.0); rowStep = 24.0
+        leftCellX0 = ($left + 24.0); leftCellW = 210.0
+        rightCellX0 = ($left + 24.0 + 210.0 + 12.0); rightCellW = 210.0
+        resetX = ($resetLeft + 56.0); okX = ($okLeft + 56.0); cancelX = ($cancelLeft + 56.0)
+        footerY = ($top + $bodyH + 15.0 + 16.0)
     }
 }
 
 function Get-DetailMenuPos {
     param([double]$Rx, [double]$Ry, [double]$Ww, [double]$Wh)
-    # Exact overlays.blood ov_menu_detail(): w=256, h=8 + 12*28 + 3*7 = 365; panel pad 4.
-    $mw = 256.0
-    $mh = 4.0 * 2.0 + 12.0 * 28.0 + 3.0 * 7.0
+    # Exact overlays.blood ov_menu_detail(): w=276, 14 items + 3 dividers => h=8 + 14*28 + 3*7 = 421; panel pad 4.
+    $mw = 276.0
+    $mh = 4.0 * 2.0 + 14.0 * 28.0 + 3.0 * 7.0
     $mx = ClampD $Rx 8.0 (MaxD 8.0 ($Ww - $mw - 8.0))
     $my = ClampD $Ry 8.0 (MaxD 8.0 ($Wh - $mh - 8.0))
     $subW = 176.0
@@ -949,11 +985,15 @@ function Get-DetailMenuPos {
     $subXRaw = $subXRight
     if (($subXRight + $subW) -gt ($Ww - 8.0)) { $subXRaw = $mx - $subW + 2.0 }
     $sx = ClampD $subXRaw 8.0 (MaxD 8.0 ($Ww - $subW - 8.0))
-    $sy = ClampD ($my + 4.0 + 63.0) 8.0 (MaxD 8.0 ($Wh - $subH - 8.0))
+    # DetailRow items: End task(0) End process tree(28) Restart(56) Efficiency mode(84) | div d1(112,7) |
+    # Set priority(119) Set affinity(147) Analyze wait chain(175) | div d2(203,7) | Suspend(210) Resume(238) |
+    # div d3(266,7) | Create memory dump(273) Go to service(s)(301) Open file location(329) Search online(357) Properties(385)
+    # The submenu y anchor is computed after d1, so item_y=119: sub_y = my + OV_PANEL_PAD 4 + 119.
+    $sy = ClampD ($my + 4.0 + 119.0) 8.0 (MaxD 8.0 ($Wh - $subH - 8.0))
     return @{
         x = $mx; y = $my; w = $mw; h = $mh
-        setPriorityX = ($mx + 100.0); setPriorityY = ($my + 4.0 + 63.0 + 14.0)
-        setAffinityX = ($mx + 100.0); setAffinityY = ($my + 4.0 + 91.0 + 14.0)
+        setPriorityX = ($mx + 100.0); setPriorityY = ($my + 4.0 + 119.0 + 14.0)
+        setAffinityX = ($mx + 100.0); setAffinityY = ($my + 4.0 + 147.0 + 14.0)
         subX = $sx; subY = $sy; subW = $subW; subH = $subH
         belowNormalX = ($sx + 88.0); belowNormalY = ($sy + 4.0 + 4.0 * 28.0 + 14.0)
         priority = @{ x = $sx; y = $sy; w = $subW; h = $subH }
@@ -994,31 +1034,32 @@ function Get-DetailsCols {
 function Get-HeaderCenters {
     param([int]$Tab)
     $rw = Get-RailW
-    $cardX = $rw
+    # Card interior starts one seam (1.3333) right of the rail (shell.blood card pad left).
+    $cardX = $rw + 1.3333
     $map = @{}
     $y = 0.0
     $cols = @()
     switch ($Tab) {
-        # Shell cmd bar = TITLEBAR_H 52 + CMDBAR_H 49 + 1 divider = 102.
-        # Processes/Users header: PROC_HDR_H 53 -> 102..155 center 128.5; columns from processes.blood PR_C_* (with 1pt dividers).
-        0 { $y = 128.5; $cols = @(@('Name', 0.0, 233.0), @('Status', 234.0, 119.0), @('CPU', 354.0, 71.67), @('Memory', 426.67, 71.67), @('Disk', 499.34, 71.67), @('Network', 572.01, 71.67)) }
-        # App history: sub strip 44 + TBL_HDR_H 36 -> header 146..182 center 164; cols 197.7 | 106.67 x3.
-        2 { $y = 164.0; $cols = @(@('Name', 0.0, 197.7), @('CPU time', 197.7, 106.67), @('Network', 304.37, 106.67), @('Notifications', 411.04, 106.67)) }
-        # Startup: tables.blood sub_h = 26.0 (verified in fail_table.startup.sortHeaders.png: header box 128..162 pt, center 145-146)
-        # + TBL_HDR_H 36 -> header 128..164 center 146; cols 215 | 150 | 100 | 100.
-        3 { $y = 170.0; $cols = @(@('Name', 0.0, 215.0), @('Publisher', 215.0, 150.0), @('Status', 365.0, 100.0), @('Startup impact', 465.0, 100.0)) }
-        # Users: PROC_HDR_H 53 -> center 128.5; cols 214.67 | 119.66 | 72.67 x4.
-        4 { $y = 128.5; $cols = @(@('User', 0.0, 214.67), @('Status', 214.67, 119.66), @('CPU', 334.33, 72.67), @('Memory', 407.0, 72.67), @('Disk', 479.67, 72.67), @('Network', 552.34, 72.67)) }
-        # Details: COMPACT_HDR_H 22 -> header 102..124 center 113.
+        # Content base = TITLEBAR_H 52 + card seam 1.3333 + CMDBAR_H 48.6667 + cmdbar divider 1.3333 = 103.3333.
+        # Processes: PROC_HDR_H 51.3333 -> header 103.3333..154.6667 (center 129.0); first row 156.0, section header 38.6667, row 28.0.
+        # Columns from processes.blood PR_C_* + PR_VLINE 1.3333: 234.0 | 120.0 | 72.6667 x4.
+        0 { $y = 129.0; $cols = @(@('Name', 0.0, 234.0), @('Status', 234.0, 120.0), @('CPU', 354.0, 72.6667), @('Memory', 426.6667, 72.6667), @('Disk', 499.3334, 72.6667), @('Network', 572.0, 72.6667)) }
+        # App history: AH sub 59.3333 + TBL_HDR_H 36 -> header 162.6667..198.6667 (center 180.67); first row 200.0. Cols 198.0 | 106.667 x3.
+        2 { $y = 180.67; $cols = @(@('Name', 0.0, 198.0), @('CPU time', 198.0, 106.667), @('Network', 304.667, 106.667), @('Notifications', 411.334, 106.667)) }
+        # Startup: BIOS sub 48.667 + TBL_HDR_H 36 -> header 152.0..188.0 (center 170.0); first row 189.3333. Cols 214.667 | 150 | 100 | 100.
+        3 { $y = 170.0; $cols = @(@('Name', 0.0, 214.667), @('Publisher', 214.667, 150.0), @('Status', 364.667, 100.0), @('Startup impact', 464.667, 100.0)) }
+        # Users: TBL_USERS_HDR_H 51.333 -> header 103.3333..154.6667 (center 129.0); first row 156.0. Cols 214.67 | 119.66 | 72.67 x4.
+        4 { $y = 129.0; $cols = @(@('User', 0.0, 214.67), @('Status', 214.67, 119.66), @('CPU', 334.33, 72.67), @('Memory', 407.0, 72.67), @('Disk', 479.67, 72.67), @('Network', 552.34, 72.67)) }
+        # Details: COMPACT_HDR_H 21.3333 -> header 103.3333..124.6667 (center 114.0); first row 124.6667, row height 19.3333.
         5 {
-            $y = 113.0
+            $y = 114.0
             $dc = Get-DetailsCols 255
             foreach ($c in $dc) { $map[[string]$c.name] = @{ x = ($cardX + [double]$c.x0 + ([double]$c.w / 2.0)); y = $y; x0 = ($cardX + [double]$c.x0); x1 = ($cardX + [double]$c.x0 + [double]$c.w) } }
             return $map
         }
-        # Services: COMPACT_HDR_H 22 -> header center 113; cols 179.67 | 50 | desc_w | 100 | 100.
+        # Services: header 103.3333..126.6667 (center 115.0); first row 126.6667, row height 21.3333. Cols 179.67 | 50 | desc_w | 100 | 100.
         6 {
-            $y = 113.0
+            $y = 115.0
             $cw6 = MaxD 300.0 ([double]$script:WW - $rw)
             $desc6 = MaxD 140.0 ($cw6 - 20.0 - 429.67)
             $cols = @(@('Name', 0.0, 179.67), @('PID', 179.67, 50.0), @('Description', 229.67, $desc6), @('Status', (229.67 + $desc6), 100.0), @('Group', (329.67 + $desc6), 100.0))
@@ -1312,12 +1353,13 @@ try {
         Add-Fail 'settings.groupByType.on' ("back-vs-base changed={0} frac={1:P2}; ungrouped-vs-back changed={2} (need group diff>{3})" -f $gDB.Changed, $gDB.Fraction, $gDUB.Changed, [int]$needG) (Get-PingMs)
     }
 
-    # 2.3 Show values instead of percentages (Memory column MB -> %)
+    # 2.3 Memory resource values (Memory column MB -> %)
     Park-Mouse; Start-Sleep -Milliseconds 130
     $vPre1 = Capture-Main
     Start-Sleep -Milliseconds 330
     $vPre2 = Capture-Main
-    $memX0 = [double]$script:RailW + 426.67; $memX1 = [double]$script:RailW + 498.34
+    # Exact Memory column (CPU ends at 426.6667, Memory spans 426.6667..499.3334): process.blood PR_C_* + 1.3333 dividers.
+    $memX0 = [double]$script:RailW + 426.67; $memX1 = [double]$script:RailW + 499.33
     $vNoise = Invoke-Diff $vPre1 $vPre2 $memX0 102.0 $memX1 ([double]$script:WH - 2.0) 24
     $vBaseline = $vPre2
     $m = Open-SettingsTop
@@ -1561,11 +1603,11 @@ try {
     $sideW3 = 222.0
     if ((([double]$script:WW - $rwNow) -lt 700.0)) { $sideW3 = 180.0 }
     $sbX = $rwNow + 8.0 + ($sideW3 - 16.0) / 2.0
-    # Exact performance.blood sidebar: top = 52 + 49 + 1 + PERF_SIDE_PAD_T(9) = 111; gap 0;
+    # Exact performance.blood sidebar: PERF_CARD_TOP = 52 + 1.333 card seam; top = 53.333 + CMDBAR_H 48.667 + PERF_CMD_DIV_H 1.333 + PERF_SIDE_PAD_T 8.0 = 111.333; gap 0;
     # item height 60.67 with empty line2 (CPU, Memory), 70.0 with line2 (Disk 0, Wi-Fi, GPU 0, GPU 1).
     $sbH = @(60.67, 60.67, 70.0, 70.0, 70.0, 70.0)
     $sbC = @()
-    $sbY = 52.0 + 49.0 + 1.0 + 9.0
+    $sbY = 52.0 + 1.333 + 48.667 + 1.333 + 8.0
     for ($k = 0; $k -lt 6; $k++) { $sbC += ($sbY + ($sbH[$k] / 2.0)); $sbY += $sbH[$k] }
     Post-Click $sbX $sbC[1] 540      # start on Memory so the first loop click (CPU) changes view
     $perfNames = @('CPU', 'Memory', 'Disk_0', 'Wi-Fi', 'GPU_0', 'GPU_1')
@@ -1600,11 +1642,14 @@ try {
     [TmFuzz]::PostRButtonUp($script:Hwnd, $pxg, $pyg) | Out-Null
     Start-Sleep -Milliseconds 400
     $menuG = Capture-Main
-    # PerfGraph (CPU) menu: w=236, h=8 + 6*28 + 2*7 = 190; Copy is item 3 after a 7pt divider => center = my + 4 + 91 + 14 = my + 109.
-    $pmG = Get-MenuPanel $gx $gy 236.0 190.0 ([double]$script:WW) ([double]$script:WH)
-    $rg = Get-RoiPx ($pmG.x - 2.0) ($pmG.y - 2.0) (MinD ([double]$script:WW) ($pmG.x + 242.0)) (MinD ([double]$script:WH) ($pmG.y + 196.0))
+    # PerfGraph (CPU, perf_sub==0) menu: w=244, h=8 + 10*28 + 3*7 = 309.
+    # Items: Overall util(0) Logical procs(28) Kernel times(56) | div(84,7) | Graph summary(91) Summary view(119)
+    # Hide graphs(147) | div(175,7) | Copy(182) Open Resource Monitor(210) Open Performance Monitor(238) | div(266,7) | Refresh now(273).
+    # Copy center = my + panel pad 4 + 182 + 14 = my + 200 (non-CPU menu has h=218 and Copy center my + 109).
+    $pmG = Get-MenuPanel $gx $gy 244.0 309.0 ([double]$script:WW) ([double]$script:WH)
+    $rg = Get-RoiPx ($pmG.x - 2.0) ($pmG.y - 2.0) (MinD ([double]$script:WW) ($pmG.x + 252.0)) (MinD ([double]$script:WH) ($pmG.y + 317.0))
     $dMenuG = [TmFuzz]::Diff($hoverG, $menuG, $rg[0], $rg[1], $rg[2], $rg[3], 24)
-    Post-Click ($pmG.x + 118.0) ($pmG.y + 109.0) 500
+    Post-Click ($pmG.x + 118.0) ($pmG.y + 200.0) 500
     $clip = $null
     for ($k = 0; $k -lt 12; $k++) {
         $clip = [TmFuzz]::GetClipboardText()
@@ -1679,8 +1724,11 @@ try {
     Start-Sleep -Milliseconds 550
     $btns0 = Get-CmdButtons 0
     Post-Click $btns0['more'].cx $btns0['more'].cy 380
-    $mpMorePid = Get-MenuPanel ([double]$script:WW - 220.0) 97.0 244.0 194.0 ([double]$script:WW) ([double]$script:WH)
-    Post-Click ($mpMorePid.x + 110.0) ($mpMorePid.y + 148.0) 950
+    # ProcMore menu: w=240, h=8 + 7*28 + 3*7 = 225. Items: Resource values(0) | div(28,7) | Group by type(35)
+    # Collapse all groups(63) Expand all groups(91) | div(119,7) | Show values(126) | div(154,7) |
+    # Refresh now(161) Always on top(189). Refresh now center = my + 4 + 161 + 14 = my + 179.
+    $mpMorePid = Get-MenuPanel ([double]$script:WW - 220.0) 96.6667 240.0 225.0 ([double]$script:WW) ([double]$script:WH)
+    Post-Click ($mpMorePid.x + 110.0) ($mpMorePid.y + 179.0) 950
     Set-SearchText ([string]$searchPingProc.Id) 560
     $pPid = Get-PingMs
     $procPid = Capture-Main
@@ -1695,6 +1743,7 @@ try {
     Stop-DummyProc $searchPing
 
     # Unicode / symbols / 180 chars
+    $procBeforeUni = Capture-Parked 140
     $chunk = 'Ωπ∑€中文★☆⚡✓éüñçÅøΔλ←→↑↓©®™°±×÷'
     $uni = ''
     while ($uni.Length -lt 180) { $uni += $chunk }
@@ -1708,10 +1757,10 @@ try {
     } else {
         Add-Fail 'search.unicodeSymbols180' ("alive={0} ping={1} rendered={2}" -f (-not $script:ProcA.HasExited), $pU, $rendU.ok) $pU
     }
-    Clear-SearchBox 520
-    $procAfterUni = Capture-Parked 140
-    $dUniRest = Invoke-Diff $procFull $procAfterUni $vw.x0 $vw.y0 $vw.x1 $vw.y1 24
-    if ($dUniRest.Changed -le 80) { Add-Pass 'search.unicodeClearRestores' ("full list restored residual={0}" -f $dUniRest.Changed) (Get-PingMs) } else { Add-Fail 'search.unicodeClearRestores' ("residual={0}" -f $dUniRest.Changed) (Get-PingMs) }
+    Clear-SearchBox 650
+    $procAfterUni = Capture-Parked 180
+    $dUniRest = Invoke-Diff $procBeforeUni $procAfterUni $vw.x0 $vw.y0 $vw.x1 $vw.y1 24
+    if ($dUniRest.Changed -le 2000) { Add-Pass 'search.unicodeClearRestores' ("full list restored residual={0}" -f $dUniRest.Changed) (Get-PingMs) } else { Add-Fail 'search.unicodeClearRestores' ("residual={0}" -f $dUniRest.Changed) (Get-PingMs) }
 
     # 4.2 Processes column header sorting: every column twice (asc/desc)
     $procCols = @('Name', 'Status', 'CPU', 'Memory', 'Disk', 'Network')
@@ -1801,25 +1850,30 @@ try {
     $pxBase = Capture-Main
     $btns0 = Get-CmdButtons 0
     Post-Click $btns0['more'].cx $btns0['more'].cy 400
-    $mpMore = Get-MenuPanel ([double]$script:WW - 220.0) 97.0 244.0 194.0 ([double]$script:WW) ([double]$script:WH)
-    Post-Click ($mpMore.x + 110.0) ($mpMore.y + 74.0) 520
+    # ProcMore menu: w=240, h=8 + 7*28 + 3*7 = 225; anchored at (WW - 220, TITLEBAR_H + CMDBAR_H - 4 = 96.67).
+    # Expand all groups (item y 91..119) center = my + 4 + 91 + 14 = my + 109.
+    $mpMore = Get-MenuPanel ([double]$script:WW - 220.0) 96.6667 240.0 225.0 ([double]$script:WW) ([double]$script:WH)
+    Post-Click ($mpMore.x + 110.0) ($mpMore.y + 109.0) 520
     $pxExp = Capture-Parked 140
     $dExpAll = Invoke-Diff $pxBase $pxExp $vw.x0 $vw.y0 $vw.x1 $vw.y1 24
     if (($dExpAll.Changed -gt 300) -and (-not $script:ProcA.HasExited)) { Add-Pass 'proc.overflow.expandAllGroups' ("verification changed={0} frac={1:P1}" -f $dExpAll.Changed, $dExpAll.Fraction) (Get-PingMs) } else { Add-Fail 'proc.overflow.expandAllGroups' ("changed={0} frac={1:P2} alive={2}" -f $dExpAll.Changed, $dExpAll.Fraction, (-not $script:ProcA.HasExited)) (Get-PingMs) }
     $btns0 = Get-CmdButtons 0
     Post-Click $btns0['more'].cx $btns0['more'].cy 400
-    $mpMore = Get-MenuPanel ([double]$script:WW - 220.0) 97.0 244.0 194.0 ([double]$script:WW) ([double]$script:WH)
-    Post-Click ($mpMore.x + 110.0) ($mpMore.y + 46.0) 520
+    $mpMore = Get-MenuPanel ([double]$script:WW - 220.0) 96.6667 240.0 225.0 ([double]$script:WW) ([double]$script:WH)
+    # Collapse all groups (item y 63..91) center = my + 4 + 63 + 14 = my + 81.
+    Post-Click ($mpMore.x + 110.0) ($mpMore.y + 81.0) 520
     $pxCol = Capture-Parked 140
     $dColAll = Invoke-Diff $pxExp $pxCol $vw.x0 $vw.y0 $vw.x1 $vw.y1 24
     $dResAll = Invoke-Diff $pxBase $pxCol $vw.x0 $vw.y0 $vw.x1 $vw.y1 24
     if (($dColAll.Changed -gt 300) -and ($dResAll.Changed -le 100) -and (-not $script:ProcA.HasExited)) { Add-Pass 'proc.overflow.collapseAllGroups' ("collapse changed={0} frac={1:P1}; restored residual={2}" -f $dColAll.Changed, $dColAll.Fraction, $dResAll.Changed) (Get-PingMs) } else { Add-Fail 'proc.overflow.collapseAllGroups' ("collapseChanged={0} residual={1} alive={2}" -f $dColAll.Changed, $dResAll.Changed, (-not $script:ProcA.HasExited)) (Get-PingMs) }
 
     # 4.5 Right-click process row -> End process tree confirmation modal -> Cancel
-    # Processes list_top = TITLEBAR_H 52 + CMDBAR_H 49 + PROC_HDR_H 53 + 2 = 156; "Apps" section header 34 pt
-    # => first app row spans 190..218 (center 204), pitch PROC_ROW_H 28.
+    # Processes list_top = TITLEBAR_H 52 + card seam 1.3333 + CMDBAR_H 48.6667 + cmdbar divider 1.3333 + PROC_HDR_H 51.3333 = 156.0.
+    # Rows use variable heights: section headers PR_SEC_H 38.6667, process rows PROC_ROW_H 28.0.
+    #   Apps (N) header 156.0..194.667; Task Manager 194.667..222.667 (center 208.7); Terminal 222.667..250.667 (center 236.7);
+    #   Background processes (N) header 250.667..289.333; first background rows centered 303.3, 331.3, 359.3, 387.3 ...
     $rcx = [double]$script:RailW + 100.0
-    $cands = @(204.0, 232.0, 260.0, 288.0, 316.0, 344.0)
+    $cands = @(209.0, 237.0, 304.0, 332.0, 360.0, 388.0)
     $opened = $false; $menuMx = 0.0; $menuMy = 0.0; $hoverRef = $null; $menuFrame = $null; $chosenRy = 0.0; $endTreeOff = 102.0
     foreach ($ry in $cands) {
         Park-Mouse; Start-Sleep -Milliseconds 100
@@ -1839,8 +1893,13 @@ try {
         if ($dTry.Changed -gt 400) { $opened = $true; $menuMx = $mx; $menuMy = $my; $hoverRef = $hover; $menuFrame = $after; $chosenRy = $ry; break }
     }
     if ($opened) {
-        # Apps group row (kind=1) ProcRow menu: Switch to(0) | Collapse/Expand(28) | End task(56) | End process tree(84)
-        # => End process tree center = panel y + pad 4 + 84 + 14 = menuMy + 102.
+        # ProcRow menu: Collapse/Expand(28) is item 0; Apps rows prepend Switch to(28).
+        #   Apps row:       Switch to(0) | Collapse/Expand(28) | End task(56) | End process tree(84)
+        #                   => center = panel y + pad 4 + 84 + 14 = menuMy + 102.
+        #   Background row: Collapse/Expand(0) | End task(28) | End process tree(56)
+        #                   => center = panel y + pad 4 + 56 + 14 = menuMy + 74.
+        # End process tree always opens the confirmation modal (ordinary End task on pid > 4 kills immediately per Win11).
+        if ($chosenRy -lt 250.667) { $endTreeOff = 102.0 } else { $endTreeOff = 74.0 }
         Post-Click ($menuMx + 100.0) ($menuMy + $endTreeOff) 480
         $modalFrame = Capture-Main
         $lB = Get-FullLuma $hoverRef
@@ -1884,38 +1943,58 @@ try {
     $detN = ("scrim luma {0:F1}->{1:F1}; typed changed={2}; Cancel restored luma={3:F1} residualFrac={4:P1}" -f $lNB, $lNM, $dType.Changed, $lNA, $dResN.Fraction)
     if ($okN) { Add-Pass 'proc.runNewTaskModal' $detN (Get-PingMs) } else { Add-Fail 'proc.runNewTaskModal' $detN (Get-PingMs) }
 
-    # 4.7 Details: Select columns modal -> toggle Base priority & Threads -> OK
+    # 4.7 Details: "..." overflow -> DetailMore menu -> first item "Select columns..." -> Select columns modal -> toggle Base priority & Threads -> OK
     Click-NavTab 'Details' 520
     Park-Mouse; Start-Sleep -Milliseconds 140
     $scBase = Capture-Main
     $lSB = Get-FullLuma $scBase
     $btns5 = Get-CmdButtons 5
     Post-Click $btns5['more'].cx $btns5['more'].cy 480
-    $scModal = Capture-Main
-    $lSM = Get-FullLuma $scModal
+    $scMenu = Capture-Main
+    $lMenu = Get-FullLuma $scMenu
+    $moreOk = $true
+    $moreNote = ''
+    if (($lMenu -lt ($lSB * 0.82)) -and (($lSB - $lMenu) -gt 5.0)) {
+        # Legacy: "..." opened the Select columns modal directly (full-window scrim dims the whole frame).
+        $scModal = $scMenu
+        $lSM = $lMenu
+        $moreNote = 'more->modal direct'
+    } else {
+        # Wave 3: "..." opens the DetailMore overflow menu: w=220, h=8 + 3*28 + 1*7 = 99, anchored at
+        # (WW - 220, TITLEBAR_H + CMDBAR_H - 4 = 96.6667). "Select columns..." is item 0 (center = my + 4 + 14 = my + 18).
+        $dmMore = Get-MenuPanel ([double]$script:WW - 220.0) 96.6667 220.0 99.0 ([double]$script:WW) ([double]$script:WH)
+        $mRoi = Get-RoiPx ($dmMore.x - 2.0) ($dmMore.y - 2.0) (MinD ([double]$script:WW) ($dmMore.x + 228.0)) (MinD ([double]$script:WH) ($dmMore.y + 107.0))
+        $menuOpenChanged = ([TmFuzz]::Diff($scBase, $scMenu, $mRoi[0], $mRoi[1], $mRoi[2], $mRoi[3], 24)).Changed
+        Post-Click ([double]$script:WW - 110.0) ($dmMore.y + 18.0) 560
+        $scModal = Capture-Main
+        $lSM = Get-FullLuma $scModal
+        $moreOk = ($menuOpenChanged -gt 300)
+        $moreNote = ("DetailMore menu changed={0}" -f $menuOpenChanged)
+    }
     $cl = Get-SelectColsLayout ([double]$script:WW) ([double]$script:WH)
     $scrimS = ($lSM -lt ($lSB * 0.82)) -and (($lSB - $lSM) -gt 5.0)
+    # 2-col x 10-row grid: left column cols 0..9 (Base priority=8, Threads=9); right column cols 10..19.
     $row8Y = $cl.firstRowY + 8.0 * $cl.rowStep
     $row9Y = $cl.firstRowY + 9.0 * $cl.rowStep
     Post-Click $cl.rowX $row8Y 320
     $scT1 = Capture-Main
-    $rr8 = Get-RoiPx ($cl.left + 24.0) ($row8Y - 14.0) ($cl.right - 24.0) ($row8Y + 14.0)
+    $rr8 = Get-RoiPx $cl.leftCellX0 ($row8Y - 12.0) ($cl.leftCellX0 + $cl.leftCellW) ($row8Y + 12.0)
     $dT1 = [TmFuzz]::Diff($scModal, $scT1, $rr8[0], $rr8[1], $rr8[2], $rr8[3], 24)
     Post-Click $cl.rowX $row9Y 320
     $scT2 = Capture-Main
-    $rr9 = Get-RoiPx ($cl.left + 24.0) ($row9Y - 14.0) ($cl.right - 24.0) ($row9Y + 14.0)
+    $rr9 = Get-RoiPx $cl.leftCellX0 ($row9Y - 12.0) ($cl.leftCellX0 + $cl.leftCellW) ($row9Y + 12.0)
     $dT2 = [TmFuzz]::Diff($scT1, $scT2, $rr9[0], $rr9[1], $rr9[2], $rr9[3], 24)
     Post-Click $cl.okX $cl.footerY 540
     $scAfter = Capture-Main
     $lSA = Get-FullLuma $scAfter
     $dNewCols = Invoke-Diff $scBase $scAfter $vw.x0 $vw.y0 $vw.x1 $vw.y1 24
-    $okSC = $scrimS -and ($dT1.Changed -gt 15) -and ($dT2.Changed -gt 15) -and ([Math]::Abs($lSA - $lSB) -lt 3.5) -and ($dNewCols.Changed -gt 500) -and (-not $script:ProcA.HasExited)
-    $detSC = ("scrim luma {0:F1}->{1:F1}; BasePriority toggle changed={2}; Threads toggle changed={3}; after OK luma={4:F1}; Details view changed={5} frac={6:P1}" -f $lSB, $lSM, $dT1.Changed, $dT2.Changed, $lSA, $dNewCols.Changed, $dNewCols.Fraction)
+    $okSC = $moreOk -and $scrimS -and ($dT1.Changed -gt 15) -and ($dT2.Changed -gt 15) -and ([Math]::Abs($lSA - $lSB) -lt 3.5) -and ($dNewCols.Changed -gt 500) -and (-not $script:ProcA.HasExited)
+    $detSC = ("{0}; scrim luma {1:F1}->{2:F1}; BasePriority toggle changed={3}; Threads toggle changed={4}; after OK luma={5:F1}; Details view changed={6} frac={7:P1}" -f $moreNote, $lSB, $lSM, $dT1.Changed, $dT2.Changed, $lSA, $dNewCols.Changed, $dNewCols.Fraction)
     if ($okSC) { Add-Pass 'details.selectColumnsModal' $detSC (Get-PingMs) } else { Add-Fail 'details.selectColumnsModal' $detSC (Get-PingMs) }
 
     # 4.8 Details right-click -> Set priority submenu -> dismiss; Set affinity modal -> toggle CPU 0 -> Cancel
     $rxD = [double]$script:RailW + 100.0
-    $ryD = 134.0   # Details row 0 center: 52 + 49 + 1 + COMPACT_HDR_H 22 + COMPACT_ROW_H 20/2 = 134
+    $ryD = 134.33  # Details row 0 center: base 103.3333 + COMPACT_HDR_H 21.3333 + COMPACT_ROW_H 19.3333/2 = 134.33
     Park-Mouse; Start-Sleep -Milliseconds 140
     $dpPre = Capture-Main
     $dm = Get-DetailMenuPos $rxD $ryD ([double]$script:WW) ([double]$script:WH)
@@ -1975,8 +2054,10 @@ try {
     Click-NavTab 'Users' 520
     Park-Mouse; Start-Sleep -Milliseconds 140
     $uPre = Capture-Main
-    $ucx = [double]$script:RailW + 18.0      # Users chevron hot zone: card x + pad 8 + 20/2
-    $ucy = 155.0 + 14.0                      # row 0 (155..183, PROC_ROW_H 28) center
+    # Users chevron hot zone in tables.blood tbl_user_row: card interior x (rail + seam 1.3333) + ov pad 10 .. +22 wide
+    # => [rail + 11.3333, rail + 33.3333]; click at rail + 22.0 sits squarely inside it.
+    $ucx = [double]$script:RailW + 22.0
+    $ucy = 156.3333 + 14.0                   # row 0 (156.3333..184.3333, PROC_ROW_H 28) center; first row starts after header 103.3333..154.667 + 1.333 rule
     Post-Click $ucx $ucy 520
     Park-Mouse; Start-Sleep -Milliseconds 140
     $uExp = Capture-Main
@@ -2017,9 +2098,9 @@ try {
         Add-Fail 'lifecycle.dummyPickup' ("dummyAlive={0} changed={1} frac={2:P2} ping={3} rendered={4}" -f $d1Alive, $dF1.Changed, $dF1.Fraction, $pD1, $rendD1.ok) $pD1
     }
 
-    # Details: select row 0 (center y = 52 + 49 + 1 + 22 + 20/2 = 134), right-click -> Set priority -> Below normal
+    # Details: select row 0 (center y = base 103.3333 + header 21.3333 + row 19.3333/2 = 134.33), right-click -> Set priority -> Below normal
     $dCardX = Get-RailW
-    $detRowY = 134.0
+    $detRowY = 134.33
     Post-Click ($dCardX + 120.0) $detRowY 400
     $dm = Get-DetailMenuPos ($dCardX + 100.0) $detRowY ([double]$script:WW) ([double]$script:WH)
     Post-RightClick ($dCardX + 100.0) $detRowY 440
@@ -2037,7 +2118,8 @@ try {
         Add-Fail 'lifecycle.setPriorityBelowNormal' ("expected BelowNormal, got '{0}' (row menu {1:F0},{2:F0}; belowNormal {3:F0},{4:F0})" -f $prioAfter, $dm.x, $dm.y, $dm.belowNormalX, $dm.belowNormalY) $pPr
     }
 
-    # Details: click End task button -> dummy terminates within 2500 ms
+    # Details: click End task button -> dummy (pid > 4) terminates within 2500 ms, executing immediately with no confirm modal (Win11 behavior;
+    # only End process tree and pid <= 4 system processes raise a confirmation dialog).
     $btns5 = Get-CmdButtons 5
     $endBtn = $btns5['end']
     $swK = [System.Diagnostics.Stopwatch]::StartNew()

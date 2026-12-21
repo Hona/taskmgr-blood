@@ -98,6 +98,9 @@ uint32_t       ui_text_shape(
 );
 bool           ui_text_take_dirty(UiText *t, uint32_t *y0, uint32_t *y1);
 const uint8_t *ui_text_atlas(const UiText *t);
+// Companion 3x1 ClearType RGB atlas (1024x1024x3 bytes) for the most recently shaped UiText.
+const uint8_t *ui_text_active_atlas_rgb(void);
+void           ui_gpu_refresh_cleartype(void);
 // Forces the entire atlas dirty (e.g., after D3D12 device-removed recovery rebuilds the GPU atlas).
 void           ui_text_mark_all_dirty(UiText *t);
 // Restores a dirty row span [y0, y1) when an atlas upload command list aborts before submission.

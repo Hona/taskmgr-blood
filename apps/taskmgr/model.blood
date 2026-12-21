@@ -49,6 +49,8 @@ pub enum ModalKind {
     DumpResult
     SelectColumns
     About
+    UserConfirm
+    SendUserMsg
 }
 
 @derive(Copy, Eq)
@@ -70,6 +72,10 @@ pub enum MenuKind {
     UserMore
     SettingsStartPage
     SettingsSpeed
+    DetailMore
+    ResourceValues
+    UserProcRow
+    HeaderCols
 }
 
 pub struct PendingAct {
@@ -171,6 +177,40 @@ pub enum Msg {
     AffinitySubmit
     ToggleDetailCol { bit: u32 }
     ScrollBy { dy: f32 }
+    StartupProperties { orig_idx: u64 }
+    ManageUsers
+    OpenPerfMon
+    OpenFeedback
+    OpenWinSettings
+    CreateLiveKernelDump { pid: u64, kind: u32 }
+    ProcWinCmd { pid: u64, cmd: u32 }
+    UserConnect { session_id: u64 }
+    UserSendMsgOpen { session_id: u64, name: str }
+    UserSendMsgTitleChange { ev: ui.FieldChange }
+    UserSendMsgBodyChange { ev: ui.FieldChange }
+    UserSendMsgSubmit
+    UserConfirmOpen { action: i64, session_id: u64, name: str }
+    UserConfirmExec
+    SvcPause { name: str }
+    SvcResume { name: str }
+    CopyRowText { text: str }
+    ToggleMemValues
+    ToggleDiskValues
+    ToggleNetValues
+    TogglePerfSummary
+    TogglePerfGraphSummary
+    TogglePerfHideGraphs
+    ToggleDetailColDraft { col: u32 }
+    SelectColumnsOk
+    SelectColumnsCancel
+    DismissToast
+    ScrollToFrac { tab_id: i64, frac: f32 }
+    AboutOpen
+    EndTaskNow { pid: u64 }
+    // Columns & horizontal scroll
+    ToggleCol { tab_id: i64, col: u32 }
+    ResetCols { tab_id: i64 }
+    HScrollBy { dx: f32 }
 }
 
 pub fn on_search_change(move ch: ui.FieldChange) -> Msg { Msg.SearchChange { ch } }
@@ -199,6 +239,11 @@ pub struct ProcRow {
     gpu: str
     gpu_eng: str
     sec_title: str
+    section_id: i64
+    exe_name: str = ""
+    cmdline: str = ""
+    publisher: str = ""
+    pid_str: str = ""
 }
 
 pub struct DetailRow {
@@ -216,6 +261,14 @@ pub struct DetailRow {
     threads: str
     handles: str
     cmdline: str
+    io_reads: str = ""
+    io_writes: str = ""
+    session_s: str = ""
+    cpu_time: str = ""
+    commit: str = ""
+    paged_pool: str = ""
+    np_pool: str = ""
+    path: str = ""
 }
 
 pub struct SvcRow {
@@ -237,6 +290,8 @@ pub struct StartupRow {
     publisher: str
     status: str
     impact_s: str
+    kind_s: str = ""
+    cmdline: str = ""
 }
 
 pub struct UserRow {
@@ -250,6 +305,9 @@ pub struct UserRow {
     mem: str
     disk: str
     net: str
+    gpu: str = ""
+    session_s: str = ""
+    client: str = ""
 }
 
 pub struct HistRow {
@@ -260,6 +318,8 @@ pub struct HistRow {
     cpu_time: str
     net: str
     notifications: str
+    tile: str = ""
+    downloads: str = ""
 }
 
 pub struct PerfSide {
@@ -328,6 +388,8 @@ pub struct Snap {
     cpu_cores: Vec<f32> = Vec.new<f32>() // flattened logical_count * 60
     wait_chain: Vec<str> = Vec.new<str>()
     wait_deadlock: bool = false
+    net_is_wifi: bool = false
+    net_signal_bars: i64 = 0
 }
 
 pub struct App {
@@ -416,10 +478,389 @@ pub struct App {
     last_dblclick_seq: i64 = 0
     last_wheel_seq: i64 = 0
     last_ext_tab_seq: i64 = 0
+    svc_highlight_pid: u64 = 0u64
+    proc_sel_sec_id: i64 = 0i64
+    proc_sel_child_count: i64 = 0i64
+    hist_sel_name: str = ""
+    startup_menu_orig_idx: u64 = 0u64
+    detail_col_draft: u32 = 0u32
+    aff_loaded_pid: u64 = 0u64
+    mem_values: bool = true
+    disk_values: bool = true
+    net_values: bool = true
+    perf_summary_view: bool = false
+    perf_graph_summary: bool = false
+    perf_hide_graphs: bool = false
+    perf_side_scroll: f32 = 0.0
+    settings_scroll: f32 = 0.0
+    search_focused: bool = false
+    toast_msg: str = ""
+    toast_is_err: bool = false
+    toast_ticks: u32 = 0u32
+    sb_drag_tab: i64 = -1i64
+    send_msg_sid: u64 = 0u64
+    send_msg_title: ui.TextField = ui.TextField {}
+    send_msg_body: ui.TextField = ui.TextField {}
+    user_confirm_action: i64 = 0i64
+    user_confirm_sid: u64 = 0u64
+    user_confirm_name: str = ""
+    detail_sel_prio: i64 = 3i64
+    detail_sel_suspended: bool = false
+    detail_sel_active: bool = false
+    svc_sel_active: bool = false
+    menu_sel_idx: i64 = -1i64
+    last_msg_seq: i64 = 0i64
+    last_tray_seq: i64 = 0i64
+    last_run_new_seq: i64 = 0i64
+    run_focus_req: bool = false
+    // Columns, DPI & horizontal scroll
+    dpi_scale: f32 = 1.5
+    hscroll: f32 = 0.0
+    proc_col_mask: u32 = 0x3Fu32
+    proc_col_order: [u32; 12] = [0u32, 1u32, 2u32, 3u32, 4u32, 5u32, 6u32, 7u32, 8u32, 9u32, 10u32, 11u32]
+    proc_col_w: [f32; 12] = [0.0f32; 12]
+    detail_col_order: [u32; 20] = [0u32, 1u32, 2u32, 3u32, 4u32, 5u32, 6u32, 7u32, 8u32, 9u32, 10u32, 11u32, 12u32, 13u32, 14u32, 15u32, 16u32, 17u32, 18u32, 19u32]
+    detail_col_w: [f32; 20] = [0.0f32; 20]
+    hist_col_mask: u32 = 0x0Fu32
+    hist_col_order: [u32; 6] = [0u32, 1u32, 2u32, 3u32, 4u32, 5u32]
+    hist_col_w: [f32; 6] = [0.0f32; 6]
+    startup_col_mask: u32 = 0x0Fu32
+    startup_col_order: [u32; 6] = [0u32, 1u32, 2u32, 3u32, 4u32, 5u32]
+    startup_col_w: [f32; 6] = [0.0f32; 6]
+    user_col_mask: u32 = 0x3Fu32
+    user_col_order: [u32; 9] = [0u32, 1u32, 2u32, 3u32, 4u32, 5u32, 6u32, 7u32, 8u32]
+    user_col_w: [f32; 9] = [0.0f32; 9]
+    svc_col_mask: u32 = 0x1Fu32
+    svc_col_order: [u32; 5] = [0u32, 1u32, 2u32, 3u32, 4u32]
+    svc_col_w: [f32; 5] = [0.0f32; 5]
+    col_drag_tab: i64 = -1i64
+    col_drag_mode: i64 = 0i64 // 0=none, 1=reorder, 2=resize
+    col_drag_col: u32 = 0u32
+    col_drag_slot: u32 = 0u32
+    col_drag_drop: i64 = -1i64
+    col_drag_start_x: f32 = 0.0
+    col_drag_start_w: f32 = 0.0
+    col_drag_moved: bool = false
+    suppress_sort: bool = false
+    hdr_menu_tab: i64 = 0i64
+    col_order_dirty: bool = false
+    last_hwheel_seq: i64 = 0i64
 }
 
 pub fn eff_nav_open(s: App) -> bool {
+    if s.win_w < 580.0 { return false }
     if s.nav_user_set { s.nav_open } else { s.win_w >= 1000.0 }
+}
+
+// ── Shared column metadata (single source of truth for every tab) ──────────
+
+pub fn col_count_for(tab_id: i64) -> u32 {
+    match tab_id {
+        0i64 => 12u32
+        2i64 => 6u32
+        3i64 => 6u32
+        4i64 => 9u32
+        5i64 => 20u32
+        6i64 => 5u32
+        _ => 0u32
+    }
+}
+
+pub fn col_def_mask(tab_id: i64) -> u32 {
+    match tab_id {
+        0i64 => 0x3Fu32
+        2i64 => 0x0Fu32
+        3i64 => 0x0Fu32
+        4i64 => 0x3Fu32
+        5i64 => 0xFFu32
+        6i64 => 0x1Fu32
+        _ => 0u32
+    }
+}
+
+pub fn col_mask_for(s: App, tab_id: i64) -> u32 {
+    match tab_id {
+        0i64 => s.proc_col_mask
+        2i64 => s.hist_col_mask
+        3i64 => s.startup_col_mask
+        4i64 => s.user_col_mask
+        5i64 => s.detail_col_mask
+        6i64 => s.svc_col_mask
+        _ => 0u32
+    }
+}
+
+pub fn col_order_at(s: App, tab_id: i64, pos: u32) -> u32 {
+    let n: u32 = col_count_for(tab_id)
+    if pos >= n { return pos }
+    let i: u64 = pos.to_u64()
+    match tab_id {
+        0i64 => s.proc_col_order[i]
+        2i64 => s.hist_col_order[i]
+        3i64 => s.startup_col_order[i]
+        4i64 => s.user_col_order[i]
+        5i64 => s.detail_col_order[i]
+        6i64 => s.svc_col_order[i]
+        _ => pos
+    }
+}
+
+// Custom (user-resized) width for a column, or 0.0 when the default applies.
+priv fn model_col_custom_w(s: App, tab_id: i64, col: u32) -> f32 {
+    let n: u32 = col_count_for(tab_id)
+    if col >= n { return 0.0 }
+    let i: u64 = col.to_u64()
+    let w: f32 = match tab_id {
+        0i64 => s.proc_col_w[i]
+        2i64 => s.hist_col_w[i]
+        3i64 => s.startup_col_w[i]
+        4i64 => s.user_col_w[i]
+        5i64 => s.detail_col_w[i]
+        6i64 => s.svc_col_w[i]
+        _ => 0.0
+    }
+    if w > 0.0 { w } else { 0.0 }
+}
+
+pub fn col_def_w(tab_id: i64, col: u32) -> f32 {
+    match tab_id {
+        0i64 => match col {
+            0u32 => 232.6667
+            1u32 => 118.6667
+            2u32 => 71.3333
+            3u32 => 71.3333
+            4u32 => 71.3333
+            5u32 => 71.3333
+            6u32 => 71.3333
+            7u32 => 118.6667
+            8u32 => 60.0
+            9u32 => 140.0
+            10u32 => 140.0
+            _ => 220.0
+        }
+        2i64 => match col {
+            0u32 => 198.0
+            _ => 106.667
+        }
+        3i64 => match col {
+            0u32 => 214.667
+            1u32 => 150.0
+            2u32 => 100.0
+            3u32 => 100.0
+            4u32 => 100.0
+            _ => 220.0
+        }
+        4i64 => match col {
+            0u32 => 214.667
+            1u32 => 120.0
+            2u32 => 72.667
+            3u32 => 72.667
+            4u32 => 72.667
+            5u32 => 72.667
+            6u32 => 72.667
+            7u32 => 80.0
+            _ => 110.0
+        }
+        5i64 => match col {
+            0u32 => 144.667
+            1u32 => 50.0
+            2u32 => 100.0
+            3u32 => 80.0
+            4u32 => 40.0
+            5u32 => 80.0
+            6u32 => 60.0
+            7u32 => 260.0
+            8u32 => 88.0
+            9u32 => 64.0
+            10u32 => 68.0
+            11u32 => 260.0
+            12u32 => 80.0
+            13u32 => 80.0
+            14u32 => 64.0
+            15u32 => 80.0
+            16u32 => 88.0
+            17u32 => 80.0
+            18u32 => 80.0
+            _ => 260.0
+        }
+        6i64 => match col {
+            0u32 => 180.0
+            1u32 => 50.0
+            2u32 => 280.0
+            3u32 => 100.0
+            _ => 100.0
+        }
+        _ => 0.0
+    }
+}
+
+pub fn col_width_for(s: App, tab_id: i64, col: u32) -> f32 {
+    let cw: f32 = model_col_custom_w(s, tab_id, col)
+    if cw > 0.0 { cw } else { col_def_w(tab_id, col) }
+}
+
+pub fn col_label_for(tab_id: i64, col: u32) -> str {
+    match tab_id {
+        0i64 => match col {
+            0u32 => "Name"
+            1u32 => "Status"
+            2u32 => "CPU"
+            3u32 => "Memory"
+            4u32 => "Disk"
+            5u32 => "Network"
+            6u32 => "GPU"
+            7u32 => "GPU engine"
+            8u32 => "PID"
+            9u32 => "Publisher"
+            10u32 => "Process name"
+            _ => "Command line"
+        }
+        2i64 => match col {
+            0u32 => "Name"
+            1u32 => "CPU time"
+            2u32 => "Network"
+            3u32 => "Notifications"
+            4u32 => "Tile updates"
+            _ => "Downloads"
+        }
+        3i64 => match col {
+            0u32 => "Name"
+            1u32 => "Publisher"
+            2u32 => "Status"
+            3u32 => "Startup impact"
+            4u32 => "Startup type"
+            _ => "Command line"
+        }
+        4i64 => match col {
+            0u32 => "User"
+            1u32 => "Status"
+            2u32 => "CPU"
+            3u32 => "Memory"
+            4u32 => "Disk"
+            5u32 => "Network"
+            6u32 => "GPU"
+            7u32 => "Session"
+            _ => "Client name"
+        }
+        5i64 => match col {
+            0u32 => "Name"
+            1u32 => "PID"
+            2u32 => "Status"
+            3u32 => "User name"
+            4u32 => "CPU"
+            5u32 => "Memory"
+            6u32 => "Architecture"
+            7u32 => "Description"
+            8u32 => "Base priority"
+            9u32 => "Threads"
+            10u32 => "Handles"
+            11u32 => "Command line"
+            12u32 => "I/O reads"
+            13u32 => "I/O writes"
+            14u32 => "Session ID"
+            15u32 => "CPU time"
+            16u32 => "Commit size"
+            17u32 => "Paged pool"
+            18u32 => "NP pool"
+            _ => "Image path name"
+        }
+        6i64 => match col {
+            0u32 => "Name"
+            1u32 => "PID"
+            2u32 => "Description"
+            3u32 => "Status"
+            _ => "Group"
+        }
+        _ => ""
+    }
+}
+
+pub fn col_div_w(tab_id: i64) -> f32 {
+    if tab_id == 0i64 { 1.3333 } else { 0.0 }
+}
+
+pub fn col_vis_count(s: App, tab_id: i64) -> u32 {
+    let n: u32 = col_count_for(tab_id)
+    let mask: u32 = col_mask_for(s, tab_id)
+    let cnt: u32 = 0u32
+    let i: u32 = 0u32
+    while i < n {
+        if ((mask >> i) & 1u32) != 0u32 { cnt += 1u32 }
+        i += 1u32
+    }
+    cnt
+}
+
+pub fn col_vis_id(s: App, tab_id: i64, slot: u32) -> u32 {
+    let n: u32 = col_count_for(tab_id)
+    let mask: u32 = col_mask_for(s, tab_id)
+    let seen: u32 = 0u32
+    let pos: u32 = 0u32
+    while pos < n {
+        let col: u32 = col_order_at(s, tab_id, pos)
+        if col < n && ((mask >> col) & 1u32) != 0u32 {
+            if seen == slot { return col }
+            seen += 1u32
+        }
+        pos += 1u32
+    }
+    0xFFFFFFFFu32
+}
+
+pub fn col_vis_x(s: App, tab_id: i64, slot: u32) -> f32 {
+    let n: u32 = col_count_for(tab_id)
+    let mask: u32 = col_mask_for(s, tab_id)
+    let div: f32 = col_div_w(tab_id)
+    let x: f32 = 0.0
+    let seen: u32 = 0u32
+    let pos: u32 = 0u32
+    while pos < n {
+        let col: u32 = col_order_at(s, tab_id, pos)
+        if col < n && ((mask >> col) & 1u32) != 0u32 {
+            if seen == slot { return x }
+            x += col_width_for(s, tab_id, col) + div
+            seen += 1u32
+        }
+        pos += 1u32
+    }
+    x
+}
+
+// The flexible (.Fill) column for a tab: the last visible Details column
+// (Description by default) or Services column 2 (Description).
+priv fn model_col_is_fill(s: App, tab_id: i64, col: u32) -> bool {
+    if tab_id == 5i64 {
+        let cnt: u32 = col_vis_count(s, tab_id)
+        if cnt == 0u32 { return false }
+        return col == col_vis_id(s, tab_id, cnt - 1u32)
+    }
+    if tab_id == 6i64 {
+        return col == 2u32
+    }
+    false
+}
+
+// Effective drawn width of a column inside avail_w (card interior minus scrollbar).
+// The last .Fill column expands to the remaining space only while it has no custom width.
+pub fn col_eff_w(s: App, tab_id: i64, col: u32, avail_w: f32) -> f32 {
+    let base: f32 = col_width_for(s, tab_id, col)
+    let cw: f32 = model_col_custom_w(s, tab_id, col)
+    if cw > 0.0 || avail_w <= 0.0 { return base }
+    if !model_col_is_fill(s, tab_id, col) { return base }
+    let n: u32 = col_count_for(tab_id)
+    let mask: u32 = col_mask_for(s, tab_id)
+    let div: f32 = col_div_w(tab_id)
+    let other: f32 = 0.0
+    let pos: u32 = 0u32
+    while pos < n {
+        let c: u32 = col_order_at(s, tab_id, pos)
+        if c < n && c != col && ((mask >> c) & 1u32) != 0u32 {
+            other += col_width_for(s, tab_id, c) + div
+        }
+        pos += 1u32
+    }
+    let rem: f32 = avail_w - other
+    if rem > base { rem } else { base }
 }
 
 pub fn rail_w(s: App) -> f32 {

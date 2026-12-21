@@ -1,5 +1,6 @@
 #define _CRT_SECURE_NO_WARNINGS
 #include "tm_internal.h"
+#include "tm_mock.h"
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -40,6 +41,9 @@
 #ifndef DWMWA_BORDER_COLOR
 #define DWMWA_BORDER_COLOR 34
 #endif
+#ifndef DWMWA_COLOR_DEFAULT
+#define DWMWA_COLOR_DEFAULT 0xFFFFFFFFu
+#endif
 
 #define TM_WM_EXT_TAB   (WM_APP + 42)
 #define TM_WM_TRAY      (WM_APP + 43)
@@ -68,6 +72,14 @@ static _Atomic(int)       g_dblclick_x = 0;
 static _Atomic(int)       g_dblclick_y = 0;
 static _Atomic(int64_t)   g_wheel_seq = 0;
 static _Atomic(int64_t)   g_wheel_dy = 0;
+static _Atomic(int64_t)   g_hwheel_seq = 0;
+static _Atomic(int64_t)   g_hwheel_dx = 0;
+static _Atomic(int)       g_resize_cursor = 0;
+static _Atomic(int)       g_dpi_pct = 0;
+static _Atomic(int)       g_scale_pct = -1; // cached TASKMGR_SCALE * 100 (-1 = unread, 0 = unset)
+
+static bool get_env_w(const wchar_t *name, wchar_t *out, size_t cap);
+static int  scale_percent(void);
 static _Atomic(int)       g_mouse_x = -10000;
 static _Atomic(int)       g_mouse_y = -10000;
 static _Atomic(int64_t)   g_ext_tab_seq = 0;
@@ -87,9 +99,39 @@ static _Atomic(int)       g_hide_minimized = 0;
 static _Atomic(int)       g_min_on_use = 0;
 static _Atomic(int64_t)   g_tray_opt_seq = 0;
 static _Atomic(int64_t)   g_key_seq = 0;
-static _Atomic(int)       g_key_code = 0;
+static _Atomic(int32_t)   g_key_ring[64];
+static _Atomic(uint32_t)  g_key_head = 0;
+static _Atomic(uint32_t)  g_key_tail = 0;
 static _Atomic(int)       g_ctrl_held = 0;
 static _Atomic(int)       g_tab_explicit = 0;
+static _Atomic(int64_t)   g_ext_run_new_seq = 0;
+static _Atomic(int)       g_ext_nav_valid = 0;
+static _Atomic(int)       g_ext_nav_val = 0;
+static _Atomic(int64_t)   g_last_msg_seq = 0;
+static _Atomic(int)       g_last_msg_is_err = 0;
+static _Atomic(int)       g_lbtn_down = 0;
+static _Atomic(int)       g_search_visible = 1;
+static _Atomic(int)       g_text_focused = 0;
+static ULONGLONG          g_last_lclick_ms = 0;
+static int                g_last_lclick_x = 0;
+static int                g_last_lclick_y = 0;
+static int                g_nc_pressed = 0;
+static UINT               g_wm_taskbar_created = 0;
+
+typedef struct TmIpcMsg {
+    uint32_t magic;
+    int32_t  tab;
+    int32_t  sub;
+    int32_t  nav;
+    uint32_t flags;
+} TmIpcMsg;
+
+#define TM_IPC_MAGIC        0x544D424Cu
+#define TM_IPC_F_TAB        0x01u
+#define TM_IPC_F_SUB        0x02u
+#define TM_IPC_F_NAV        0x04u
+#define TM_IPC_F_RUNNEW     0x08u
+#define TM_IPC_F_MIN        0x10u
 
 static bool   g_headless = false;
 static bool   g_opaque = false;
@@ -106,6 +148,7 @@ static bool   g_tray_added = false;
 static HICON  g_tray_icon = NULL;
 static int    g_tray_last_px = -1;
 static int    g_tray_last_pct = -1;
+static int    g_tray_last_sz = -1;
 static HICON  g_app_icon_small = NULL;
 static HICON  g_app_icon_big = NULL;
 
@@ -276,7 +319,7 @@ void tm_win_wake(void) {
     if (h != 0) (void)ui_win_post_wake(h);
 }
 
-void tm_win_set_last_msg(const char *msg) {
+void tm_win_set_last_msg_ex(const char *msg, int is_err) {
     AcquireSRWLockExclusive(&g_msg_lock);
     if (!msg) {
         g_last_msg[0] = 0;
@@ -287,6 +330,13 @@ void tm_win_set_last_msg(const char *msg) {
         g_last_msg[n] = 0;
     }
     ReleaseSRWLockExclusive(&g_msg_lock);
+    atomic_store_explicit(&g_last_msg_is_err, is_err ? 1 : 0, memory_order_relaxed);
+    atomic_fetch_add_explicit(&g_last_msg_seq, 1, memory_order_release);
+    tm_win_wake();
+}
+
+void tm_win_set_last_msg(const char *msg) {
+    tm_win_set_last_msg_ex(msg, 0);
 }
 
 void tm_win_get_last_msg(char *out, size_t cap) {
@@ -340,15 +390,25 @@ enum {
     SV_DETAIL_COL_MASK,
     SV_NAV_OPEN,
     SV_WIN_X,
-    SV_WIN_Y,
-    SV_WIN_W,
-    SV_WIN_H,
-    SV_WIN_MAX,
-    SV_COUNT
+    SV_MEM_VALUES,
+    SV_DISK_VALUES,
+    SV_NET_VALUES,
+    SV_PROC_COL_MASK,    // 17
+    SV_HIST_COL_MASK,    // 18
+    SV_STARTUP_COL_MASK, // 19
+    SV_USER_COL_MASK,    // 20
+    SV_SVC_COL_MASK,     // 21
+    SV_WIN_Y,            // 22
+    SV_WIN_W,            // 23
+    SV_WIN_H,            // 24
+    SV_WIN_MAX,          // 25
+    SV_SORT_BASE, // 26..37: 12 slots proc/detail/svc/startup/user/hist col+asc (opts 1,2,6..15)
+    SV_COUNT = SV_SORT_BASE + 12
 };
 
 typedef struct SavedSettings {
     int64_t v[SV_COUNT];
+    bool has_rect;
 } SavedSettings;
 
 static SavedSettings g_saved = {{
@@ -365,15 +425,36 @@ static SavedSettings g_saved = {{
     0,              // 10 hide_min
     0xFF,           // 11 detail_col_mask
     1,              // 12 nav_open
-    0, 0, 1200, 900,// 13..16 win_x, win_y, win_w, win_h
-    0               // 17 win_max
-}};
+    0,              // 13 win_x
+    1,              // 14 mem_values
+    1,              // 15 disk_values
+    1,              // 16 net_values
+    0x3F,           // 17 proc_col_mask
+    0x0F,           // 18 hist_col_mask
+    0x0F,           // 19 startup_col_mask
+    0x3F,           // 20 user_col_mask
+    0x1F,           // 21 svc_col_mask
+    0, 1200, 900,   // 22..24 win_y, win_w, win_h
+    0,              // 25 win_max
+    0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1 // 26..37 sorts col/asc pairs
+}, false};
 
 static SRWLOCK g_saved_lock = SRWLOCK_INIT;
 static SRWLOCK g_persist_lock = SRWLOCK_INIT;
+static char g_col_order[6][96]; // 0=proc,1=hist,2=startup,3=user,4=detail,5=svc
 static bool g_saved_loaded = false;
 static bool g_no_persist = false;
 static bool g_settings_active = false;
+
+static bool col_order_valid(const char *s, size_t len) {
+    if (!s) return false;
+    if (len >= 96) return false;
+    for (size_t i = 0; i < len; i++) {
+        char c = s[i];
+        if (!((c >= '0' && c <= '9') || c == ',')) return false;
+    }
+    return true;
+}
 
 static int64_t saved_get_value(int idx) {
     if (idx < 0 || idx >= SV_COUNT) return 0;
@@ -415,6 +496,60 @@ static bool json_get_int(const char *json, const char *key, int64_t *out) {
         p += pn;
     }
     return false;
+}
+
+static bool json_get_str(const char *json, const char *key, char *out, size_t cap) {
+    if (!json || !key || !out || cap == 0) return false;
+    out[0] = 0;
+    char pat[64];
+    int pn = snprintf(pat, sizeof(pat), "\"%s\"", key);
+    if (pn <= 0 || (size_t)pn >= sizeof(pat)) return false;
+    const char *p = json;
+    while ((p = strstr(p, pat)) != NULL) {
+        const char *q = p + pn;
+        while (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n') q++;
+        if (*q == ':') {
+            q++;
+            while (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n') q++;
+            if (*q != '"') return false;
+            q++;
+            size_t o = 0;
+            while (*q && *q != '"') {
+                if (*q == '\\' && q[1]) q++;
+                if (o + 1 < cap) out[o++] = *q;
+                q++;
+            }
+            out[o] = 0;
+            return true;
+        }
+        p += pn;
+    }
+    return false;
+}
+
+static bool json_get_int_array(const char *json, const char *key, int64_t *out, int count) {
+    if (!json || !key || !out || count <= 0) return false;
+    char pat[64];
+    int pn = snprintf(pat, sizeof(pat), "\"%s\"", key);
+    if (pn <= 0 || (size_t)pn >= sizeof(pat)) return false;
+    const char *p = strstr(json, pat);
+    if (!p) return false;
+    p += pn;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    if (*p != ':') return false;
+    p++;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    if (*p != '[') return false;
+    p++;
+    for (int i = 0; i < count; i++) {
+        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n' || *p == ',') p++;
+        char *end = NULL;
+        long long v = strtoll(p, &end, 10);
+        if (end == p) return false;
+        out[i] = (int64_t)v;
+        p = end;
+    }
+    return true;
 }
 
 static bool settings_paths(wchar_t *dir, size_t dcap, wchar_t *file, size_t fcap,
@@ -465,10 +600,38 @@ static void load_settings(void) {
     load_settings_field(buf, "hide_min", SV_HIDE_MIN, &any);
     load_settings_field(buf, "detail_col_mask", SV_DETAIL_COL_MASK, &any);
     load_settings_field(buf, "nav_open", SV_NAV_OPEN, &any);
+    load_settings_field(buf, "mem_values", SV_MEM_VALUES, &any);
+    load_settings_field(buf, "disk_values", SV_DISK_VALUES, &any);
+    load_settings_field(buf, "net_values", SV_NET_VALUES, &any);
+    load_settings_field(buf, "proc_col_mask", SV_PROC_COL_MASK, &any);
+    load_settings_field(buf, "hist_col_mask", SV_HIST_COL_MASK, &any);
+    load_settings_field(buf, "startup_col_mask", SV_STARTUP_COL_MASK, &any);
+    load_settings_field(buf, "user_col_mask", SV_USER_COL_MASK, &any);
+    load_settings_field(buf, "svc_col_mask", SV_SVC_COL_MASK, &any);
+    for (int i = 0; i < 6; i++) {
+        char ck[32], cv[96];
+        snprintf(ck, sizeof(ck), "col_order_%d", i);
+        if (json_get_str(buf, ck, cv, sizeof(cv))) {
+            size_t cl = strlen(cv);
+            if (col_order_valid(cv, cl) && cl > 0) {
+                AcquireSRWLockExclusive(&g_saved_lock);
+                memcpy(g_col_order[i], cv, cl + 1);
+                ReleaseSRWLockExclusive(&g_saved_lock);
+                any = true;
+            }
+        }
+    }
+    int64_t parsed_sorts[12];
+    if (json_get_int_array(buf, "sorts", parsed_sorts, 12)) {
+        for (int i = 0; i < 12; i++) g_saved.v[SV_SORT_BASE + i] = parsed_sorts[i];
+        any = true;
+    }
     load_settings_field(buf, "win_x", SV_WIN_X, &any);
     load_settings_field(buf, "win_y", SV_WIN_Y, &any);
-    load_settings_field(buf, "win_w", SV_WIN_W, &any);
-    load_settings_field(buf, "win_h", SV_WIN_H, &any);
+    bool have_w = false, have_h = false;
+    int64_t tmpv = 0;
+    if (json_get_int(buf, "win_w", &tmpv)) { g_saved.v[SV_WIN_W] = tmpv; any = true; have_w = true; }
+    if (json_get_int(buf, "win_h", &tmpv)) { g_saved.v[SV_WIN_H] = tmpv; any = true; have_h = true; }
     load_settings_field(buf, "win_max", SV_WIN_MAX, &any);
     if (!any) return;
 
@@ -486,10 +649,26 @@ static void load_settings(void) {
     g_saved.v[SV_MIN_ON_USE] = g_saved.v[SV_MIN_ON_USE] ? 1 : 0;
     g_saved.v[SV_HIDE_MIN] = g_saved.v[SV_HIDE_MIN] ? 1 : 0;
     g_saved.v[SV_DETAIL_COL_MASK] = (int64_t)(uint32_t)g_saved.v[SV_DETAIL_COL_MASK];
+    g_saved.v[SV_PROC_COL_MASK] = (int64_t)(uint32_t)g_saved.v[SV_PROC_COL_MASK];
+    g_saved.v[SV_HIST_COL_MASK] = (int64_t)(uint32_t)g_saved.v[SV_HIST_COL_MASK];
+    g_saved.v[SV_STARTUP_COL_MASK] = (int64_t)(uint32_t)g_saved.v[SV_STARTUP_COL_MASK];
+    g_saved.v[SV_USER_COL_MASK] = (int64_t)(uint32_t)g_saved.v[SV_USER_COL_MASK];
+    g_saved.v[SV_SVC_COL_MASK] = (int64_t)(uint32_t)g_saved.v[SV_SVC_COL_MASK];
     g_saved.v[SV_NAV_OPEN] = g_saved.v[SV_NAV_OPEN] ? 1 : 0;
     g_saved.v[SV_WIN_MAX] = g_saved.v[SV_WIN_MAX] ? 1 : 0;
+    g_saved.v[SV_MEM_VALUES] = g_saved.v[SV_MEM_VALUES] ? 1 : 0;
+    g_saved.v[SV_DISK_VALUES] = g_saved.v[SV_DISK_VALUES] ? 1 : 0;
+    g_saved.v[SV_NET_VALUES] = g_saved.v[SV_NET_VALUES] ? 1 : 0;
+    for (int i = 0; i < 12; i++) {
+        int64_t sv = g_saved.v[SV_SORT_BASE + i];
+        if ((i & 1) != 0) sv = sv ? 1 : 0;
+        else if (sv < 0) sv = 0;
+        g_saved.v[SV_SORT_BASE + i] = sv;
+    }
+    bool rect_ok = have_w && have_h && g_saved.v[SV_WIN_W] > 0 && g_saved.v[SV_WIN_H] > 0;
     if (g_saved.v[SV_WIN_W] <= 0) g_saved.v[SV_WIN_W] = 1200;
     if (g_saved.v[SV_WIN_H] <= 0) g_saved.v[SV_WIN_H] = 900;
+    g_saved.has_rect = rect_ok;
     g_saved_loaded = true;
 }
 
@@ -519,6 +698,7 @@ static void capture_window_geometry_locked(void) {
         g_saved.v[SV_WIN_Y] = (int64_t)rc.top;
         g_saved.v[SV_WIN_W] = (int64_t)w;
         g_saved.v[SV_WIN_H] = (int64_t)h;
+        g_saved.has_rect = true;
     }
 }
 
@@ -530,9 +710,11 @@ static void persist_settings(void) {
     AcquireSRWLockExclusive(&g_saved_lock);
     capture_window_geometry_locked();
     SavedSettings s = g_saved;
+    char orders[6][96];
+    memcpy(orders, g_col_order, sizeof(orders));
     ReleaseSRWLockExclusive(&g_saved_lock);
 
-    char out[1024];
+    char out[4096];
     int len = snprintf(out, sizeof(out),
         "{\n"
         "  \"default_tab\": %lld,\n"
@@ -547,7 +729,22 @@ static void persist_settings(void) {
         "  \"min_on_use\": %lld,\n"
         "  \"hide_min\": %lld,\n"
         "  \"detail_col_mask\": %lld,\n"
+        "  \"proc_col_mask\": %lld,\n"
+        "  \"hist_col_mask\": %lld,\n"
+        "  \"startup_col_mask\": %lld,\n"
+        "  \"user_col_mask\": %lld,\n"
+        "  \"svc_col_mask\": %lld,\n"
         "  \"nav_open\": %lld,\n"
+        "  \"mem_values\": %lld,\n"
+        "  \"disk_values\": %lld,\n"
+        "  \"net_values\": %lld,\n"
+        "  \"sorts\": [%lld, %lld, %lld, %lld, %lld, %lld, %lld, %lld, %lld, %lld, %lld, %lld],\n"
+        "  \"col_order_0\": \"%s\",\n"
+        "  \"col_order_1\": \"%s\",\n"
+        "  \"col_order_2\": \"%s\",\n"
+        "  \"col_order_3\": \"%s\",\n"
+        "  \"col_order_4\": \"%s\",\n"
+        "  \"col_order_5\": \"%s\",\n"
         "  \"win_x\": %lld,\n"
         "  \"win_y\": %lld,\n"
         "  \"win_w\": %lld,\n"
@@ -566,7 +763,28 @@ static void persist_settings(void) {
         (long long)s.v[SV_MIN_ON_USE],
         (long long)s.v[SV_HIDE_MIN],
         (long long)s.v[SV_DETAIL_COL_MASK],
+        (long long)s.v[SV_PROC_COL_MASK],
+        (long long)s.v[SV_HIST_COL_MASK],
+        (long long)s.v[SV_STARTUP_COL_MASK],
+        (long long)s.v[SV_USER_COL_MASK],
+        (long long)s.v[SV_SVC_COL_MASK],
         (long long)s.v[SV_NAV_OPEN],
+        (long long)s.v[SV_MEM_VALUES],
+        (long long)s.v[SV_DISK_VALUES],
+        (long long)s.v[SV_NET_VALUES],
+        (long long)s.v[SV_SORT_BASE + 0],
+        (long long)s.v[SV_SORT_BASE + 1],
+        (long long)s.v[SV_SORT_BASE + 2],
+        (long long)s.v[SV_SORT_BASE + 3],
+        (long long)s.v[SV_SORT_BASE + 4],
+        (long long)s.v[SV_SORT_BASE + 5],
+        (long long)s.v[SV_SORT_BASE + 6],
+        (long long)s.v[SV_SORT_BASE + 7],
+        (long long)s.v[SV_SORT_BASE + 8],
+        (long long)s.v[SV_SORT_BASE + 9],
+        (long long)s.v[SV_SORT_BASE + 10],
+        (long long)s.v[SV_SORT_BASE + 11],
+        orders[0], orders[1], orders[2], orders[3], orders[4], orders[5],
         (long long)s.v[SV_WIN_X],
         (long long)s.v[SV_WIN_Y],
         (long long)s.v[SV_WIN_W],
@@ -638,9 +856,94 @@ static bool saved_mirror_opt(uint32_t key, int64_t val) {
             return saved_set_value(SV_DETAIL_COL_MASK, (int64_t)(uint32_t)val);
         case 31:
             return saved_set_value(SV_NAV_OPEN, val ? 1 : 0);
+        case TM_OPT_MEM_VALUES:
+            return saved_set_value(SV_MEM_VALUES, val ? 1 : 0);
+        case TM_OPT_DISK_VALUES:
+            return saved_set_value(SV_DISK_VALUES, val ? 1 : 0);
+        case TM_OPT_NET_VALUES:
+            return saved_set_value(SV_NET_VALUES, val ? 1 : 0);
+        case TM_OPT_PROC_COL_MASK:
+            return saved_set_value(SV_PROC_COL_MASK, (int64_t)(uint32_t)val);
+        case TM_OPT_HIST_COL_MASK:
+            return saved_set_value(SV_HIST_COL_MASK, (int64_t)(uint32_t)val);
+        case TM_OPT_STARTUP_COL_MASK:
+            return saved_set_value(SV_STARTUP_COL_MASK, (int64_t)(uint32_t)val);
+        case TM_OPT_USER_COL_MASK:
+            return saved_set_value(SV_USER_COL_MASK, (int64_t)(uint32_t)val);
+        case TM_OPT_SVC_COL_MASK:
+            return saved_set_value(SV_SVC_COL_MASK, (int64_t)(uint32_t)val);
+        case TM_OPT_PROC_SORT_COL:
+            return saved_set_value(SV_SORT_BASE + 0, val);
+        case TM_OPT_PROC_SORT_ASC:
+            return saved_set_value(SV_SORT_BASE + 1, val ? 1 : 0);
+        case TM_OPT_DETAIL_SORT_COL:
+            return saved_set_value(SV_SORT_BASE + 2, val);
+        case TM_OPT_DETAIL_SORT_ASC:
+            return saved_set_value(SV_SORT_BASE + 3, val ? 1 : 0);
+        case TM_OPT_SVC_SORT_COL:
+            return saved_set_value(SV_SORT_BASE + 4, val);
+        case TM_OPT_SVC_SORT_ASC:
+            return saved_set_value(SV_SORT_BASE + 5, val ? 1 : 0);
+        case TM_OPT_STARTUP_SORT_COL:
+            return saved_set_value(SV_SORT_BASE + 6, val);
+        case TM_OPT_STARTUP_SORT_ASC:
+            return saved_set_value(SV_SORT_BASE + 7, val ? 1 : 0);
+        case TM_OPT_USER_SORT_COL:
+            return saved_set_value(SV_SORT_BASE + 8, val);
+        case TM_OPT_USER_SORT_ASC:
+            return saved_set_value(SV_SORT_BASE + 9, val ? 1 : 0);
+        case TM_OPT_HIST_SORT_COL:
+            return saved_set_value(SV_SORT_BASE + 10, val);
+        case TM_OPT_HIST_SORT_ASC:
+            return saved_set_value(SV_SORT_BASE + 11, val ? 1 : 0);
         default:
             return false;
     }
+}
+
+void tm_win_set_col_order(uint32_t key, const uint8_t *s, uint64_t len) {
+    if (key < TM_STR_COL_ORDER_PROC || key > TM_STR_COL_ORDER_SVC) return;
+    size_t idx = (size_t)(key - TM_STR_COL_ORDER_PROC);
+    if (idx >= 6u) return;
+    char tmp[96];
+    size_t n = 0;
+    if (s && len) {
+        uint64_t lim = len;
+        if (lim > 95u) lim = 95u;
+        for (uint64_t i = 0; i < lim; i++) {
+            uint8_t c = s[i];
+            if (c == 0) break;
+            if (!((c >= '0' && c <= '9') || c == ',')) return;
+            tmp[n++] = (char)c;
+        }
+    }
+    tmp[n] = 0;
+    bool changed = false;
+    AcquireSRWLockExclusive(&g_saved_lock);
+    if (strcmp(g_col_order[idx], tmp) != 0) {
+        memcpy(g_col_order[idx], tmp, n + 1);
+        changed = true;
+    }
+    ReleaseSRWLockExclusive(&g_saved_lock);
+    if (changed) persist_settings();
+}
+
+uint64_t tm_win_get_col_order(uint32_t tab_id, uint8_t *out, uint64_t cap) {
+    int idx;
+    switch (tab_id) {
+        case 0: idx = 0; break;
+        case 2: idx = 1; break;
+        case 3: idx = 2; break;
+        case 4: idx = 3; break;
+        case 5: idx = 4; break;
+        case 6: idx = 5; break;
+        default: return 0;
+    }
+    char tmp[96];
+    AcquireSRWLockShared(&g_saved_lock);
+    memcpy(tmp, g_col_order[idx], sizeof(tmp));
+    ReleaseSRWLockShared(&g_saved_lock);
+    return tm_copy_str(tmp, out, cap);
 }
 
 // ---------------------------------------------------------------------------
@@ -686,23 +989,48 @@ static HICON create_hicon_from_bgra(int size, const uint8_t *bgra) {
     return icon;
 }
 
-static HICON create_tray_cpu_icon(int fill_px) {
+static int tray_icon_size(HWND hwnd) {
+    int px = 16;
+    UINT dpi = hwnd ? GetDpiForWindow(hwnd) : 0;
+    if (dpi == 0) dpi = 96;
+    HMODULE user32 = GetModuleHandleW(L"user32.dll");
+    if (user32) {
+        typedef int (WINAPI *FnGetSystemMetricsForDpi)(int, UINT);
+        FnGetSystemMetricsForDpi fn = NULL;
+        FARPROC p = GetProcAddress(user32, "GetSystemMetricsForDpi");
+        if (p && sizeof(fn) == sizeof(p)) memcpy(&fn, &p, sizeof(fn));
+        if (fn) {
+            int v = fn(SM_CXSMICON, dpi);
+            if (v > 0) px = v;
+        }
+    }
+    if (px < 16) px = 16;
+    if (px > 32) px = 32;
+    return px;
+}
+
+static HICON create_tray_cpu_icon(int fill_px, int size) {
+    if (size < 16) size = 16;
+    if (size > 32) size = 32;
     if (fill_px < 0) fill_px = 0;
-    if (fill_px > 16) fill_px = 16;
-    uint8_t bgra[16 * 16 * 4];
-    for (int y = 0; y < 16; ++y) {
-        for (int x = 0; x < 16; ++x) {
-            bool border = (x == 0 || x == 15 || y == 0 || y == 15);
-            bool filled = (x >= 1 && x <= 14 && y <= 14 && y >= 16 - fill_px);
+    if (fill_px > size) fill_px = size;
+    uint8_t *bgra = (uint8_t *)calloc((size_t)size * (size_t)size * 4u, 1u);
+    if (!bgra) return NULL;
+    for (int y = 0; y < size; ++y) {
+        for (int x = 0; x < size; ++x) {
+            bool border = (x == 0 || x == size - 1 || y == 0 || y == size - 1);
+            bool filled = (x >= 1 && x <= size - 2 && y <= size - 2 && y >= size - fill_px);
             uint8_t r, g, b;
             if (border) { r = 0x40; g = 0x40; b = 0x40; }
             else if (filled) { r = 0x16; g = 0xC6; b = 0x0C; }
             else { r = 0x1A; g = 0x1A; b = 0x1A; }
-            uint8_t *p = bgra + ((size_t)y * 16u + (size_t)x) * 4u;
+            uint8_t *p = bgra + ((size_t)y * (size_t)size + (size_t)x) * 4u;
             p[0] = b; p[1] = g; p[2] = r; p[3] = 0xFF;
         }
     }
-    return create_hicon_from_bgra(16, bgra);
+    HICON icon = create_hicon_from_bgra(size, bgra);
+    free(bgra);
+    return icon;
 }
 
 static double dclamp(double v, double lo, double hi) {
@@ -824,6 +1152,33 @@ static void apply_window_icons(HWND hwnd) {
     if (b) SendMessageW(hwnd, WM_SETICON, ICON_BIG, (LPARAM)b);
 }
 
+// Windows 11 draws the outer 2px window border from DWMWA_BORDER_COLOR. When
+// "Show accent color on title bars and window borders" is enabled (DWM
+// ColorPrevalence == 1) the focused window uses the user's accent color;
+// otherwise (and when inactive) it uses the neutral dark default (#353536).
+static void apply_dwm_border(HWND hwnd, bool active) {
+    if (!hwnd) return;
+    COLORREF cr = (COLORREF)DWMWA_COLOR_DEFAULT;
+    if (active) {
+        HKEY k = NULL;
+        if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\DWM", 0, KEY_READ, &k) == ERROR_SUCCESS) {
+            DWORD prev = 0, acc = 0, type = 0, sz = sizeof(prev);
+            if (RegQueryValueExW(k, L"ColorPrevalence", NULL, &type, (LPBYTE)&prev, &sz) == ERROR_SUCCESS &&
+                type == REG_DWORD && prev == 1) {
+                sz = sizeof(acc);
+                type = 0;
+                if (RegQueryValueExW(k, L"AccentColor", NULL, &type, (LPBYTE)&acc, &sz) == ERROR_SUCCESS &&
+                    type == REG_DWORD && sz == 4) {
+                    // DWM stores AccentColor as 0xAABBGGRR; low 24 bits are already COLORREF (0x00BBGGRR).
+                    cr = (COLORREF)(acc & 0x00FFFFFFu);
+                }
+            }
+            RegCloseKey(k);
+        }
+    }
+    DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &cr, sizeof(cr));
+}
+
 static void apply_mica_backdrop(HWND hwnd) {
     if (!hwnd) return;
     DWORD want = g_opaque ? DWMSBT_NONE : DWMSBT_MAINWINDOW;
@@ -831,12 +1186,15 @@ static void apply_mica_backdrop(HWND hwnd) {
     if (!SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &cur, sizeof(cur))) || cur != want) {
         DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &want, sizeof(want));
     }
+    DWORD corner = DWMWCP_ROUND;
+    DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
     if (!g_opaque) {
         COLORREF none = (COLORREF)DWMWA_COLOR_NONE;
         DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &none, sizeof(none));
         MARGINS m = { -1, -1, -1, -1 };
         DwmExtendFrameIntoClientArea(hwnd, &m);
     }
+    apply_dwm_border(hwnd, true);
 }
 
 // ---------------------------------------------------------------------------
@@ -859,11 +1217,12 @@ static void remove_tray_icon(void) {
     }
     g_tray_last_px = -1;
     g_tray_last_pct = -1;
+    g_tray_last_sz = -1;
     ReleaseSRWLockExclusive(&g_ui_lock);
 }
 
 void tm_win_update_tray(double cpu_pct) {
-    if (g_headless) return;
+    if (g_headless || tm_mock_active()) return;
     HWND hwnd = tm_win_hwnd();
     if (!hwnd) return;
     int pct_i;
@@ -874,19 +1233,20 @@ void tm_win_update_tray(double cpu_pct) {
     }
     if (pct_i < 0) pct_i = 0;
     if (pct_i > 100) pct_i = 100;
-    int px = (pct_i * 16 + 50) / 100;
+    int tsz = tray_icon_size(hwnd);
+    int px = (pct_i * tsz + 50) / 100;
     if (px < 0) px = 0;
-    if (px > 16) px = 16;
+    if (px > tsz) px = tsz;
 
     AcquireSRWLockExclusive(&g_ui_lock);
-    if (g_tray_added && pct_i == g_tray_last_pct && px == g_tray_last_px) {
+    if (g_tray_added && pct_i == g_tray_last_pct && px == g_tray_last_px && tsz == g_tray_last_sz) {
         ReleaseSRWLockExclusive(&g_ui_lock);
         return;
     }
     HICON new_icon = g_tray_icon;
     bool created = false;
-    if (px != g_tray_last_px || !g_tray_icon) {
-        HICON c = create_tray_cpu_icon(px);
+    if (px != g_tray_last_px || tsz != g_tray_last_sz || !g_tray_icon) {
+        HICON c = create_tray_cpu_icon(px, tsz);
         if (c) { new_icon = c; created = true; }
     }
     if (!new_icon) {
@@ -920,6 +1280,7 @@ void tm_win_update_tray(double cpu_pct) {
             if (g_tray_icon) DestroyIcon(g_tray_icon);
             g_tray_icon = new_icon;
             g_tray_last_px = px;
+            g_tray_last_sz = tsz;
         }
         g_tray_last_pct = pct_i;
     } else if (created) {
@@ -940,6 +1301,13 @@ static int window_dpi(HWND hwnd) {
     return cached > 0 ? cached : 96;
 }
 
+static void update_dpi_pct(int dpi) {
+    if (dpi < 48) dpi = 96;
+    int pct = (int)MulDiv(dpi, 100, 96);
+    if (pct <= 0) pct = 100;
+    atomic_store(&g_dpi_pct, pct);
+}
+
 static int px_to_pt(int px, int dpi) {
     if (dpi <= 0) dpi = 96;
     return (int)llround((double)px * 96.0 / (double)dpi);
@@ -947,8 +1315,11 @@ static int px_to_pt(int px, int dpi) {
 
 static void update_search_defaults(int ww) {
     if (ww <= 0) return;
-    double sw = dclamp((double)ww * 0.33667, 230.0, 440.0);
-    double sx = dclamp(((double)ww - sw) * 0.5 - 18.0, 40.0, 620.0);
+    // Must match calc_search_w / calc_search_x in theme.blood.
+    double sw = 276.0 + ((double)ww - 816.0) * 0.33448276;
+    sw = dclamp(sw, 230.0, 440.0);
+    double sx = 254.66667 + ((double)ww - 816.0) * 0.33103448;
+    sx = dclamp(sx, 40.0, 620.0);
     atomic_store(&g_search_w, (int)llround(sw));
     atomic_store(&g_search_x, (int)llround(sx));
 }
@@ -961,6 +1332,7 @@ static void update_metrics_from_hwnd(HWND hwnd) {
         int ww = px_to_pt((int)(rc.right - rc.left), dpi);
         int wh = px_to_pt((int)(rc.bottom - rc.top), dpi);
         atomic_store(&g_dpi, dpi);
+        update_dpi_pct(dpi);
         atomic_store(&g_win_w_pt, ww);
         atomic_store(&g_win_h_pt, wh);
         update_search_defaults(ww);
@@ -972,9 +1344,16 @@ static void update_metrics_from_hwnd(HWND hwnd) {
 // Subclass proc
 // ---------------------------------------------------------------------------
 static int hover_button(int mx, int my);
+static void read_os_settings(void);
 
+// 64-entry single-producer (UI thread) / single-consumer (Blood thread) ring.
 static void key_emit(int code) {
-    atomic_store_explicit(&g_key_code, code, memory_order_relaxed);
+    uint32_t tail = atomic_load_explicit(&g_key_tail, memory_order_acquire);
+    uint32_t head = atomic_load_explicit(&g_key_head, memory_order_relaxed);
+    if ((uint32_t)(head - tail) < 64u) {
+        atomic_store_explicit(&g_key_ring[head & 63u], (int32_t)code, memory_order_relaxed);
+        atomic_store_explicit(&g_key_head, head + 1u, memory_order_release);
+    }
     atomic_fetch_add_explicit(&g_key_seq, 1, memory_order_release);
     tm_win_wake();
 }
@@ -988,14 +1367,53 @@ static void ctrl_freeze_set(int down) {
     }
 }
 
+static void tm_minimize_window(HWND hwnd) {
+    if (!hwnd) return;
+    if (atomic_load(&g_hide_minimized)) ShowWindow(hwnd, SW_HIDE);
+    else ShowWindow(hwnd, SW_MINIMIZE);
+}
+
+static void tm_restore_or_show(HWND hw) {
+    if (!hw) return;
+    if (IsIconic(hw)) ShowWindow(hw, SW_RESTORE);
+    else ShowWindow(hw, SW_SHOW);
+    SetForegroundWindow(hw);
+}
+
 static LRESULT CALLBACK tm_subclass_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
                                          UINT_PTR uIdSubclass, DWORD_PTR dwRefData) {
     (void)dwRefData;
-    if (!g_opaque) {
-        LRESULT dwm_res = 0;
-        if (DwmDefWindowProc(hwnd, msg, wParam, lParam, &dwm_res)) return dwm_res;
+    if (g_wm_taskbar_created && msg == g_wm_taskbar_created) {
+        AcquireSRWLockExclusive(&g_ui_lock);
+        g_tray_added = false;
+        g_tray_last_px = -1;
+        g_tray_last_pct = -1;
+        g_tray_last_sz = -1;
+        ReleaseSRWLockExclusive(&g_ui_lock);
+        tm_win_update_tray(0.0);
+        return 0;
     }
     switch (msg) {
+        case WM_SETTEXT: {
+            LONG_PTR st = GetWindowLongPtrW(hwnd, GWL_STYLE);
+            if (st & WS_VISIBLE) {
+                SetWindowLongPtrW(hwnd, GWL_STYLE, st & ~((LONG_PTR)WS_VISIBLE));
+                LRESULT r = DefSubclassProc(hwnd, msg, wParam, lParam);
+                SetWindowLongPtrW(hwnd, GWL_STYLE, st);
+                return r;
+            }
+            return DefSubclassProc(hwnd, msg, wParam, lParam);
+        }
+        case WM_NCPAINT:
+            return 0;
+        case WM_SETCURSOR:
+            if (LOWORD(lParam) == HTCLIENT && atomic_load(&g_resize_cursor) != 0) {
+                SetCursor(LoadCursorW(NULL, IDC_SIZEWE));
+                return TRUE;
+            }
+            return DefSubclassProc(hwnd, msg, wParam, lParam);
+        case WM_NCACTIVATE:
+            return DefWindowProcW(hwnd, msg, wParam, (LPARAM)-1);
         case WM_NCCALCSIZE: {
             if (wParam) {
                 NCCALCSIZE_PARAMS *p = (NCCALCSIZE_PARAMS *)lParam;
@@ -1052,23 +1470,74 @@ static LRESULT CALLBACK tm_subclass_proc(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 double ddx = (double)lx;
                 double cap_left = dww - (double)TM_CAPTION_W_PT - rpad;
                 double cap_right = dww - rpad;
-                if (!g_opaque && ly < 32 && ddx >= cap_left) {
+                if (ly < 32 && ddx >= cap_left && ddx < cap_right) {
                     if (ddx >= dww - 46.0 - rpad) return HTCLOSE;
                     if (ddx >= dww - 92.0 - rpad) return HTMAXBUTTON;
                     return HTMINBUTTON;
                 }
-                if (ddx >= cap_left) return HTCLIENT;
+                if (ddx >= cap_right) return HTCLIENT;
+                if (ly >= 32 && ddx >= cap_left) return HTCLIENT;
+                if (lx >= 14 && lx <= 38 && ly >= 10 && ly <= 42) return HTSYSMENU;
                 int sx0 = atomic_load_explicit(&g_search_x, memory_order_relaxed);
                 int sw = atomic_load_explicit(&g_search_w, memory_order_relaxed);
-                if (sw > 0 && lx >= sx0 && lx < sx0 + sw) return HTCLIENT;
+                if (atomic_load(&g_search_visible) != 0 && sw > 0 && lx >= sx0 && lx < sx0 + sw) return HTCLIENT;
                 return HTCAPTION;
             }
             return HTCLIENT;
         }
+        case WM_NCLBUTTONDOWN: {
+            if (wParam == HTMINBUTTON || wParam == HTMAXBUTTON || wParam == HTCLOSE) {
+                g_nc_pressed = (int)wParam;
+                return 0;
+            }
+            if (wParam == HTSYSMENU) return DefWindowProcW(hwnd, msg, wParam, lParam);
+            g_nc_pressed = 0;
+            return DefSubclassProc(hwnd, msg, wParam, lParam);
+        }
+        case WM_NCLBUTTONUP: {
+            if (wParam == HTMINBUTTON || wParam == HTMAXBUTTON || wParam == HTCLOSE) {
+                int pressed = g_nc_pressed;
+                g_nc_pressed = 0;
+                if (pressed == (int)wParam) {
+                    if (wParam == HTMINBUTTON) {
+                        tm_minimize_window(hwnd);
+                    } else if (wParam == HTMAXBUTTON) {
+                        ShowWindow(hwnd, IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE);
+                    } else {
+                        PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                    }
+                    tm_win_wake();
+                }
+                return 0;
+            }
+            if (wParam == HTSYSMENU) return DefWindowProcW(hwnd, msg, wParam, lParam);
+            g_nc_pressed = 0;
+            return DefSubclassProc(hwnd, msg, wParam, lParam);
+        }
         case WM_NCLBUTTONDBLCLK: {
+            if (wParam == HTSYSMENU) {
+                PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                return 0;
+            }
             LRESULT r = DefSubclassProc(hwnd, msg, wParam, lParam);
             tm_win_wake();
             return r;
+        }
+        case WM_SYSCOMMAND: {
+            if ((wParam & 0xFFF0u) == SC_MINIMIZE) {
+                if (atomic_load(&g_hide_minimized)) {
+                    ShowWindow(hwnd, SW_HIDE);
+                    return 0;
+                }
+            }
+            return DefSubclassProc(hwnd, msg, wParam, lParam);
+        }
+        case WM_CONTEXTMENU: {
+            if ((INT_PTR)lParam == -1) {
+                key_emit(19);
+                return 0;
+            }
+            return DefSubclassProc(hwnd, msg, wParam, lParam);
         }
         case WM_SIZE: {
             int dpi = window_dpi(hwnd);
@@ -1081,6 +1550,9 @@ static LRESULT CALLBACK tm_subclass_proc(HWND hwnd, UINT msg, WPARAM wParam, LPA
             atomic_store(&g_win_h_pt, wh);
             if (ww > 0) update_search_defaults(ww);
             atomic_store(&g_maximized, IsZoomed(hwnd) ? 1 : 0);
+            if (wParam == SIZE_MINIMIZED && atomic_load(&g_hide_minimized)) {
+                ShowWindow(hwnd, SW_HIDE);
+            }
             tm_win_wake();
             return DefSubclassProc(hwnd, msg, wParam, lParam);
         }
@@ -1092,10 +1564,40 @@ static LRESULT CALLBACK tm_subclass_proc(HWND hwnd, UINT msg, WPARAM wParam, LPA
             persist_settings();
             return DefSubclassProc(hwnd, msg, wParam, lParam);
         }
+        case WM_QUERYENDSESSION: {
+            persist_settings();
+            return TRUE;
+        }
+        case WM_ENDSESSION: {
+            if (wParam) persist_settings();
+            return 0;
+        }
+        case WM_DESTROY: {
+            remove_tray_icon();
+            return DefSubclassProc(hwnd, msg, wParam, lParam);
+        }
+        case WM_DWMCOLORIZATIONCOLORCHANGED: {
+            read_os_settings();
+            apply_dwm_border(hwnd, GetForegroundWindow() == hwnd);
+            tm_win_wake();
+            return DefSubclassProc(hwnd, msg, wParam, lParam);
+        }
+        case WM_SETTINGCHANGE: {
+            if (lParam && lstrcmpiW((LPCWSTR)lParam, L"ImmersiveColorSet") == 0) {
+                read_os_settings();
+                apply_dwm_border(hwnd, GetForegroundWindow() == hwnd);
+                tm_win_wake();
+            }
+            return DefSubclassProc(hwnd, msg, wParam, lParam);
+        }
         case WM_DPICHANGED: {
             UINT nd = (UINT)HIWORD(wParam);
             if (nd == 0) nd = (UINT)LOWORD(wParam);
-            if (nd > 0) atomic_store(&g_dpi, (int)nd);
+            if (nd == 0) nd = (UINT)window_dpi(hwnd);
+            if (nd > 0) {
+                atomic_store(&g_dpi, (int)nd);
+                update_dpi_pct((int)nd);
+            }
             LRESULT r = DefSubclassProc(hwnd, msg, wParam, lParam);
             update_metrics_from_hwnd(hwnd);
             tm_win_wake();
@@ -1103,7 +1605,27 @@ static LRESULT CALLBACK tm_subclass_proc(HWND hwnd, UINT msg, WPARAM wParam, LPA
         }
         case WM_ACTIVATE: {
             if (LOWORD(wParam) != WA_INACTIVE) apply_mica_backdrop(hwnd);
+            else apply_dwm_border(hwnd, false);
             return DefSubclassProc(hwnd, msg, wParam, lParam);
+        }
+        case WM_GETMINMAXINFO: {
+            // Let the default proc populate the structure first, then enforce the
+            // frameless 700x500 pt minimum track size.
+            LRESULT r = DefSubclassProc(hwnd, msg, wParam, lParam);
+            MINMAXINFO *mmi = (MINMAXINFO *)lParam;
+            if (mmi) {
+                int dpi = window_dpi(hwnd);
+                if (dpi < 48) dpi = 96;
+                int spct = scale_percent();
+                if (spct > 0) {
+                    mmi->ptMinTrackSize.x = MulDiv(700, spct, 100);
+                    mmi->ptMinTrackSize.y = MulDiv(500, spct, 100);
+                } else {
+                    mmi->ptMinTrackSize.x = MulDiv(700, dpi, 96);
+                    mmi->ptMinTrackSize.y = MulDiv(500, dpi, 96);
+                }
+            }
+            return r;
         }
         case WM_KEYDOWN:
         case WM_SYSKEYDOWN: {
@@ -1111,11 +1633,21 @@ static LRESULT CALLBACK tm_subclass_proc(HWND hwnd, UINT msg, WPARAM wParam, LPA
             bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
             bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
             bool alt = ((GetKeyState(VK_MENU) & 0x8000) != 0) || (msg == WM_SYSKEYDOWN);
+            bool text_focused = atomic_load(&g_text_focused) != 0;
             if (vk == VK_CONTROL || vk == VK_LCONTROL || vk == VK_RCONTROL) {
                 ctrl_freeze_set(1);
                 return DefSubclassProc(hwnd, msg, wParam, lParam);
             }
-            if (ctrl) ctrl_freeze_set(1);
+            // Guard Ctrl-hold freeze against AltGr (which reports Ctrl+Alt).
+            if (ctrl && !(GetKeyState(VK_RMENU) & 0x8000)) ctrl_freeze_set(1);
+            // Alt+Space opens the system menu.
+            if (vk == VK_SPACE && alt) {
+                return DefWindowProcW(hwnd, msg, wParam, lParam);
+            }
+            // Task Manager has no fullscreen.
+            if (vk == VK_F11 && !ctrl && !alt && !shift) {
+                return 0;
+            }
             bool suppress = false;
             if (vk == 'F' && ctrl && !alt) {
                 key_emit(1);
@@ -1127,7 +1659,10 @@ static LRESULT CALLBACK tm_subclass_proc(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 key_emit(2);
                 suppress = true;
             } else if (vk == VK_DELETE) {
-                if (!ctrl && !alt) key_emit(3);
+                if (!ctrl && !alt && !text_focused) {
+                    key_emit(3);
+                    suppress = true;
+                }
             } else if (vk == VK_ESCAPE) {
                 key_emit(4);
             } else if (vk == VK_TAB && ctrl) {
@@ -1136,22 +1671,58 @@ static LRESULT CALLBACK tm_subclass_proc(HWND hwnd, UINT msg, WPARAM wParam, LPA
             } else if (vk == 'N' && alt && !ctrl) {
                 key_emit(7);
                 suppress = true;
+            } else if (vk == VK_RETURN && alt) {
+                key_emit(17);
+                suppress = true;
             } else if (vk == VK_RETURN) {
-                key_emit(8);
+                if (!alt) key_emit(8);
             } else if (vk == VK_UP) {
-                key_emit(9);
+                if (!text_focused) key_emit(9);
             } else if (vk == VK_DOWN) {
-                key_emit(10);
+                if (!text_focused) key_emit(10);
             } else if (vk == VK_PRIOR) {
-                key_emit(11);
+                if (!text_focused) key_emit(11);
             } else if (vk == VK_NEXT) {
-                key_emit(12);
+                if (!text_focused) key_emit(12);
             } else if (vk == VK_HOME) {
-                key_emit(13);
+                if (!text_focused) key_emit(13);
             } else if (vk == VK_END) {
-                key_emit(14);
+                if (!text_focused) key_emit(14);
+            } else if (vk == VK_LEFT) {
+                if (!text_focused) key_emit(15);
+            } else if (vk == VK_RIGHT) {
+                if (!text_focused) key_emit(16);
+            } else if (vk == 'S' && alt && !ctrl) {
+                key_emit(18);
+                suppress = true;
+            } else if ((vk == VK_F10 && shift && !ctrl && !alt) || vk == VK_APPS) {
+                key_emit(19);
+                suppress = true;
+            } else if (vk == 'C' && ctrl && !alt && !shift && !text_focused) {
+                key_emit(20);
+                suppress = true;
+            } else if (vk == 'E' && ctrl && !alt && !shift && !text_focused) {
+                key_emit(21);
+                suppress = true;
+            } else if (vk == VK_F1) {
+                key_emit(22);
+                suppress = true;
+            } else if (vk >= '1' && vk <= '8' && ctrl && !alt && !shift) {
+                key_emit(23 + (int)(vk - '1'));
+                suppress = true;
+            } else if (vk == 'E' && alt && !ctrl) {
+                key_emit(31);
+                suppress = true;
             }
             if (suppress) return 0;
+            return DefSubclassProc(hwnd, msg, wParam, lParam);
+        }
+        case WM_SYSCHAR: {
+            UINT ch = (UINT)wParam;
+            if (ch == 'n' || ch == 'N' || ch == 's' || ch == 'S' ||
+                ch == 'e' || ch == 'E' || ch == VK_RETURN) {
+                return 0;
+            }
             return DefSubclassProc(hwnd, msg, wParam, lParam);
         }
         case WM_KEYUP:
@@ -1164,6 +1735,8 @@ static LRESULT CALLBACK tm_subclass_proc(HWND hwnd, UINT msg, WPARAM wParam, LPA
         }
         case WM_KILLFOCUS: {
             ctrl_freeze_set(0);
+            atomic_store(&g_lbtn_down, 0);
+            g_nc_pressed = 0;
             return DefSubclassProc(hwnd, msg, wParam, lParam);
         }
         case WM_MOUSEMOVE: {
@@ -1221,7 +1794,8 @@ static LRESULT CALLBACK tm_subclass_proc(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 tme.hwndTrack = hwnd;
                 TrackMouseEvent(&tme);
             }
-            if (old_hover != 0 && old_hover != hover_button(nx, ny)) tm_win_wake();
+            int new_hover = hover_button(nx, ny);
+            if (new_hover != old_hover) tm_win_wake();
             return DefSubclassProc(hwnd, msg, wParam, lParam);
         }
         case WM_NCMOUSELEAVE: {
@@ -1249,6 +1823,49 @@ static LRESULT CALLBACK tm_subclass_proc(HWND hwnd, UINT msg, WPARAM wParam, LPA
         }
         case WM_RBUTTONUP:
             return 0;
+        case WM_LBUTTONDOWN: {
+            int dpi = window_dpi(hwnd);
+            int lx = px_to_pt(GET_X_LPARAM(lParam), dpi);
+            int ly = px_to_pt(GET_Y_LPARAM(lParam), dpi);
+            atomic_store(&g_mouse_x, lx);
+            atomic_store(&g_mouse_y, ly);
+            atomic_store(&g_lbtn_down, 1);
+            // shell_win.c does not set CS_DBLCLKS, so synthesize the double-click
+            // sequence from two consecutive left button downs.
+            ULONGLONG now = GetTickCount64();
+            ULONGLONG prev = g_last_lclick_ms;
+            bool doubled = false;
+            if (prev != 0 && now - prev <= (ULONGLONG)GetDoubleClickTime()) {
+                int dx = lx - g_last_lclick_x;
+                int dy = ly - g_last_lclick_y;
+                if (dx < 0) dx = -dx;
+                if (dy < 0) dy = -dy;
+                int cx = GetSystemMetrics(SM_CXDOUBLECLK) / 2;
+                int cy = GetSystemMetrics(SM_CYDOUBLECLK) / 2;
+                if (dx <= cx && dy <= cy) {
+                    atomic_store(&g_dblclick_x, lx);
+                    atomic_store(&g_dblclick_y, ly);
+                    atomic_fetch_add(&g_dblclick_seq, 1);
+                    tm_win_wake();
+                    g_last_lclick_ms = 0;
+                    doubled = true;
+                }
+            }
+            if (!doubled) {
+                g_last_lclick_ms = now;
+                g_last_lclick_x = lx;
+                g_last_lclick_y = ly;
+            }
+            return DefSubclassProc(hwnd, msg, wParam, lParam);
+        }
+        case WM_LBUTTONUP: {
+            atomic_store(&g_lbtn_down, 0);
+            return DefSubclassProc(hwnd, msg, wParam, lParam);
+        }
+        case WM_CAPTURECHANGED: {
+            atomic_store(&g_lbtn_down, 0);
+            return DefSubclassProc(hwnd, msg, wParam, lParam);
+        }
         case WM_LBUTTONDBLCLK: {
             int dpi = window_dpi(hwnd);
             int lx = px_to_pt(GET_X_LPARAM(lParam), dpi);
@@ -1263,8 +1880,21 @@ static LRESULT CALLBACK tm_subclass_proc(HWND hwnd, UINT msg, WPARAM wParam, LPA
         }
         case WM_MOUSEWHEEL: {
             int delta = GET_WHEEL_DELTA_WPARAM(wParam);
+            if ((GET_KEYSTATE_WPARAM(wParam) & MK_SHIFT) != 0) {
+                atomic_fetch_add_explicit(&g_hwheel_dx, (int64_t)delta, memory_order_relaxed);
+                atomic_fetch_add_explicit(&g_hwheel_seq, 1, memory_order_release);
+                tm_win_wake();
+                return 0;
+            }
             atomic_fetch_add_explicit(&g_wheel_dy, (int64_t)delta, memory_order_relaxed);
             atomic_fetch_add_explicit(&g_wheel_seq, 1, memory_order_release);
+            tm_win_wake();
+            return 0;
+        }
+        case WM_MOUSEHWHEEL: {
+            int delta = GET_WHEEL_DELTA_WPARAM(wParam);
+            atomic_fetch_add_explicit(&g_hwheel_dx, (int64_t)delta, memory_order_relaxed);
+            atomic_fetch_add_explicit(&g_hwheel_seq, 1, memory_order_release);
             tm_win_wake();
             return 0;
         }
@@ -1279,15 +1909,43 @@ static LRESULT CALLBACK tm_subclass_proc(HWND hwnd, UINT msg, WPARAM wParam, LPA
             tm_win_wake();
             return 0;
         }
+        case WM_COPYDATA: {
+            const COPYDATASTRUCT *cds = (const COPYDATASTRUCT *)lParam;
+            if (!cds || cds->dwData != TM_IPC_MAGIC || !cds->lpData || cds->cbData < (DWORD)sizeof(TmIpcMsg)) {
+                return 0;
+            }
+            TmIpcMsg ipc;
+            memcpy(&ipc, cds->lpData, sizeof ipc);
+            if (ipc.magic != TM_IPC_MAGIC) return 0;
+            if (ipc.flags & TM_IPC_F_TAB) {
+                atomic_store(&g_ext_tab_val, (int)ipc.tab);
+                atomic_store(&g_ext_tab_valid, 1);
+            }
+            if (ipc.flags & TM_IPC_F_SUB) {
+                atomic_store(&g_ext_sub_val, (int)ipc.sub);
+                atomic_store(&g_ext_sub_valid, 1);
+            }
+            if (ipc.flags & TM_IPC_F_NAV) {
+                atomic_store(&g_ext_nav_val, ipc.nav ? 1 : 0);
+                atomic_store(&g_ext_nav_valid, 1);
+            }
+            if (ipc.flags & (TM_IPC_F_TAB | TM_IPC_F_SUB | TM_IPC_F_NAV)) {
+                atomic_fetch_add(&g_ext_tab_seq, 1);
+            }
+            if (ipc.flags & TM_IPC_F_RUNNEW) {
+                atomic_fetch_add(&g_ext_run_new_seq, 1);
+            }
+            if (ipc.flags & TM_IPC_F_MIN) {
+                tm_minimize_window(hwnd);
+            }
+            tm_win_wake();
+            return 1;
+        }
         case TM_WM_TRAY: {
             UINT ev = (UINT)(lParam & 0xFFFFu);
             if (ev == WM_LBUTTONUP || ev == WM_LBUTTONDBLCLK) {
                 HWND hw = tm_win_hwnd();
-                if (hw) {
-                    ShowWindow(hw, SW_SHOW);
-                    ShowWindow(hw, SW_RESTORE);
-                    SetForegroundWindow(hw);
-                }
+                if (hw) tm_restore_or_show(hw);
             } else if (ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU) {
                 HWND hw = tm_win_hwnd();
                 if (hw) {
@@ -1312,14 +1970,13 @@ static LRESULT CALLBACK tm_subclass_proc(HWND hwnd, UINT msg, WPARAM wParam, LPA
                         int cmd = (int)TrackPopupMenu(m,
                             TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY,
                             pt.x, pt.y, 0, hw, NULL);
+                        PostMessageW(hw, WM_NULL, 0, 0);
                         DestroyMenu(m);
                         if (cmd == 101) {
                             if (visible && !iconic) {
-                                ShowWindow(hw, SW_MINIMIZE);
+                                tm_minimize_window(hw);
                             } else {
-                                ShowWindow(hw, SW_SHOW);
-                                ShowWindow(hw, SW_RESTORE);
-                                SetForegroundWindow(hw);
+                                tm_restore_or_show(hw);
                             }
                         } else if (cmd == 102 || cmd == 103 || cmd == 104) {
                             if (cmd == 102) {
@@ -1374,6 +2031,8 @@ typedef struct LaunchCfg {
     bool no_persist;
     bool pos_set;
     bool size_set;
+    bool start_minimized;
+    bool open_run_new;
     int  px, py, sw, sh;
 } LaunchCfg;
 
@@ -1384,6 +2043,25 @@ static bool get_env_w(const wchar_t *name, wchar_t *out, size_t cap) {
     if (n == 0) { out[0] = 0; return false; }
     if (n >= cap) { out[cap - 1] = 0; return true; }
     return true;
+}
+
+// Returns TASKMGR_SCALE * 100 clamped to 75..300, or 0 when unset/invalid.
+static int scale_percent(void) {
+    int cached = atomic_load_explicit(&g_scale_pct, memory_order_relaxed);
+    if (cached >= 0) return cached;
+    int pct = 0;
+    wchar_t wb[64];
+    if (get_env_w(L"TASKMGR_SCALE", wb, 64) && wb[0]) {
+        wchar_t *end = NULL;
+        double sc = wcstod(wb, &end);
+        if (end != wb && isfinite(sc)) {
+            if (sc < 0.75) sc = 0.75;
+            if (sc > 3.0) sc = 3.0;
+            pct = (int)llround(sc * 100.0);
+        }
+    }
+    atomic_store_explicit(&g_scale_pct, pct, memory_order_relaxed);
+    return pct;
 }
 
 static bool next_cmd_arg(const wchar_t **pp, wchar_t *out, size_t cap) {
@@ -1485,15 +2163,17 @@ static void parse_launch_cfg(LaunchCfg *cfg, uint32_t w_pt) {
         if (wcscmp(arg, L"--headless-render") == 0) {
             cfg->headless = true;
             cfg->opaque = true;
-        } else if (_wcsicmp(arg, L"/7") == 0) {
+        } else if ((arg[0] == L'/' || arg[0] == L'-') && arg[1] >= L'0' && arg[1] <= L'6' && arg[2] == 0) {
+            cfg->tab = (int)(arg[1] - L'0');
+            cfg->tab_set = true;
+        } else if (_wcsicmp(arg, L"/7") == 0 || _wcsicmp(arg, L"-7") == 0) {
             cfg->tab = 0;
             cfg->tab_set = true;
-        } else if (_wcsicmp(arg, L"/d") == 0) {
-            cfg->tab = 5;
-            cfg->tab_set = true;
-        } else if (_wcsicmp(arg, L"/n") == 0) {
-            cfg->tab = 1;
-            cfg->tab_set = true;
+        } else if (_wcsicmp(arg, L"/d") == 0 || _wcsicmp(arg, L"-d") == 0 ||
+                   _wcsicmp(arg, L"/h") == 0 || _wcsicmp(arg, L"-h") == 0) {
+            cfg->start_minimized = true;
+        } else if (_wcsicmp(arg, L"/n") == 0 || _wcsicmp(arg, L"-n") == 0) {
+            cfg->open_run_new = true;
         } else if (wcsncmp(arg, L"--tab=", 6) == 0) {
             int v;
             if (parse_int_w(arg + 6, &v) && v >= 0 && v <= 7) { cfg->tab = v; cfg->tab_set = true; }
@@ -1616,15 +2296,70 @@ static void read_os_settings(void) {
     atomic_store(&g_elevated, elevated);
 }
 
+static void allow_uipi_messages(HWND hwnd) {
+    if (!hwnd) return;
+    HMODULE user32 = GetModuleHandleW(L"user32.dll");
+    if (!user32) return;
+    typedef BOOL (WINAPI *FnChangeWindowMessageFilterEx)(HWND, UINT, DWORD, void *);
+    FnChangeWindowMessageFilterEx fn = NULL;
+    FARPROC p = GetProcAddress(user32, "ChangeWindowMessageFilterEx");
+    if (p && sizeof(fn) == sizeof(p)) memcpy(&fn, &p, sizeof(fn));
+    if (!fn) return;
+    const DWORD msgflt_allow = 1u; // MSGFLT_ALLOW
+    fn(hwnd, WM_COPYDATA, msgflt_allow, NULL);
+    fn(hwnd, TM_WM_EXT_TAB, msgflt_allow, NULL);
+}
+
+static void clamp_rect_to_work_area(int *x, int *y, int *w, int *h) {
+    if (!x || !y || !w || !h) return;
+    RECT rc;
+    rc.left = *x;
+    rc.top = *y;
+    rc.right = *x + *w;
+    rc.bottom = *y + *h;
+    HMONITOR mon = MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST);
+    if (!mon) return;
+    MONITORINFO mi;
+    memset(&mi, 0, sizeof(mi));
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(mon, &mi)) return;
+    const RECT *wa = &mi.rcWork;
+    int wa_w = (int)(wa->right - wa->left);
+    int wa_h = (int)(wa->bottom - wa->top);
+    if (wa_w > 0 && *w > wa_w) *w = wa_w;
+    if (wa_h > 0 && *h > wa_h) *h = wa_h;
+    if (*x + *w > wa->right) *x = (int)wa->right - *w;
+    if (*y + *h > wa->bottom) *y = (int)wa->bottom - *h;
+    if (*x < wa->left) *x = (int)wa->left;
+    if (*y < wa->top) *y = (int)wa->top;
+}
+
 // ---------------------------------------------------------------------------
 // tm_init / tm_shutdown
 // ---------------------------------------------------------------------------
 uint64_t tm_init(uint64_t host, uint32_t w_pt, uint32_t h_pt) {
     LaunchCfg cfg;
     parse_launch_cfg(&cfg, w_pt);
+    g_wm_taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
+
+    // Deterministic mock loader: TASKMGR_MOCK_JSON points at a captured snapshot
+    // JSON (plus optional TASKMGR_MOCK_ICONS dir). Mock mode never touches the
+    // user's settings.json, never adds a tray icon and never starts the sampler.
+    wchar_t mock_path[1024];
+    wchar_t mock_icons[1024];
+    mock_path[0] = 0;
+    mock_icons[0] = 0;
+    bool mock_env = false;
+    if (GetEnvironmentVariableW(L"TASKMGR_MOCK_JSON", mock_path, 1024) > 0 && mock_path[0]) {
+        mock_path[1023] = 0;
+        if (GetEnvironmentVariableW(L"TASKMGR_MOCK_ICONS", mock_icons, 1024) > 0) mock_icons[1023] = 0;
+        (void)tm_mock_load(mock_path, mock_icons[0] ? mock_icons : NULL);
+        mock_env = true;
+    }
+
     g_headless = cfg.headless;
     g_opaque = cfg.opaque;
-    g_no_persist = cfg.headless || cfg.no_persist || host == 0;
+    g_no_persist = cfg.headless || cfg.no_persist || host == 0 || mock_env;
     g_settings_active = !g_no_persist;
     if (g_settings_active) load_settings();
     atomic_store(&g_tab_explicit, cfg.tab_set ? 1 : 0);
@@ -1638,8 +2373,8 @@ uint64_t tm_init(uint64_t host, uint32_t w_pt, uint32_t h_pt) {
         atomic_store(&g_hide_minimized, 0);
     }
 
-    // Single-instance check (skipped for headless renders and explicit multi-instance runs).
-    if (!cfg.headless && !cfg.allow_multi) {
+    // Single-instance check (skipped for headless renders, mock captures and explicit multi-instance runs).
+    if (!cfg.headless && !cfg.allow_multi && !mock_env) {
         if (!g_mutex) {
             g_mutex = CreateMutexW(NULL, FALSE, L"Local\\BloodTaskMgrSingleInstance");
             if (g_mutex && GetLastError() == ERROR_ALREADY_EXISTS) {
@@ -1648,14 +2383,25 @@ uint64_t tm_init(uint64_t host, uint32_t w_pt, uint32_t h_pt) {
                 HWND existing = FindWindowW(L"BloodUiWindowClass", L"Task Manager");
                 if (!existing) existing = FindWindowW(NULL, L"Task Manager");
                 if (existing) {
-                    ShowWindow(existing, SW_SHOW);
-                    ShowWindow(existing, SW_RESTORE);
-                    SetForegroundWindow(existing);
-                    if (cfg.tab_set || cfg.sub_set) {
-                        WPARAM tv = cfg.tab_set ? (WPARAM)(uint32_t)cfg.tab : (WPARAM)0xFFFFu;
-                        LPARAM sv = cfg.sub_set ? (LPARAM)(uint32_t)cfg.sub : (LPARAM)0xFFFFu;
-                        PostMessageW(existing, TM_WM_EXT_TAB, tv, sv);
-                    }
+                    tm_restore_or_show(existing);
+                    TmIpcMsg ipc;
+                    memset(&ipc, 0, sizeof(ipc));
+                    ipc.magic = TM_IPC_MAGIC;
+                    ipc.tab = cfg.tab;
+                    ipc.sub = cfg.sub;
+                    ipc.nav = cfg.nav_open ? 1 : 0;
+                    if (cfg.tab_set) ipc.flags |= TM_IPC_F_TAB;
+                    if (cfg.sub_set) ipc.flags |= TM_IPC_F_SUB;
+                    if (cfg.nav_set) ipc.flags |= TM_IPC_F_NAV;
+                    if (cfg.open_run_new) ipc.flags |= TM_IPC_F_RUNNEW;
+                    if (cfg.start_minimized) ipc.flags |= TM_IPC_F_MIN;
+                    COPYDATASTRUCT cds;
+                    cds.dwData = TM_IPC_MAGIC;
+                    cds.cbData = (DWORD)sizeof(ipc);
+                    cds.lpData = &ipc;
+                    DWORD_PTR res = 0;
+                    (void)SendMessageTimeoutW(existing, WM_COPYDATA, 0, (LPARAM)&cds,
+                                              SMTO_ABORTIFHUNG | SMTO_BLOCK, 2000, &res);
                 }
                 g_settings_active = false;
                 g_no_persist = true;
@@ -1680,6 +2426,7 @@ uint64_t tm_init(uint64_t host, uint32_t w_pt, uint32_t h_pt) {
         HWND hwnd = (HWND)ui_win_hwnd_for_host(host);
         if (hwnd) {
             atomic_store(&g_hwnd, (uintptr_t)hwnd);
+            allow_uipi_messages(hwnd);
             UINT d = GetDpiForWindow(hwnd);
             if (d == 0) d = 96;
             atomic_store(&g_dpi, (int)d);
@@ -1692,9 +2439,11 @@ uint64_t tm_init(uint64_t host, uint32_t w_pt, uint32_t h_pt) {
             MARGINS margins = { -1, -1, -1, -1 };
             DwmExtendFrameIntoClientArea(hwnd, &margins);
 
+            // No WS_CAPTION: DWM must not paint its own 9 px-shifted caption
+            // buttons over Blood's rendered ones.
             LONG_PTR st = GetWindowLongPtrW(hwnd, GWL_STYLE);
-            st &= ~((LONG_PTR)WS_POPUP | (LONG_PTR)WS_CHILD);
-            st |= (LONG_PTR)(WS_OVERLAPPED | WS_THICKFRAME | WS_CAPTION | WS_SYSMENU |
+            st &= ~((LONG_PTR)WS_POPUP | (LONG_PTR)WS_CHILD | (LONG_PTR)WS_CAPTION);
+            st |= (LONG_PTR)(WS_OVERLAPPED | WS_THICKFRAME | WS_SYSMENU |
                              WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_CLIPCHILDREN);
             SetWindowLongPtrW(hwnd, GWL_STYLE, st);
 
@@ -1702,7 +2451,7 @@ uint64_t tm_init(uint64_t host, uint32_t w_pt, uint32_t h_pt) {
 
             update_metrics_from_hwnd(hwnd);
 
-            bool saved_rect = g_saved_loaded &&
+            bool saved_rect = g_saved_loaded && g_saved.has_rect &&
                               g_saved.v[SV_WIN_W] > 0 && g_saved.v[SV_WIN_H] > 0;
             if (cfg.pos_set || cfg.size_set || saved_rect) {
                 RECT wr;
@@ -1711,6 +2460,9 @@ uint64_t tm_init(uint64_t host, uint32_t w_pt, uint32_t h_pt) {
                 int y = cfg.pos_set ? cfg.py : (saved_rect ? (int)g_saved.v[SV_WIN_Y] : (int)wr.top);
                 int w = cfg.size_set ? cfg.sw : (saved_rect ? (int)g_saved.v[SV_WIN_W] : (int)(wr.right - wr.left));
                 int h = cfg.size_set ? cfg.sh : (saved_rect ? (int)g_saved.v[SV_WIN_H] : (int)(wr.bottom - wr.top));
+                if (saved_rect && !cfg.pos_set && !cfg.size_set) {
+                    clamp_rect_to_work_area(&x, &y, &w, &h);
+                }
                 SetWindowPos(hwnd, NULL, x, y, w, h,
                              SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE);
                 if (saved_rect && g_saved.v[SV_WIN_MAX] && !cfg.pos_set && !cfg.size_set) {
@@ -1726,6 +2478,7 @@ uint64_t tm_init(uint64_t host, uint32_t w_pt, uint32_t h_pt) {
             }
             update_metrics_from_hwnd(hwnd);
             apply_window_icons(hwnd);
+            if (cfg.start_minimized) tm_minimize_window(hwnd);
         } else {
             UINT d = GetDpiForSystem();
             if (d > 0) atomic_store(&g_dpi, (int)d);
@@ -1749,7 +2502,7 @@ uint64_t tm_init(uint64_t host, uint32_t w_pt, uint32_t h_pt) {
         }
     }
 
-    tm_sys_start(host);
+    if (!tm_mock_active()) tm_sys_start(host);
 
     if (g_saved_loaded) {
         tm_set_opt_sys(TM_OPT_GROUP_BY_TYPE, g_saved.v[SV_GROUP_BY_TYPE]);
@@ -1762,7 +2515,28 @@ uint64_t tm_init(uint64_t host, uint32_t w_pt, uint32_t h_pt) {
         tm_set_opt_sys(TM_OPT_SHOW_KERNEL_TIMES, g_saved.v[SV_SHOW_KERNEL_TIMES]);
         tm_set_opt_sys(TM_OPT_SHOW_LOGICAL_CPU, g_saved.v[SV_SHOW_LOGICAL_CPU]);
         tm_set_opt_sys(TM_OPT_PROC_SHOW_VALUES, g_saved.v[SV_SHOW_VALUES] ? 0 : 1);
+        tm_set_opt_sys(TM_OPT_MEM_VALUES, g_saved.v[SV_MEM_VALUES]);
+        tm_set_opt_sys(TM_OPT_DISK_VALUES, g_saved.v[SV_DISK_VALUES]);
+        tm_set_opt_sys(TM_OPT_NET_VALUES, g_saved.v[SV_NET_VALUES]);
+        tm_set_opt_sys(TM_OPT_PROC_COL_MASK, g_saved.v[SV_PROC_COL_MASK]);
+        tm_set_opt_sys(TM_OPT_HIST_COL_MASK, g_saved.v[SV_HIST_COL_MASK]);
+        tm_set_opt_sys(TM_OPT_STARTUP_COL_MASK, g_saved.v[SV_STARTUP_COL_MASK]);
+        tm_set_opt_sys(TM_OPT_USER_COL_MASK, g_saved.v[SV_USER_COL_MASK]);
+        tm_set_opt_sys(TM_OPT_SVC_COL_MASK, g_saved.v[SV_SVC_COL_MASK]);
+        tm_set_opt_sys(TM_OPT_PROC_SORT_COL, g_saved.v[SV_SORT_BASE + 0]);
+        tm_set_opt_sys(TM_OPT_PROC_SORT_ASC, g_saved.v[SV_SORT_BASE + 1]);
+        tm_set_opt_sys(TM_OPT_DETAIL_SORT_COL, g_saved.v[SV_SORT_BASE + 2]);
+        tm_set_opt_sys(TM_OPT_DETAIL_SORT_ASC, g_saved.v[SV_SORT_BASE + 3]);
+        tm_set_opt_sys(TM_OPT_SVC_SORT_COL, g_saved.v[SV_SORT_BASE + 4]);
+        tm_set_opt_sys(TM_OPT_SVC_SORT_ASC, g_saved.v[SV_SORT_BASE + 5]);
+        tm_set_opt_sys(TM_OPT_STARTUP_SORT_COL, g_saved.v[SV_SORT_BASE + 6]);
+        tm_set_opt_sys(TM_OPT_STARTUP_SORT_ASC, g_saved.v[SV_SORT_BASE + 7]);
+        tm_set_opt_sys(TM_OPT_USER_SORT_COL, g_saved.v[SV_SORT_BASE + 8]);
+        tm_set_opt_sys(TM_OPT_USER_SORT_ASC, g_saved.v[SV_SORT_BASE + 9]);
+        tm_set_opt_sys(TM_OPT_HIST_SORT_COL, g_saved.v[SV_SORT_BASE + 10]);
+        tm_set_opt_sys(TM_OPT_HIST_SORT_ASC, g_saved.v[SV_SORT_BASE + 11]);
     }
+    if (cfg.open_run_new) atomic_store(&g_ext_run_new_seq, 1);
 
     int init_tab = cfg.tab;
     if (!cfg.tab_set && g_saved_loaded) init_tab = (int)g_saved.v[SV_DEFAULT_TAB];
@@ -1781,6 +2555,11 @@ void tm_shutdown(void) {
     tm_sys_stop();
     tm_meta_stop();
     remove_tray_icon();
+    AcquireSRWLockExclusive(&g_ui_lock);
+    if (g_app_icon_small) { DestroyIcon(g_app_icon_small); g_app_icon_small = NULL; }
+    if (g_app_icon_big) { DestroyIcon(g_app_icon_big); g_app_icon_big = NULL; }
+    ReleaseSRWLockExclusive(&g_ui_lock);
+    if (tm_mock_active()) tm_mock_free();
     HWND hwnd = tm_win_hwnd();
     if (hwnd && atomic_exchange(&g_subclassed, 0)) {
         if (IsWindow(hwnd)) RemoveWindowSubclass(hwnd, tm_subclass_proc, 1);
@@ -1798,7 +2577,7 @@ void tm_shutdown(void) {
 // ---------------------------------------------------------------------------
 static int hover_button(int mx, int my) {
     int ww = atomic_load_explicit(&g_win_w_pt, memory_order_relaxed);
-    if (mx < 0 || my < 0 || my >= TM_TITLEBAR_PT) return 0;
+    if (mx < 0 || my < 0 || my >= 32) return 0;
     const double rpad = (double)TM_CAPTION_RPAD;
     double left = (double)ww - (double)TM_CAPTION_W_PT - rpad;
     double right = (double)ww - rpad;
@@ -1822,15 +2601,27 @@ int64_t tm_get_i64(uint32_t cat, uint32_t a, uint32_t b) {
         case TM_I_DBLCLICK_SEQ: return atomic_load(&g_dblclick_seq);
         case TM_I_DBLCLICK_X: return (int64_t)atomic_load(&g_dblclick_x);
         case TM_I_DBLCLICK_Y: return (int64_t)atomic_load(&g_dblclick_y);
-        case TM_I_ACCENT_RGB: return (int64_t)atomic_load(&g_accent_rgb);
+        case TM_I_ACCENT_RGB: {
+            // Mock mode: 513 is the captured accent override (0 = default slate -> #9EABAE).
+            if (tm_mock_active()) return tm_mock_get_i64(513, 0, 0);
+            uint32_t acc = (uint32_t)atomic_load(&g_accent_rgb);
+            // Default Windows slate accent -> 0 so theme.blood uses #9EABAE (matching Taskmgr.exe).
+            if (acc == 0x8FA1ABu) return 0;
+            return (int64_t)acc;
+        }
         case TM_I_DARK_MODE: return (int64_t)atomic_load(&g_dark_mode);
         case TM_I_OS_BUILD: return (int64_t)atomic_load(&g_os_build);
         case TM_I_DPI_PERCENT: {
-            int dpi = atomic_load(&g_dpi);
-            return (int64_t)llround((double)dpi * 100.0 / 96.0);
+            int spct = scale_percent();
+            if (spct > 0) return (int64_t)spct;
+            int dpi = window_dpi(tm_win_hwnd());
+            if (dpi < 48) dpi = 96;
+            return (int64_t)MulDiv(dpi, 100, 96);
         }
         case TM_I_SCROLL_WHEEL_SEQ: return atomic_load(&g_wheel_seq);
         case TM_I_SCROLL_WHEEL_DY: return atomic_load(&g_wheel_dy);
+        case TM_I_HWHEEL_SEQ: return atomic_load(&g_hwheel_seq);
+        case TM_I_HWHEEL_DX: return atomic_load(&g_hwheel_dx);
         case TM_I_MOUSE_X: return (int64_t)atomic_load(&g_mouse_x);
         case TM_I_MOUSE_Y: return (int64_t)atomic_load(&g_mouse_y);
         case TM_I_EXT_TAB_SEQ: return atomic_load(&g_ext_tab_seq);
@@ -1846,18 +2637,40 @@ int64_t tm_get_i64(uint32_t cat, uint32_t a, uint32_t b) {
             if (cat == TM_I_HOVER_MAX) return (h & 2) ? 1 : 0;
             return (h & 4) ? 1 : 0;
         }
-        case 30: return atomic_load(&g_key_seq);
-        case 31: return (int64_t)atomic_load(&g_key_code);
-        case 32: return (int64_t)atomic_load(&g_ext_tab_valid);
-        case 33: return (int64_t)atomic_load(&g_ext_sub_valid);
-        case 34: return atomic_load(&g_tray_opt_seq);
-        case 35: return (int64_t)atomic_load(&g_ctrl_held);
-        case 400: return settings_get_i64(a);
-        case TM_I_ICON_DIRTY_COUNT: return (int64_t)tm_meta_icon_rev(0);
-        case TM_I_ICON_REV: return (int64_t)tm_meta_icon_rev(a);
+        case TM_I_KEY_SEQ: return atomic_load(&g_key_seq);
+        case TM_I_KEY_CODE: {
+            uint32_t tail = atomic_load_explicit(&g_key_tail, memory_order_relaxed);
+            uint32_t head = atomic_load_explicit(&g_key_head, memory_order_acquire);
+            if (tail == head) return -1;
+            int32_t code = atomic_load_explicit(&g_key_ring[tail & 63u], memory_order_relaxed);
+            atomic_store_explicit(&g_key_tail, tail + 1u, memory_order_release);
+            return (int64_t)code;
+        }
+        case TM_I_EXT_TAB_VALID: return (int64_t)atomic_load(&g_ext_tab_valid);
+        case TM_I_EXT_SUB_VALID: return (int64_t)atomic_load(&g_ext_sub_valid);
+        case TM_I_TRAY_OPT_SEQ: return atomic_load(&g_tray_opt_seq);
+        case TM_I_CTRL_HELD: return (int64_t)atomic_load(&g_ctrl_held);
+        case TM_I_EXT_RUN_NEW_SEQ: return atomic_load(&g_ext_run_new_seq);
+        case TM_I_EXT_NAV_VALID: return (int64_t)atomic_load(&g_ext_nav_valid);
+        case TM_I_EXT_NAV_VAL: return (int64_t)atomic_load(&g_ext_nav_val);
+        case TM_I_LAST_MSG_SEQ: return atomic_load(&g_last_msg_seq);
+        case TM_I_LAST_MSG_IS_ERR: return (int64_t)atomic_load(&g_last_msg_is_err);
+        case TM_I_LBTN_DOWN: return (int64_t)atomic_load(&g_lbtn_down);
+        case TM_I_DETAIL_ROW_IDX:
+        case TM_I_SVC_ROW_IDX_PID:
+            return tm_get_i64_sys(cat, a, b);
+        case TM_I_SAVED_OPT: return settings_get_i64(a);
+        case TM_I_ICON_DIRTY_COUNT:
+            return (int64_t)(tm_mock_active() ? tm_mock_icon_rev(0) : tm_meta_icon_rev(0));
+        case TM_I_ICON_REV:
+            return (int64_t)(tm_mock_active() ? tm_mock_icon_rev(a) : tm_meta_icon_rev(a));
         default: break;
     }
+    if (cat >= 500u && cat <= 520u) {
+        return tm_mock_active() ? tm_mock_get_i64(cat, a, b) : 0;
+    }
     if (cat >= TM_I_AFFINITY_MASK && cat <= TM_I_WAIT_CHAIN_DEADLOCK) {
+        if (tm_mock_active()) return tm_mock_get_i64(cat, a, b);
         return tm_actions_get_i64(cat, a, b);
     }
     return tm_get_i64_sys(cat, a, b);
@@ -1871,6 +2684,12 @@ void tm_set_opt(uint32_t key, int64_t val) {
             break;
         case TM_OPT_SEARCH_W:
             atomic_store(&g_search_w, (int)val);
+            break;
+        case TM_OPT_SEARCH_VISIBLE:
+            atomic_store(&g_search_visible, val ? 1 : 0);
+            break;
+        case TM_OPT_TEXT_FOCUSED:
+            atomic_store(&g_text_focused, val ? 1 : 0);
             break;
         case TM_OPT_ALWAYS_ON_TOP: {
             int on = val ? 1 : 0;
@@ -1895,11 +2714,15 @@ void tm_set_opt(uint32_t key, int64_t val) {
             if (old != on) changed = true;
             break;
         }
+        case TM_OPT_RESIZE_CURSOR:
+            atomic_store(&g_resize_cursor, val ? 1 : 0);
+            break;
         default:
             break;
     }
     if (changed) persist_settings();
-    tm_set_opt_sys(key, val);
+    if (tm_mock_active()) tm_mock_set_opt(key, val);
+    else tm_set_opt_sys(key, val);
 }
 
 int64_t tm_action(uint32_t act, uint64_t a, uint64_t b, const uint8_t *text, uint64_t len) {
@@ -1907,7 +2730,7 @@ int64_t tm_action(uint32_t act, uint64_t a, uint64_t b, const uint8_t *text, uin
     switch (act) {
         case TM_ACT_WIN_MIN:
             if (!hwnd) return 0;
-            ShowWindow(hwnd, atomic_load(&g_hide_minimized) ? SW_HIDE : SW_MINIMIZE);
+            tm_minimize_window(hwnd);
             return 1;
         case TM_ACT_WIN_MAX:
             if (!hwnd) return 0;
@@ -1918,6 +2741,7 @@ int64_t tm_action(uint32_t act, uint64_t a, uint64_t b, const uint8_t *text, uin
             PostMessageW(hwnd, WM_CLOSE, 0, 0);
             return 1;
         default:
+            if (tm_mock_active() && act >= 10u) return tm_mock_action(act, a, b, text, len);
             return tm_action_sys(act, a, b, text, len);
     }
 }

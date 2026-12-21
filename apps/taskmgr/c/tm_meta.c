@@ -13,6 +13,24 @@
 #include <wchar.h>
 
 // ============================================================================
+// Mock overlay hook (tm_mock.c / tm_mock.h, Agent 1A)
+// ============================================================================
+// tm_mock.h may not exist in standalone builds; fall back to the frozen
+// prototypes so this translation unit always compiles and links once the mock
+// implementation is present.
+#if defined(__has_include)
+#  if __has_include("tm_mock.h")
+#    include "tm_mock.h"
+#    define TM_MOCK_HEADER_PRESENT 1
+#  endif
+#endif
+#ifndef TM_MOCK_HEADER_PRESENT
+extern bool tm_mock_active(void);
+extern uint64_t tm_mock_get_icon(uint32_t slot, uint8_t *out, uint64_t cap);
+extern uint32_t tm_mock_icon_rev(uint32_t slot);
+#endif
+
+// ============================================================================
 // Constants / types
 // ============================================================================
 
@@ -22,10 +40,11 @@
 #define TM_HICON_MAX       64
 #define TM_WAKE_MS         120u
 
-#define TM_META_CAP        640u
+#define TM_META_CAP        1024u
 #define TM_META_QUEUE_CAP  512u
 #define TM_VER_CACHE_CAP   128u
 #define TM_ICON_FAIL_CAP   256u
+#define TM_ICON_FAIL_TTL_MS 30000ULL
 
 typedef struct {
     _Atomic uint32_t rev;
@@ -44,12 +63,13 @@ typedef struct {
     uint8_t used;
     uint8_t ready;
     uint8_t queued;
-    uint8_t cmd_state; // 0 = command line not fetched, 1 = fetched/attempted
+    uint8_t cmd_state; // 0 = command line not fetched, 1 = fetched
+    uint64_t last_touch; // insertion/reclaim age (g_meta_clock tick)
     char desc[96];
     char pub[64];
-    wchar_t path_w[260];
+    wchar_t path_w[520];
     char path[260];
-    char cmd[256];
+    char cmd[1024];
     char arch[12];
     char exe[96];
 } TmProcMeta;
@@ -76,7 +96,12 @@ static _Atomic uint64_t g_lru_clock = 0;
 // of all 200 slots every frame.
 static _Atomic uint32_t g_icon_gen = 1;
 // Negative cache of path hashes whose icon extraction failed (0 = empty).
-static uint64_t g_icon_fail[TM_ICON_FAIL_CAP];
+// Entries expire after TM_ICON_FAIL_TTL_MS so transient failures retry.
+typedef struct {
+    uint64_t hash;
+    uint64_t ts_ms;
+} TmIconFailEntry;
+static TmIconFailEntry g_icon_fail[TM_ICON_FAIL_CAP];
 
 static TmProcMeta *g_meta = NULL;
 static SRWLOCK g_meta_lock = SRWLOCK_INIT;
@@ -84,6 +109,7 @@ static TmQueueItem g_queue[TM_META_QUEUE_CAP];
 static uint32_t g_q_head = 0;
 static uint32_t g_q_tail = 0;
 static uint32_t g_q_count = 0;
+static uint64_t g_meta_clock = 0; // protected by g_meta_lock
 
 static TmVerCacheEntry *g_ver_cache = NULL;
 
@@ -248,27 +274,37 @@ static void lower_copy_ascii(char *dst, size_t cap, const wchar_t *src) {
 // Negative icon cache lookup/insert (caller holds g_icon_lock).
 static bool icon_fail_has_locked(uint64_t hash) {
     if (hash == 0) hash = 1;
+    uint64_t now = GetTickCount64();
     size_t idx = (size_t)(hash ^ (hash >> 32)) & (TM_ICON_FAIL_CAP - 1u);
     for (size_t i = 0; i < TM_ICON_FAIL_CAP; i++) {
-        uint64_t v = g_icon_fail[(idx + i) & (TM_ICON_FAIL_CAP - 1u)];
-        if (v == 0) return false;
-        if (v == hash) return true;
+        const TmIconFailEntry *e = &g_icon_fail[(idx + i) & (TM_ICON_FAIL_CAP - 1u)];
+        if (e->hash == 0) return false;
+        if (e->hash == hash) {
+            if (now - e->ts_ms >= TM_ICON_FAIL_TTL_MS) return false; // expired: retry
+            return true;
+        }
     }
     return false;
 }
 
 static void icon_fail_add_locked(uint64_t hash) {
     if (hash == 0) hash = 1;
+    uint64_t now = GetTickCount64();
     size_t idx = (size_t)(hash ^ (hash >> 32)) & (TM_ICON_FAIL_CAP - 1u);
+    size_t best_idx = idx;
+    uint64_t best_ts = UINT64_MAX;
     for (size_t i = 0; i < TM_ICON_FAIL_CAP; i++) {
         size_t k = (idx + i) & (TM_ICON_FAIL_CAP - 1u);
-        uint64_t v = g_icon_fail[k];
-        if (v == 0 || v == hash) {
-            g_icon_fail[k] = hash;
+        TmIconFailEntry *e = &g_icon_fail[k];
+        if (e->hash == 0 || e->hash == hash || now - e->ts_ms >= TM_ICON_FAIL_TTL_MS) {
+            e->hash = hash;
+            e->ts_ms = now;
             return;
         }
+        if (e->ts_ms < best_ts) { best_ts = e->ts_ms; best_idx = k; }
     }
-    g_icon_fail[idx] = hash; // table full: overwrite home slot
+    g_icon_fail[best_idx].hash = hash; // table full: overwrite oldest entry
+    g_icon_fail[best_idx].ts_ms = now;
 }
 
 // ============================================================================
@@ -435,51 +471,34 @@ static void put_px(uint8_t *rgba, int x, int y, uint8_t r, uint8_t g, uint8_t b,
     p[0] = r; p[1] = g; p[2] = b; p[3] = a;
 }
 
-// Exact Windows 11 default miniature application window:
-// 20x17 rounded rectangle (x=2..21, y=4..20), soft gray-blue border, blue titlebar
-// (y=5..8) with three light dots, light interior (y=9..19).
+// Exact Windows 11 default miniature application window (16x16 @ 1x = 24x24 @ 1.5x):
+// sharp 1px #8B959E frame (x=2..21, y=4..20), bright #0078D4 titlebar (y=5..8)
+// with tiny white titlebar pixels, #FFFFFF interior with #F0F0F0 bottom edge.
 static void render_default_exe(uint8_t *out) {
     memset(out, 0, TM_ICON_BYTES);
     const int x0 = 2, x1 = 21, y0 = 4, y1 = 20;
     for (int y = y0; y <= y1; y++) {
         for (int x = x0; x <= x1; x++) {
-            uint8_t r, g, b, a = 255;
-            bool edge_x = (x == x0 || x == x1);
-            bool edge_y = (y == y0 || y == y1);
-            if (edge_x && edge_y) {
-                // Soft rounded corners.
-                a = 140;
-                if (y == y0) { r = 0xA0; g = 0xAE; b = 0xB7; }
-                else { r = 0xC8; g = 0xD0; b = 0xD8; }
-            } else if (edge_x || edge_y) {
-                if (y == y1) { r = 0xC8; g = 0xD0; b = 0xD8; }
-                else if (x == x1) { r = 0xAB; g = 0xB8; b = 0xC1; }
-                else { r = 0xA0; g = 0xAE; b = 0xB7; }
-            } else if (y >= 5 && y <= 8) {
-                // Bright blue titlebar.
-                if (y == 5) { r = 0x14; g = 0x86; b = 0xDC; }
-                else if (y == 8) { r = 0x00; g = 0x6E; b = 0xC6; }
-                else { r = 0x00; g = 0x78; b = 0xD4; }
-            } else if (y == 9) {
-                r = 0xFA; g = 0xFB; b = 0xFC;
-            } else if (y == 19) {
-                r = 0xEC; g = 0xEF; b = 0xF2;
+            uint8_t r, g, b;
+            if (x == x0 || x == x1 || y == y0 || y == y1) {
+                // Crisp 1px frame #8B959E.
+                r = 0x8B; g = 0x95; b = 0x9E;
+            } else if (y <= y0 + 4) {
+                // Bright blue titlebar #0078D4 (y=5..8).
+                r = 0x00; g = 0x78; b = 0xD4;
+                if (y == y0 + 4) { r = 0x00; g = 0x70; b = 0xCC; }
+            } else if (y >= y1 - 1) {
+                r = 0xF0; g = 0xF0; b = 0xF0;
             } else {
-                r = 0xF3; g = 0xF3; b = 0xF3;
+                r = 0xFF; g = 0xFF; b = 0xFF;
             }
-            put_px(out, x, y, r, g, b, a);
+            put_px(out, x, y, r, g, b, 0xFF);
         }
     }
-    // Three tiny light dots on the top-right of the titlebar (y=6..7).
-    const int dot_x[3] = { 12, 15, 18 };
-    for (int i = 0; i < 3; i++) {
-        for (int y = 6; y <= 7; y++) {
-            for (int x = dot_x[i]; x <= dot_x[i] + 1; x++) {
-                if (i == 2) put_px(out, x, y, 0xFF, 0xFF, 0xFF, 0xE8);
-                else put_px(out, x, y, 0xDD, 0xEF, 0xFC, 0xFF);
-            }
-        }
-    }
+    // Tiny white titlebar pixels (minimize / maximize / close glyph hints).
+    put_px(out, 14, 6, 0xFF, 0xFF, 0xFF, 0xFF);
+    put_px(out, 17, 6, 0xFF, 0xFF, 0xFF, 0xFF);
+    put_px(out, 20, 6, 0xFF, 0xFF, 0xFF, 0xFF);
 }
 
 // ============================================================================
@@ -750,13 +769,132 @@ static int hicon_native_size(HICON hicon, int fallback) {
 static const GUID k_iid_shell_item_image_factory = {
     0xbcc18b79u, 0xba16u, 0x442fu, { 0x80, 0xc4, 0x8a, 0x59, 0xc3, 0x0c, 0x46, 0x3b }
 };
+// CLSID_ShellLink / IID_IShellLinkW / IID_IPersistFile (for .lnk resolution).
+static const GUID k_clsid_shell_link = {
+    0x00021401u, 0x0000u, 0x0000u, { 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46 }
+};
+static const GUID k_iid_shell_link_w = {
+    0x000214f9u, 0x0000u, 0x0000u, { 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46 }
+};
+static const GUID k_iid_persist_file = {
+    0x0000010bu, 0x0000u, 0x0000u, { 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46 }
+};
 
 #define TM_UWP_PATH_MAX 640
+#define TM_AUMID_MAX    256
 
 typedef struct {
     wchar_t path[TM_UWP_PATH_MAX];
     int score;
 } UwpAssetCand;
+
+// ---- wide-string helpers ----
+
+static bool starts_with_ci_w(const wchar_t *s, const wchar_t *prefix) {
+    if (!s || !prefix) return false;
+    while (*prefix) {
+        wchar_t a = *s;
+        wchar_t b = *prefix;
+        if (!a) return false;
+        if (a >= L'A' && a <= L'Z') a += 32;
+        if (b >= L'A' && b <= L'Z') b += 32;
+        if (a != b) return false;
+        s++;
+        prefix++;
+    }
+    return true;
+}
+
+static bool weq_ci_w(const wchar_t *a, const wchar_t *b) {
+    if (!a || !b) return a == b;
+    while (*a && *b) {
+        wchar_t ca = *a++;
+        wchar_t cb = *b++;
+        if (ca >= L'A' && ca <= L'Z') ca += 32;
+        if (cb >= L'A' && cb <= L'Z') cb += 32;
+        if (ca != cb) return false;
+    }
+    return *a == *b;
+}
+
+static bool has_ext_ci_w(const wchar_t *path, const wchar_t *ext) {
+    if (!path || !ext) return false;
+    size_t pl = wlen_bounded(path, 4096);
+    size_t el = wlen_bounded(ext, 16);
+    if (pl < el || el == 0) return false;
+    return starts_with_ci_w(path + (pl - el), ext);
+}
+
+static bool utf8_to_wide_n(const char *s, wchar_t *out, size_t cap) {
+    if (!s || !out || cap == 0) return false;
+    out[0] = 0;
+    if (!s[0]) return false;
+    int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, out, (int)cap);
+    if (n <= 0) {
+        n = MultiByteToWideChar(CP_ACP, 0, s, -1, out, (int)cap);
+        if (n <= 0) { out[0] = 0; return false; }
+    }
+    return out[0] != 0;
+}
+
+// ---- generic OS executable icon probe ----
+// SHGetFileInfoW / IShellItemImageFactory return the generic "application"
+// fallback icon when a protected EXE has no readable icon. Built-in slot 2
+// replaces that generic icon, so capture it once and reject results that match.
+
+static uint8_t g_generic_probe[TM_ICON_BYTES];
+static _Atomic int g_generic_probe_state = 0; // 0 = pending, 2 = ready
+static SRWLOCK g_generic_probe_lock = SRWLOCK_INIT;
+
+static bool hicon_to_icon24(HICON hi, int fallback, uint8_t *out24) {
+    if (!hi || !out24) return false;
+    uint8_t src[TM_HICON_MAX * TM_HICON_MAX * 4];
+    uint8_t tmp[TM_ICON_BYTES];
+    int sz = hicon_native_size(hi, fallback);
+    bool ok = hicon_to_straight_rgba(hi, sz, src);
+    if (!ok && sz != fallback) {
+        sz = fallback;
+        ok = hicon_to_straight_rgba(hi, sz, src);
+    }
+    if (!ok) return false;
+    icon_resample(src, sz, tmp, TM_ICON_DIM);
+    if (!icon_has_pixels(tmp, TM_ICON_DIM)) return false;
+    memcpy(out24, tmp, TM_ICON_BYTES);
+    return true;
+}
+
+static void ensure_generic_probe(void) {
+    if (atomic_load_explicit(&g_generic_probe_state, memory_order_acquire) == 2) return;
+    AcquireSRWLockExclusive(&g_generic_probe_lock);
+    if (atomic_load_explicit(&g_generic_probe_state, memory_order_relaxed) != 2) {
+        memset(g_generic_probe, 0, sizeof g_generic_probe);
+        SHFILEINFOW sfi;
+        memset(&sfi, 0, sizeof sfi);
+        if (SHGetFileInfoW(L"tm_generic_probe.exe", FILE_ATTRIBUTE_NORMAL, &sfi, sizeof sfi,
+                           SHGFI_ICON | SHGFI_LARGEICON | SHGFI_USEFILEATTRIBUTES) &&
+            sfi.hIcon) {
+            hicon_to_icon24(sfi.hIcon, 32, g_generic_probe);
+            DestroyIcon(sfi.hIcon);
+        }
+        atomic_store_explicit(&g_generic_probe_state, 2, memory_order_release);
+    }
+    ReleaseSRWLockExclusive(&g_generic_probe_lock);
+}
+
+static bool icon_is_generic_probe(const uint8_t *rgba) {
+    ensure_generic_probe();
+    bool probe_ok = false;
+    for (int i = 0; i < TM_ICON_PIXELS; i++) {
+        if (g_generic_probe[(size_t)i * 4 + 3] != 0) { probe_ok = true; break; }
+    }
+    if (!probe_ok) return false;
+    double sum = 0.0;
+    const size_t n = (size_t)TM_ICON_PIXELS * 4u;
+    for (size_t i = 0; i < n; i++) {
+        sum += fabs((double)rgba[i] - (double)g_generic_probe[i]);
+    }
+    return (sum / (double)n) < 2.0;
+}
 
 // Converts a shell-supplied 32bpp HBITMAP to a 24x24 straight RGBA8 icon.
 // Handles top-down extraction, premultiplied or straight alpha, and alpha-less
@@ -880,9 +1018,205 @@ static bool extract_via_image_factory(const wchar_t *path, int cx, int cy, int f
     return ok;
 }
 
+// Draws a shell item (EXE, shortcut, AppsFolder AUMID, ...) via
+// IShellItemImageFactory at 32x32 and rejects the generic OS fallback icon.
+static bool extract_shell_factory_checked(const wchar_t *path, uint8_t *out_rgba) {
+    uint8_t tmp[TM_ICON_BYTES];
+    if (!extract_via_image_factory(path, 32, 32, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK, tmp)) {
+        return false;
+    }
+    if (icon_is_generic_probe(tmp)) return false;
+    memcpy(out_rgba, tmp, TM_ICON_BYTES);
+    return true;
+}
+
+// shell:AppsFolder\<AUMID>: asks Windows for the exact unplated dark-mode icon
+// that Windows 11 Start / Task Manager display.
+static bool extract_aumid_icon(const wchar_t *aumid, uint8_t *out_rgba) {
+    if (!aumid || !aumid[0]) return false;
+    static const wchar_t k_prefix[] = L"shell:AppsFolder\\";
+    const size_t pl = (sizeof(k_prefix) / sizeof(k_prefix[0])) - 1u;
+    size_t al = wlen_bounded(aumid, TM_AUMID_MAX - 1);
+    wchar_t path[TM_AUMID_MAX + 64];
+    if (al == 0 || pl + al + 1u > (sizeof(path) / sizeof(path[0]))) return false;
+    memcpy(path, k_prefix, pl * sizeof(wchar_t));
+    memcpy(path + pl, aumid, (al + 1u) * sizeof(wchar_t));
+    return extract_shell_factory_checked(path, out_rgba);
+}
+
+// GetApplicationUserModelId (kernel32, Win8+): AUMID of a packaged process.
+typedef LONG (WINAPI *FnGetApplicationUserModelId)(HANDLE, UINT32 *, PWSTR);
+static _Atomic(void *) g_fn_get_aumid = NULL;
+
+static bool query_aumid(HANDLE h, wchar_t *out, size_t cap) {
+    if (!out || cap == 0) return false;
+    out[0] = 0;
+    if (!h) return false;
+    FnGetApplicationUserModelId fn = (FnGetApplicationUserModelId)load_proc_once(
+        &g_fn_get_aumid, GetModuleHandleW(L"kernel32.dll"), "GetApplicationUserModelId");
+    if (!fn) return false;
+    wchar_t buf[TM_AUMID_MAX];
+    memset(buf, 0, sizeof buf);
+    UINT32 len = (UINT32)TM_AUMID_MAX;
+    LONG rc = fn(h, &len, buf);
+    if (rc == ERROR_INSUFFICIENT_BUFFER) {
+        if (len == 0 || len > TM_AUMID_MAX) return false;
+        memset(buf, 0, sizeof buf);
+        len = (UINT32)TM_AUMID_MAX;
+        rc = fn(h, &len, buf);
+    }
+    if (rc != ERROR_SUCCESS) return false;
+    buf[TM_AUMID_MAX - 1] = 0;
+    size_t n = wlen_bounded(buf, TM_AUMID_MAX - 1);
+    if (n == 0) return false;
+    if (n >= cap) n = cap - 1;
+    memcpy(out, buf, n * sizeof(wchar_t));
+    out[n] = 0;
+    return true;
+}
+
+// Classic SHGetFileInfoW icon extraction (large 32x32 preferred, small fallback);
+// rejects the generic OS executable icon so callers can try ExtractIconExW.
+static bool extract_shell_icon(const wchar_t *path, uint8_t *out_rgba) {
+    if (!path || !path[0]) return false;
+
+    SHFILEINFOW sfi;
+    memset(&sfi, 0, sizeof sfi);
+    if (SHGetFileInfoW(path, 0, &sfi, sizeof sfi, SHGFI_ICON | SHGFI_LARGEICON) && sfi.hIcon) {
+        uint8_t tmp[TM_ICON_BYTES];
+        bool ok = hicon_to_icon24(sfi.hIcon, 32, tmp);
+        DestroyIcon(sfi.hIcon);
+        if (ok && !icon_is_generic_probe(tmp)) {
+            memcpy(out_rgba, tmp, TM_ICON_BYTES);
+            return true;
+        }
+    }
+
+    memset(&sfi, 0, sizeof sfi);
+    if (SHGetFileInfoW(path, 0, &sfi, sizeof sfi, SHGFI_ICON | SHGFI_SMALLICON) && sfi.hIcon) {
+        uint8_t tmp[TM_ICON_BYTES];
+        bool ok = hicon_to_icon24(sfi.hIcon, 16, tmp);
+        DestroyIcon(sfi.hIcon);
+        if (ok && !icon_is_generic_probe(tmp)) {
+            memcpy(out_rgba, tmp, TM_ICON_BYTES);
+            return true;
+        }
+    }
+    return false;
+}
+
+// Direct icon-resource extraction: works for protected/service EXEs
+// (msedgewebview2.exe, nvcontainer.exe, MsMpEng.exe, ...) whose shell lookup
+// returns only the generic executable icon.
+static bool extract_with_extract_icon_ex(const wchar_t *path, uint8_t *out_rgba) {
+    if (!path || !path[0]) return false;
+    HICON hLarge = NULL;
+    HICON hSmall = NULL;
+    UINT n = ExtractIconExW(path, 0, &hLarge, &hSmall, 1);
+    bool ok = false;
+    if (n > 0 && hLarge) {
+        uint8_t tmp[TM_ICON_BYTES];
+        if (hicon_to_icon24(hLarge, 32, tmp) && !icon_is_generic_probe(tmp)) {
+            memcpy(out_rgba, tmp, TM_ICON_BYTES);
+            ok = true;
+        }
+    }
+    if (!ok && n > 0 && hSmall) {
+        uint8_t tmp[TM_ICON_BYTES];
+        if (hicon_to_icon24(hSmall, 16, tmp) && !icon_is_generic_probe(tmp)) {
+            memcpy(out_rgba, tmp, TM_ICON_BYTES);
+            ok = true;
+        }
+    }
+    if (hLarge) DestroyIcon(hLarge);
+    if (hSmall) DestroyIcon(hSmall);
+    return ok;
+}
+
+typedef HRESULT (WINAPI *FnSHDefExtractIconW)(PCWSTR, int, UINT, HICON *, HICON *, UINT);
+static _Atomic(void *) g_fn_shdef_icon = NULL;
+
+static bool extract_with_shdef_icon(const wchar_t *path, uint8_t *out_rgba) {
+    if (!path || !path[0]) return false;
+    FnSHDefExtractIconW fn = (FnSHDefExtractIconW)load_proc_once(
+        &g_fn_shdef_icon, GetModuleHandleW(L"shell32.dll"), "SHDefExtractIconW");
+    if (!fn) return false;
+    HICON hLarge = NULL;
+    HRESULT hr = fn(path, 0, 0, &hLarge, NULL, (UINT)MAKELONG(16, 32));
+    if (FAILED(hr) || !hLarge) return false;
+    uint8_t tmp[TM_ICON_BYTES];
+    bool ok = hicon_to_icon24(hLarge, 32, tmp) && !icon_is_generic_probe(tmp);
+    DestroyIcon(hLarge);
+    if (!ok) return false;
+    memcpy(out_rgba, tmp, TM_ICON_BYTES);
+    return true;
+}
+
+static bool resolve_lnk_target(const wchar_t *lnk, wchar_t *out, size_t cap) {
+    if (!lnk || !lnk[0] || !out || cap == 0) return false;
+    out[0] = 0;
+    IShellLinkW *sl = NULL;
+    HRESULT hr = CoCreateInstance(&k_clsid_shell_link, NULL, CLSCTX_INPROC_SERVER,
+                                  &k_iid_shell_link_w, (void **)&sl);
+    if (FAILED(hr) || !sl) return false;
+    bool ok = false;
+    IPersistFile *pf = NULL;
+    hr = sl->lpVtbl->QueryInterface(sl, &k_iid_persist_file, (void **)&pf);
+    if (SUCCEEDED(hr) && pf) {
+        if (SUCCEEDED(pf->lpVtbl->Load(pf, lnk, STGM_READ))) {
+            wchar_t buf[1024];
+            buf[0] = 0;
+            if (SUCCEEDED(sl->lpVtbl->GetPath(sl, buf, 1024, NULL, 0)) && buf[0]) {
+                size_t n = wlen_bounded(buf, 1023);
+                if (n >= cap) n = cap - 1;
+                if (n > 0) {
+                    memcpy(out, buf, n * sizeof(wchar_t));
+                    out[n] = 0;
+                    ok = true;
+                }
+            }
+        }
+        pf->lpVtbl->Release(pf);
+    }
+    sl->lpVtbl->Release(sl);
+    return ok;
+}
+
+// ---- UWP / MSIX asset scoring ----
+// Windows 11 dark mode prefers "altform-unplated" (light glyph on transparent).
+// "lightunplated" (dark glyph for light theme) and "contrast-*" variants are
+// heavily penalized so dark logos (ChatGPT, Claude, ...) never vanish on #191919.
+
+#define TM_UWP_SCORE_REJECT (-1000000)
+
+static int score_uwp_suffix_lower(const char *suf) {
+    if (!suf || !strstr(suf, ".png")) return TM_UWP_SCORE_REJECT;
+    int s = 0;
+    bool light_unplated = strstr(suf, "lightunplated") != NULL;
+    bool unplated = !light_unplated && strstr(suf, "unplated") != NULL;
+    if (light_unplated) s -= 120;
+    else if (unplated) s += 100;
+    if (strstr(suf, "contrast")) s -= 90;
+    if (strstr(suf, "altform-dark")) s -= 15;
+    else if (strstr(suf, "altform-light")) s -= 20;
+    else if (strstr(suf, "altform-colorful")) s += 4;
+    if (strstr(suf, "targetsize-32")) s += 34;
+    else if (strstr(suf, "targetsize-24")) s += 32;
+    else if (strstr(suf, "targetsize-48")) s += 24;
+    else if (strstr(suf, "targetsize-40")) s += 14;
+    else if (strstr(suf, "targetsize-16")) s += 6;
+    else if (strstr(suf, "targetsize-56")) s += 10;
+    if (strstr(suf, "scale-100")) s += 26;
+    else if (strstr(suf, "scale-150")) s += 25;
+    else if (strstr(suf, "scale-200")) s += 22;
+    else if (strstr(suf, "scale-125")) s += 20;
+    else if (strstr(suf, "scale-400")) s += 4;
+    if (!strstr(suf, "targetsize") && !strstr(suf, "scale") && !strstr(suf, "altform")) s += 20;
+    return s + 8;
+}
+
 static int score_uwp_asset(const char *name_lower) {
-    if (!strstr(name_lower, ".png")) return -1;
-    if (strstr(name_lower, "contrast")) return -1;
+    if (!name_lower) return -1;
     if (strstr(name_lower, "wide") || strstr(name_lower, "splash") ||
         strstr(name_lower, "badge")) return -1;
     int s = 0;
@@ -891,22 +1225,9 @@ static int score_uwp_asset(const char *name_lower) {
     else if (strstr(name_lower, "smalllogo")) s += 45;
     else if (strstr(name_lower, "logo")) s += 50;
     else return -1;
-    bool light_unplated = strstr(name_lower, "lightunplated") != NULL;
-    bool unplated = strstr(name_lower, "unplated") != NULL;
-    if (light_unplated) s += 38;
-    else if (unplated) s += 42;
-    else if (strstr(name_lower, "plated")) s -= 25;
-    if (strstr(name_lower, "targetsize-32")) s += 26;
-    else if (strstr(name_lower, "targetsize-24")) s += 24;
-    else if (strstr(name_lower, "targetsize-48")) s += 16;
-    else if (strstr(name_lower, "targetsize-40")) s += 12;
-    else if (strstr(name_lower, "targetsize-16")) s += 4;
-    else if (strstr(name_lower, "scale-200")) s += 20;
-    else if (strstr(name_lower, "scale-150")) s += 16;
-    else if (strstr(name_lower, "scale-100")) s += 10;
-    else if (strstr(name_lower, "scale-400")) s += 2;
-    if (strstr(name_lower, "altform-dark")) s -= 6;
-    return s;
+    int suf = score_uwp_suffix_lower(name_lower);
+    if (suf <= TM_UWP_SCORE_REJECT / 2) return -1;
+    return s + suf;
 }
 
 static void uwp_add_asset_dir(wchar_t dirs[][TM_UWP_PATH_MAX], int *n, int max_dirs,
@@ -924,43 +1245,39 @@ static void uwp_add_asset_dir(wchar_t dirs[][TM_UWP_PATH_MAX], int *n, int max_d
     (*n)++;
 }
 
-// Builds candidate "<exe dir>\Assets", "<exe dir>\Images", "<package>\Assets"
-// and "<package>\Images" directories for a WindowsApps executable path.
+// Builds candidate "<dir>\Assets" / "<dir>\Images" directories walking up from
+// the EXE directory while inside a WindowsApps package tree (exe can live in
+// app\, app-x.y.z\, WindowsTerminal\, ... while assets sit at the package root).
 static int build_uwp_asset_dirs(const wchar_t *path, wchar_t dirs[][TM_UWP_PATH_MAX], int max_dirs) {
     int n = 0;
     if (!path || !path[0] || max_dirs <= 0) return 0;
-
-    const wchar_t *last_sep = NULL;
-    for (const wchar_t *p = path; *p; p++) {
-        if (*p == L'\\' || *p == L'/') last_sep = p;
-    }
-    if (last_sep) {
-        size_t dl = (size_t)(last_sep - path);
-        if (dl > 0) {
-            uwp_add_asset_dir(dirs, &n, max_dirs, path, dl, L"\\Assets");
-            uwp_add_asset_dir(dirs, &n, max_dirs, path, dl, L"\\Images");
-        }
-    }
-
     static const wchar_t k_wa1[] = L"\\WindowsApps\\";
     static const wchar_t k_wa2[] = L"/WindowsApps/";
-    const wchar_t *wa = find_ci_w(path, k_wa1);
-    size_t walen = sizeof(k_wa1) / sizeof(k_wa1[0]) - 1;
-    if (!wa) {
-        wa = find_ci_w(path, k_wa2);
-        walen = sizeof(k_wa2) / sizeof(k_wa2[0]) - 1;
+
+    wchar_t cur[TM_UWP_PATH_MAX];
+    size_t pl = wlen_bounded(path, TM_UWP_PATH_MAX - 1);
+    if (pl == 0) return 0;
+    memcpy(cur, path, (pl + 1) * sizeof(wchar_t));
+    wchar_t *last_sep = NULL;
+    for (wchar_t *p = cur; *p; p++) {
+        if (*p == L'\\' || *p == L'/') last_sep = p;
     }
-    if (wa) {
-        const wchar_t *pkg = wa + walen;
-        const wchar_t *p = pkg;
-        while (*p && *p != L'\\' && *p != L'/') p++;
-        if (p > pkg) {
-            size_t rl = (size_t)(p - path);
-            if (rl > 0) {
-                uwp_add_asset_dir(dirs, &n, max_dirs, path, rl, L"\\Assets");
-                uwp_add_asset_dir(dirs, &n, max_dirs, path, rl, L"\\Images");
-            }
+    if (!last_sep) return 0;
+    *last_sep = 0;
+
+    for (int depth = 0; depth < 4; depth++) {
+        if (!find_ci_w(cur, k_wa1) && !find_ci_w(cur, k_wa2)) break;
+        size_t dl = wlen_bounded(cur, TM_UWP_PATH_MAX - 1);
+        if (dl == 0) break;
+        uwp_add_asset_dir(dirs, &n, max_dirs, cur, dl, L"\\Assets");
+        uwp_add_asset_dir(dirs, &n, max_dirs, cur, dl, L"\\Images");
+        if (n >= max_dirs) break;
+        wchar_t *sep = NULL;
+        for (wchar_t *p = cur; *p; p++) {
+            if (*p == L'\\' || *p == L'/') sep = p;
         }
+        if (!sep || sep == cur) break;
+        *sep = 0;
     }
     return n;
 }
@@ -968,6 +1285,20 @@ static int build_uwp_asset_dirs(const wchar_t *path, wchar_t dirs[][TM_UWP_PATH_
 static void uwp_cand_insert(UwpAssetCand *cands, int *count, int max_cands,
                             const wchar_t *full, int score) {
     if (max_cands <= 0) return;
+    for (int i = 0; i < *count; i++) {
+        if (weq(cands[i].path, full)) {
+            if (score > cands[i].score) {
+                cands[i].score = score;
+                while (i > 0 && cands[i - 1].score < cands[i].score) {
+                    UwpAssetCand tmp = cands[i - 1];
+                    cands[i - 1] = cands[i];
+                    cands[i] = tmp;
+                    i--;
+                }
+            }
+            return;
+        }
+    }
     int n = *count;
     if (n >= max_cands) {
         if (score <= cands[max_cands - 1].score) return;
@@ -985,20 +1316,355 @@ static void uwp_cand_insert(UwpAssetCand *cands, int *count, int max_cands,
     cands[pos].score = score;
 }
 
+// ---- AppxManifest.xml parsing ----
+
+static bool xml_ci_prefix(const char *s, size_t avail, const char *lit) {
+    if (!s || !lit) return false;
+    size_t i = 0;
+    for (; lit[i]; i++) {
+        if (i >= avail) return false;
+        char a = s[i];
+        char b = lit[i];
+        if (a >= 'A' && a <= 'Z') a += 32;
+        if (b >= 'A' && b <= 'Z') b += 32;
+        if (a != b) return false;
+    }
+    return true;
+}
+
+static size_t xml_find_sub_ci(const char *xml, size_t len, size_t from, const char *needle) {
+    if (!xml || !needle || !needle[0]) return SIZE_MAX;
+    size_t nl = strlen(needle);
+    if (len < nl || from > len - nl) return SIZE_MAX;
+    for (size_t i = from; i + nl <= len; i++) {
+        if (xml_ci_prefix(xml + i, len - i, needle)) return i;
+    }
+    return SIZE_MAX;
+}
+
+// Finds attribute="value" (single or double quoted, entity-decoded) in xml[start..end).
+static bool xml_find_attr(const char *xml, size_t start, size_t end, const char *attr,
+                          char *out, size_t cap) {
+    if (!xml || !attr || !out || cap == 0) return false;
+    out[0] = 0;
+    size_t alen = strlen(attr);
+    if (alen == 0 || end <= start) return false;
+    for (size_t i = start; i + alen < end; i++) {
+        unsigned char prev = (i == 0) ? (unsigned char)' ' : (unsigned char)xml[i - 1];
+        if (!(prev == ' ' || prev == '\t' || prev == '\r' || prev == '\n' || prev == '<' || prev == '/')) continue;
+        if (!xml_ci_prefix(xml + i, end - i, attr)) continue;
+        size_t j = i + alen;
+        char c = xml[j];
+        if (!(c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '=')) continue;
+        while (j < end && (xml[j] == ' ' || xml[j] == '\t' || xml[j] == '\r' || xml[j] == '\n')) j++;
+        if (j >= end || xml[j] != '=') continue;
+        j++;
+        while (j < end && (xml[j] == ' ' || xml[j] == '\t' || xml[j] == '\r' || xml[j] == '\n')) j++;
+        if (j >= end || (xml[j] != '"' && xml[j] != '\'')) continue;
+        char q = xml[j++];
+        size_t vstart = j;
+        while (j < end && xml[j] != q) j++;
+        if (j >= end) continue;
+        size_t vlen = j - vstart;
+        size_t o = 0;
+        for (size_t k = 0; k < vlen && o + 1 < cap; k++) {
+            char ch = xml[vstart + k];
+            if (ch == '&') {
+                size_t rem = vlen - k;
+                if (rem >= 5 && xml_ci_prefix(xml + vstart + k, rem, "&amp;")) { ch = '&'; k += 4; }
+                else if (rem >= 6 && xml_ci_prefix(xml + vstart + k, rem, "&quot;")) { ch = '"'; k += 5; }
+                else if (rem >= 6 && xml_ci_prefix(xml + vstart + k, rem, "&apos;")) { ch = '\''; k += 5; }
+                else if (rem >= 4 && xml_ci_prefix(xml + vstart + k, rem, "&lt;")) { ch = '<'; k += 3; }
+                else if (rem >= 4 && xml_ci_prefix(xml + vstart + k, rem, "&gt;")) { ch = '>'; k += 3; }
+            }
+            out[o++] = ch;
+        }
+        out[o] = 0;
+        return o > 0;
+    }
+    return false;
+}
+
+static bool read_small_file(const wchar_t *path, char **out_buf, size_t *out_len) {
+    if (out_buf) *out_buf = NULL;
+    if (out_len) *out_len = 0;
+    if (!path || !out_buf || !out_len) return false;
+    HANDLE h = CreateFileW(path, GENERIC_READ,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER li;
+    if (!GetFileSizeEx(h, &li) || li.QuadPart <= 0 || li.QuadPart > 4LL * 1024LL * 1024LL) {
+        CloseHandle(h);
+        return false;
+    }
+    size_t n = (size_t)li.QuadPart;
+    char *buf = (char *)malloc(n + 1);
+    if (!buf) {
+        CloseHandle(h);
+        return false;
+    }
+    DWORD got = 0;
+    BOOL ok = ReadFile(h, buf, (DWORD)n, &got, NULL);
+    CloseHandle(h);
+    if (!ok || got == 0) {
+        free(buf);
+        return false;
+    }
+    buf[got] = 0;
+    *out_buf = buf;
+    *out_len = (size_t)got;
+    return true;
+}
+
+// Walks up from exe_path's directory (up to 4 parents while inside
+// WindowsApps) looking for AppxManifest.xml at the package root.
+static bool find_appx_manifest(const wchar_t *exe_path, wchar_t *manifest_path, size_t mcap,
+                               wchar_t *manifest_dir, size_t dcap) {
+    if (manifest_path && mcap) manifest_path[0] = 0;
+    if (manifest_dir && dcap) manifest_dir[0] = 0;
+    if (!exe_path || !exe_path[0]) return false;
+    wchar_t cur[TM_UWP_PATH_MAX];
+    size_t pl = wlen_bounded(exe_path, TM_UWP_PATH_MAX - 1);
+    if (pl == 0) return false;
+    memcpy(cur, exe_path, (pl + 1) * sizeof(wchar_t));
+    wchar_t *last_sep = NULL;
+    for (wchar_t *p = cur; *p; p++) {
+        if (*p == L'\\' || *p == L'/') last_sep = p;
+    }
+    if (!last_sep) return false;
+    *last_sep = 0;
+
+    static const wchar_t k_wa1[] = L"\\WindowsApps\\";
+    static const wchar_t k_wa2[] = L"/WindowsApps/";
+    static const wchar_t k_manifest[] = L"\\AppxManifest.xml";
+    const size_t ml = (sizeof(k_manifest) / sizeof(k_manifest[0])) - 1u;
+
+    for (int depth = 0; depth < 5; depth++) {
+        if (!find_ci_w(cur, k_wa1) && !find_ci_w(cur, k_wa2)) break;
+        size_t dl = wlen_bounded(cur, TM_UWP_PATH_MAX - 1);
+        if (dl > 0 && dl + ml < TM_UWP_PATH_MAX) {
+            wchar_t cand[TM_UWP_PATH_MAX];
+            memcpy(cand, cur, dl * sizeof(wchar_t));
+            memcpy(cand + dl, k_manifest, (ml + 1u) * sizeof(wchar_t));
+            DWORD attr = GetFileAttributesW(cand);
+            if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+                if (manifest_path && mcap) {
+                    size_t n = wlen_bounded(cand, mcap - 1);
+                    memcpy(manifest_path, cand, n * sizeof(wchar_t));
+                    manifest_path[n] = 0;
+                }
+                if (manifest_dir && dcap) {
+                    size_t n = wlen_bounded(cur, dcap - 1);
+                    memcpy(manifest_dir, cur, n * sizeof(wchar_t));
+                    manifest_dir[n] = 0;
+                }
+                return true;
+            }
+        }
+        wchar_t *sep = NULL;
+        for (wchar_t *p = cur; *p; p++) {
+            if (*p == L'\\' || *p == L'/') sep = p;
+        }
+        if (!sep || sep == cur) break;
+        *sep = 0;
+    }
+    return false;
+}
+
+// Resolves one manifest logo path (e.g. "Assets\Square44x44Logo.png") against
+// its directory: enumerates "<stem>*.png" variants via FindFirstFileW and
+// scores them (unplated > plated, targetsize-32/24 > scale-* > bare).
+static void collect_manifest_assets(const wchar_t *manifest_dir, const wchar_t *rel_value,
+                                    int base_score, UwpAssetCand *cands, int *count,
+                                    int max_cands) {
+    if (!manifest_dir || !manifest_dir[0] || !rel_value || !rel_value[0]) return;
+    wchar_t rel[512];
+    size_t rl = wlen_bounded(rel_value, 511);
+    if (rl == 0) return;
+    memcpy(rel, rel_value, rl * sizeof(wchar_t));
+    rel[rl] = 0;
+    for (wchar_t *p = rel; *p; p++) {
+        if (*p == L'/') *p = L'\\';
+    }
+    const wchar_t *rp = rel;
+    while (*rp == L'\\') rp++;
+    if (!*rp) return;
+    for (const wchar_t *p = rp; p[0] && p[1]; p++) {
+        if (p[0] == L'.' && p[1] == L'.') return; // reject traversal
+    }
+
+    size_t ml = wlen_bounded(manifest_dir, TM_UWP_PATH_MAX - 1);
+    size_t vl = wlen_bounded(rp, TM_UWP_PATH_MAX - 1);
+    if (ml == 0 || ml + 1u + vl >= TM_UWP_PATH_MAX) return;
+
+    wchar_t stem[TM_UWP_PATH_MAX];
+    memcpy(stem, manifest_dir, ml * sizeof(wchar_t));
+    stem[ml] = L'\\';
+    memcpy(stem + ml + 1u, rp, (vl + 1u) * sizeof(wchar_t));
+
+    wchar_t *bsep = NULL;
+    for (wchar_t *p = stem; *p; p++) {
+        if (*p == L'\\') bsep = p;
+    }
+    if (!bsep) return;
+    wchar_t *last_dot = NULL;
+    for (wchar_t *p = bsep + 1; *p; p++) {
+        if (*p == L'.') last_dot = p;
+    }
+    if (last_dot) *last_dot = 0;
+
+    size_t dir_len = (size_t)(bsep - stem);
+    size_t fbase_len = wlen_bounded(bsep + 1, 259);
+    if (fbase_len == 0) return;
+    size_t stem_len = dir_len + 1u + fbase_len;
+    if (stem_len + 6u >= TM_UWP_PATH_MAX) return;
+
+    wchar_t pat[TM_UWP_PATH_MAX];
+    memcpy(pat, stem, stem_len * sizeof(wchar_t));
+    memcpy(pat + stem_len, L"*.png", 6u * sizeof(wchar_t));
+
+    WIN32_FIND_DATAW fd;
+    HANDLE hf = FindFirstFileW(pat, &fd);
+    if (hf == INVALID_HANDLE_VALUE) return;
+    int guard = 0;
+    do {
+        if (++guard > 256) break;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        if (!starts_with_ci_w(fd.cFileName, bsep + 1)) continue;
+        char fname_lower[260];
+        lower_copy_ascii(fname_lower, sizeof fname_lower, fd.cFileName);
+        size_t fl = strlen(fname_lower);
+        if (fbase_len > fl) continue;
+        int sc = base_score + score_uwp_suffix_lower(fname_lower + fbase_len);
+        if (sc <= TM_UWP_SCORE_REJECT / 2) continue;
+        size_t nl = wlen_bounded(fd.cFileName, 259);
+        if (dir_len + 1u + nl >= TM_UWP_PATH_MAX) continue;
+        wchar_t cand[TM_UWP_PATH_MAX];
+        memcpy(cand, stem, dir_len * sizeof(wchar_t));
+        cand[dir_len] = L'\\';
+        memcpy(cand + dir_len + 1u, fd.cFileName, (nl + 1u) * sizeof(wchar_t));
+        uwp_cand_insert(cands, count, max_cands, cand, sc);
+    } while (FindNextFileW(hf, &fd));
+    FindClose(hf);
+}
+
+static void manifest_add_logos_from_element(const char *xml, size_t start, size_t end,
+                                            const wchar_t *manifest_dir,
+                                            UwpAssetCand *cands, int *count, int max_cands) {
+    static const struct { const char *attr; int score; } k_attrs[] = {
+        { "Square44x44Logo", 300 },
+        { "Logo", 280 },
+        { "Square150x150Logo", 240 },
+        { "SmallLogo", 200 },
+    };
+    for (size_t k = 0; k < sizeof(k_attrs) / sizeof(k_attrs[0]); k++) {
+        char val[512];
+        if (!xml_find_attr(xml, start, end, k_attrs[k].attr, val, sizeof val)) continue;
+        wchar_t wval[512];
+        if (!utf8_to_wide_n(val, wval, 512)) continue;
+        collect_manifest_assets(manifest_dir, wval, k_attrs[k].score, cands, count, max_cands);
+    }
+}
+
+static int collect_manifest_uwp_candidates(const wchar_t *exe_path, UwpAssetCand *cands,
+                                           int *count, int max_cands) {
+    wchar_t mpath[TM_UWP_PATH_MAX];
+    wchar_t mdir[TM_UWP_PATH_MAX];
+    if (!find_appx_manifest(exe_path, mpath, TM_UWP_PATH_MAX, mdir, TM_UWP_PATH_MAX)) return 0;
+    char *xml = NULL;
+    size_t len = 0;
+    if (!read_small_file(mpath, &xml, &len)) return 0;
+    int before = *count;
+
+    // Executable basename from exe_path (for matching its <Application> element).
+    wchar_t exe_base[128];
+    exe_base[0] = 0;
+    const wchar_t *bn = exe_path;
+    for (const wchar_t *p = exe_path; *p; p++) {
+        if (*p == L'\\' || *p == L'/') bn = p + 1;
+    }
+    size_t bl = wlen_bounded(bn, 127);
+    memcpy(exe_base, bn, bl * sizeof(wchar_t));
+    exe_base[bl] = 0;
+
+    // Collect <Application>...</Application> element ranges.
+    typedef struct { size_t start; size_t end; } TmXmlRange;
+    TmXmlRange apps[16];
+    int n_apps = 0;
+    for (size_t i = 0; i + 12u < len && n_apps < 16; i++) {
+        if (xml[i] != '<') continue;
+        if (!xml_ci_prefix(xml + i + 1u, len - i - 1u, "Application")) continue;
+        char c = xml[i + 12u];
+        if (!(c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '/' || c == '>')) continue;
+        size_t open_end = i;
+        while (open_end < len && xml[open_end] != '>') open_end++;
+        if (open_end >= len) break;
+        size_t range_end = len;
+        bool self_close = (open_end > i && xml[open_end - 1u] == '/');
+        if (self_close) {
+            range_end = open_end + 1u;
+        } else {
+            size_t close = xml_find_sub_ci(xml, len, open_end + 1u, "</Application");
+            size_t next_app = xml_find_sub_ci(xml, len, open_end + 1u, "<Application");
+            if (close != SIZE_MAX && (next_app == SIZE_MAX || close < next_app)) {
+                size_t ce = close;
+                while (ce < len && xml[ce] != '>') ce++;
+                range_end = ce < len ? ce + 1u : len;
+            } else if (next_app != SIZE_MAX) {
+                range_end = next_app;
+            }
+        }
+        apps[n_apps].start = i;
+        apps[n_apps].end = range_end;
+        n_apps++;
+        i = range_end - 1u;
+    }
+
+    // Pass 1: applications whose Executable matches this EXE.
+    int matched = 0;
+    for (int a = 0; a < n_apps; a++) {
+        char exe8[256];
+        if (!xml_find_attr(xml, apps[a].start, apps[a].end, "Executable", exe8, sizeof exe8)) continue;
+        wchar_t exew[256];
+        if (!utf8_to_wide_n(exe8, exew, 256)) continue;
+        const wchar_t *eb = exew;
+        for (const wchar_t *p = exew; *p; p++) {
+            if (*p == L'\\' || *p == L'/') eb = p + 1;
+        }
+        if (exe_base[0] && !weq_ci_w(eb, exe_base)) continue;
+        manifest_add_logos_from_element(xml, apps[a].start, apps[a].end, mdir, cands, count, max_cands);
+        matched++;
+    }
+    // Pass 2: no Executable match (or none declared): use every application.
+    if (matched == 0) {
+        for (int a = 0; a < n_apps; a++) {
+            manifest_add_logos_from_element(xml, apps[a].start, apps[a].end, mdir, cands, count, max_cands);
+        }
+    }
+    // Fallback for non-standard manifests: scan the whole document.
+    if (*count == before) {
+        manifest_add_logos_from_element(xml, 0, len, mdir, cands, count, max_cands);
+    }
+    free(xml);
+    return *count - before;
+}
+
 static int collect_uwp_asset_candidates(const wchar_t *exe_path, UwpAssetCand *cands,
                                         int max_cands) {
     int count = 0;
-    wchar_t dirs[4][TM_UWP_PATH_MAX];
-    int ndirs = build_uwp_asset_dirs(exe_path, dirs, 4);
+    // 1. AppxManifest.xml-driven logo variants (package root or parent dirs).
+    collect_manifest_uwp_candidates(exe_path, cands, &count, max_cands);
+    // 2. Generic Assets/Images directory scan (fallback for unusual layouts).
+    wchar_t dirs[8][TM_UWP_PATH_MAX];
+    int ndirs = build_uwp_asset_dirs(exe_path, dirs, 8);
     static const wchar_t k_png_suf[] = L"\\*.png";
     for (int d = 0; d < ndirs; d++) {
         wchar_t pat[TM_UWP_PATH_MAX];
         size_t dl = wlen_bounded(dirs[d], TM_UWP_PATH_MAX - 1);
-        if (dl + 7 > TM_UWP_PATH_MAX) continue;
+        if (dl == 0 || dl + 7u >= TM_UWP_PATH_MAX) continue;
         memcpy(pat, dirs[d], dl * sizeof(wchar_t));
-        size_t kp = 0;
-        while (k_png_suf[kp]) { pat[dl + kp] = k_png_suf[kp]; kp++; }
-        pat[dl + kp] = 0;
+        memcpy(pat + dl, k_png_suf, sizeof(k_png_suf));
         WIN32_FIND_DATAW fd;
         HANDLE hf = FindFirstFileW(pat, &fd);
         if (hf == INVALID_HANDLE_VALUE) continue;
@@ -1011,11 +1677,11 @@ static int collect_uwp_asset_candidates(const wchar_t *exe_path, UwpAssetCand *c
             int sc = score_uwp_asset(lower);
             if (sc < 0) continue;
             size_t nl = wlen_bounded(fd.cFileName, 259);
-            if (dl + 1 + nl >= TM_UWP_PATH_MAX) continue;
+            if (dl + 1u + nl >= TM_UWP_PATH_MAX) continue;
             wchar_t full[TM_UWP_PATH_MAX];
             memcpy(full, dirs[d], dl * sizeof(wchar_t));
             full[dl] = L'\\';
-            memcpy(full + dl + 1, fd.cFileName, (nl + 1) * sizeof(wchar_t));
+            memcpy(full + dl + 1u, fd.cFileName, (nl + 1u) * sizeof(wchar_t));
             uwp_cand_insert(cands, &count, max_cands, full, sc);
         } while (FindNextFileW(hf, &fd));
         FindClose(hf);
@@ -1024,8 +1690,8 @@ static int collect_uwp_asset_candidates(const wchar_t *exe_path, UwpAssetCand *c
 }
 
 static bool extract_uwp_asset_icon(const wchar_t *exe_path, uint8_t *out_rgba) {
-    UwpAssetCand cands[6];
-    int n = collect_uwp_asset_candidates(exe_path, cands, 6);
+    UwpAssetCand cands[12];
+    int n = collect_uwp_asset_candidates(exe_path, cands, 12);
     for (int i = 0; i < n; i++) {
         if (extract_via_image_factory(cands[i].path, 48, 48, SIIGBF_RESIZETOFIT, out_rgba)) {
             return true;
@@ -1034,57 +1700,71 @@ static bool extract_uwp_asset_icon(const wchar_t *exe_path, uint8_t *out_rgba) {
     return false;
 }
 
-// Classic SHGetFileInfoW icon extraction (large preferred, small fallback).
-static bool extract_shell_icon(const wchar_t *path, uint8_t *out_rgba) {
-    if (!path || !path[0]) return false;
+static bool extract_icon_rgba_core(const wchar_t *path, const wchar_t *aumid, int depth,
+                                   uint8_t *out_rgba) {
+    bool has_path = path && path[0];
 
-    // Prefer the large (typically 32x32) icon, drawn at native size and area-downsampled to 24x24.
-    SHFILEINFOW sfi;
-    memset(&sfi, 0, sizeof sfi);
-    if (SHGetFileInfoW(path, 0, &sfi, sizeof sfi, SHGFI_ICON | SHGFI_LARGEICON)) {
-        HICON hi = sfi.hIcon;
-        if (hi) {
-            uint8_t src[TM_HICON_MAX * TM_HICON_MAX * 4];
-            uint8_t tmp[TM_ICON_BYTES];
-            int sz = hicon_native_size(hi, 32);
-            bool ok = hicon_to_straight_rgba(hi, sz, src);
-            if (!ok && sz != 32) {
-                sz = 32;
-                ok = hicon_to_straight_rgba(hi, 32, src);
-            }
-            DestroyIcon(hi);
-            if (ok) {
-                icon_resample(src, sz, tmp, TM_ICON_DIM);
-                if (icon_has_pixels(tmp, TM_ICON_DIM)) {
-                    memcpy(out_rgba, tmp, TM_ICON_BYTES);
-                    return true;
-                }
-            }
+    // 1. Packaged / MSIX app: shell:AppsFolder\<AUMID> gives the exact unplated
+    //    dark-mode icon Windows 11 Task Manager shows.
+    if (aumid && aumid[0]) {
+        if (extract_aumid_icon(aumid, out_rgba)) return true;
+    }
+    if (!has_path) return false;
+
+    // 2. Direct shell:AppsFolder\AUMID path.
+    if (starts_with_ci_w(path, L"shell:AppsFolder\\")) {
+        return extract_shell_factory_checked(path, out_rgba);
+    }
+
+    // 3. Shortcuts (.lnk): shell resolves the target icon; else load target path.
+    if (has_ext_ci_w(path, L".lnk") && depth < 2) {
+        if (extract_shell_factory_checked(path, out_rgba)) return true;
+        wchar_t target[1024];
+        if (resolve_lnk_target(path, target, sizeof(target) / sizeof(target[0])) &&
+            target[0] && !weq(target, path)) {
+            if (extract_icon_rgba_core(target, NULL, depth + 1, out_rgba)) return true;
         }
     }
 
-    // Fallback: small icon (usually 16x16), bilinearly upscaled to 24x24.
-    memset(&sfi, 0, sizeof sfi);
-    if (SHGetFileInfoW(path, 0, &sfi, sizeof sfi, SHGFI_ICON | SHGFI_SMALLICON)) {
-        HICON hi = sfi.hIcon;
-        if (hi) {
-            uint8_t src[TM_HICON_MAX * TM_HICON_MAX * 4];
-            uint8_t tmp[TM_ICON_BYTES];
-            int sz = hicon_native_size(hi, 16);
-            bool ok = hicon_to_straight_rgba(hi, sz, src);
-            if (!ok && sz != 16) {
-                sz = 16;
-                ok = hicon_to_straight_rgba(hi, 16, src);
-            }
-            DestroyIcon(hi);
-            if (ok) {
-                icon_resample(src, sz, tmp, TM_ICON_DIM);
-                if (icon_has_pixels(tmp, TM_ICON_DIM)) {
-                    memcpy(out_rgba, tmp, TM_ICON_BYTES);
-                    return true;
-                }
-            }
-        }
+    // 4. Packaged app (WindowsApps): manifest-driven logo PNG assets first.
+    bool uwp = find_ci_w(path, L"\\WindowsApps\\") != NULL ||
+               find_ci_w(path, L"/WindowsApps/") != NULL;
+    if (uwp) {
+        if (extract_uwp_asset_icon(path, out_rgba)) return true;
+        if (extract_shell_factory_checked(path, out_rgba)) return true;
+    }
+
+    // 5. Win32 EXE extraction chain (generic OS fallback icon is rejected):
+    //    SHGetFileInfoW -> ExtractIconExW -> SHDefExtractIconW -> shell factory.
+    if (extract_shell_icon(path, out_rgba)) return true;
+    if (extract_with_extract_icon_ex(path, out_rgba)) return true;
+    if (extract_with_shdef_icon(path, out_rgba)) return true;
+    if (extract_shell_factory_checked(path, out_rgba)) return true;
+    return false;
+}
+
+// Convert an NT device path (\Device\HarddiskVolume3\...) into a DOS drive
+// path (C:\...) so the shell icon helpers accept it.
+static bool normalize_nt_device_path(const wchar_t *in, wchar_t *out, size_t cap) {
+    if (!in || !out || cap < 4) return false;
+    out[0] = 0;
+    if (_wcsnicmp(in, L"\\Device\\", 8) != 0) return false;
+    for (wchar_t letter = L'A'; letter <= L'Z'; letter++) {
+        wchar_t drive[3] = { letter, L':', 0 };
+        wchar_t dev[1024];
+        DWORD n = QueryDosDeviceW(drive, dev, (DWORD)(sizeof(dev) / sizeof(dev[0])));
+        if (n == 0) continue;
+        size_t dl = wlen_bounded(dev, 1023);
+        if (dl == 0) continue;
+        if (_wcsnicmp(in, dev, dl) != 0) continue;
+        const wchar_t *rest = in + dl;
+        if (*rest != L'\\' && *rest != 0) continue;
+        size_t rl = wlen_bounded(rest, 4096);
+        if (2u + rl + 1u > cap) continue;
+        out[0] = letter;
+        out[1] = L':';
+        memcpy(out + 2, rest, (rl + 1u) * sizeof(wchar_t));
+        return true;
     }
     return false;
 }
@@ -1092,28 +1772,17 @@ static bool extract_shell_icon(const wchar_t *path, uint8_t *out_rgba) {
 // Main icon extraction entry point. Runs on the tm-meta worker thread (or a
 // cache-miss caller such as startup resolution). COM is initialized for the
 // call and balanced before returning.
-static bool extract_icon_rgba(const wchar_t *path, uint8_t *out_rgba) {
-    if (!path || !path[0]) return false;
+static bool extract_icon_rgba_ex(const wchar_t *path, const wchar_t *aumid, uint8_t *out_rgba) {
+    if ((!path || !path[0]) && (!aumid || !aumid[0])) return false;
+    wchar_t norm[1024];
+    const wchar_t *use_path = path;
+    if (path && path[0] && starts_with_ci_w(path, L"\\Device\\") &&
+        normalize_nt_device_path(path, norm, sizeof(norm) / sizeof(norm[0]))) {
+        use_path = norm;
+    }
     HRESULT co = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     bool co_ok = SUCCEEDED(co);
-
-    bool uwp = find_ci_w(path, L"\\WindowsApps\\") != NULL ||
-               find_ci_w(path, L"/WindowsApps/") != NULL;
-    bool ok = false;
-    if (uwp) {
-        // Packaged apps: official transparent logo assets first, then the app's
-        // own shell item (which resolves package icons for WindowsApps exes).
-        ok = extract_uwp_asset_icon(path, out_rgba);
-        if (!ok) {
-            ok = extract_via_image_factory(path, 24, 24,
-                                           SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK, out_rgba);
-        }
-    }
-    if (!ok) ok = extract_shell_icon(path, out_rgba);
-    if (!ok) {
-        ok = extract_via_image_factory(path, 24, 24,
-                                       SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK, out_rgba);
-    }
+    bool ok = extract_icon_rgba_core(use_path, aumid, 0, out_rgba);
     if (co_ok) CoUninitialize();
     return ok;
 }
@@ -1123,7 +1792,7 @@ static bool extract_icon_rgba(const wchar_t *path, uint8_t *out_rgba) {
 // ============================================================================
 
 static uint32_t icon_find_locked(uint64_t hash) {
-    uint32_t limit = g_icon_next < TM_ICON_SLOTS ? g_icon_next : TM_ICON_SLOTS;
+    uint32_t limit = g_icon_next < TM_ICON_SERVICE ? g_icon_next : TM_ICON_SERVICE;
     for (uint32_t s = TM_ICON_FIRST_PROC; s < limit; s++) {
         if (atomic_load_explicit(&g_icon_slots[s].rev, memory_order_relaxed) != 0 &&
             g_icon_slots[s].path_hash == hash) return s;
@@ -1136,13 +1805,27 @@ static void icon_bump_lru_locked(uint32_t slot) {
     atomic_store_explicit(&g_icon_slots[slot].last_used, ck, memory_order_relaxed);
 }
 
-uint32_t tm_meta_icon_for_path(const wchar_t *path) {
-    if (!path || !path[0]) return TM_ICON_DEFAULT_EXE;
-    uint64_t hash = hash_path_w(path);
-    if (hash == 0) hash = 1;
+// Hash key for the icon slot cache. Processes with an AUMID use an AUMID-mixed
+// namespace so a path-only failure can never mask a working shell AUMID icon.
+static uint64_t hash_key_w(const wchar_t *path, const wchar_t *aumid) {
+    uint64_t h = hash_path_w(path ? path : L"");
+    if (aumid && aumid[0]) {
+        h ^= 0x9E3779B97F4A7C15ULL;
+        h *= 1099511628211ULL;
+        h ^= hash_path_w(aumid);
+        h *= 1099511628211ULL;
+    }
+    return h ? h : 1;
+}
+
+static uint32_t icon_lookup_common(const wchar_t *path, const wchar_t *aumid) {
+    bool has_path = path && path[0];
+    bool has_aumid = aumid && aumid[0];
+    if (!has_path && !has_aumid) return TM_ICON_DEFAULT_EXE;
+    uint64_t hash = hash_key_w(path, aumid);
 
     // Fast hit path: shared lock only, no disk access. Also checks the negative
-    // cache so an unextractable WindowsApps path is never rescanned.
+    // cache so an unextractable path is never rescanned.
     AcquireSRWLockShared(&g_icon_lock);
     uint32_t found = icon_find_locked(hash);
     if (found) {
@@ -1155,7 +1838,7 @@ uint32_t tm_meta_icon_for_path(const wchar_t *path) {
     if (failed_before) return TM_ICON_DEFAULT_EXE;
 
     uint8_t rgba[TM_ICON_BYTES];
-    bool extracted = extract_icon_rgba(path, rgba);
+    bool extracted = extract_icon_rgba_ex(path, aumid, rgba);
     if (extracted && !icon_has_pixels(rgba, TM_ICON_DIM)) extracted = false;
 
     uint32_t slot = 0;
@@ -1175,13 +1858,13 @@ uint32_t tm_meta_icon_for_path(const wchar_t *path) {
         ReleaseSRWLockExclusive(&g_icon_lock);
         return TM_ICON_DEFAULT_EXE;
     }
-    if (g_icon_next < TM_ICON_SLOTS) {
+    if (g_icon_next < TM_ICON_SERVICE) {
         slot = g_icon_next++;
     } else {
         // LRU eviction among dynamic slots [TM_ICON_FIRST_PROC..TM_ICON_SLOTS-1].
         slot = TM_ICON_FIRST_PROC;
         uint64_t oldest = UINT64_MAX;
-        for (uint32_t s = TM_ICON_FIRST_PROC; s < TM_ICON_SLOTS; s++) {
+        for (uint32_t s = TM_ICON_FIRST_PROC; s < TM_ICON_SERVICE; s++) {
             uint64_t lu = atomic_load_explicit(&g_icon_slots[s].last_used, memory_order_relaxed);
             if (lu < oldest) { oldest = lu; slot = s; }
         }
@@ -1201,7 +1884,26 @@ uint32_t tm_meta_icon_for_path(const wchar_t *path) {
     return slot;
 }
 
+uint32_t tm_meta_icon_for_path(const wchar_t *path) {
+    return icon_lookup_common(path, NULL);
+}
+
+uint32_t tm_meta_icon_for_aumid(const wchar_t *aumid) {
+    if (!aumid || !aumid[0]) return TM_ICON_DEFAULT_EXE;
+    return icon_lookup_common(NULL, aumid);
+}
+
+// Internal worker variant that also supplies the process's Application User
+// Model ID so packaged apps resolve via shell:AppsFolder<AUMID>.
+static uint32_t tm_meta_icon_for_path_aumid(const wchar_t *path, const wchar_t *aumid) {
+    return icon_lookup_common(path, aumid);
+}
+
 uint32_t tm_meta_icon_rev(uint32_t slot) {
+    if (tm_mock_active()) {
+        uint32_t r = tm_mock_icon_rev(slot);
+        if (r != 0) return r;
+    }
     // Slot 0 is not an icon: it returns the global monotonic icon generation.
     // The UI polls this single value instead of scanning all 200 slots.
     if (slot == 0u) return atomic_load_explicit(&g_icon_gen, memory_order_acquire);
@@ -1210,6 +1912,10 @@ uint32_t tm_meta_icon_rev(uint32_t slot) {
 }
 
 uint64_t tm_get_icon(uint32_t slot, uint8_t *out, uint64_t cap) {
+    if (tm_mock_active()) {
+        uint64_t r = tm_mock_get_icon(slot, out, cap);
+        if (r != 0) return r;
+    }
     if (slot >= TM_ICON_SLOTS) return 0;
     AcquireSRWLockShared(&g_icon_lock);
     TmIconSlot *e = &g_icon_slots[slot];
@@ -1238,29 +1944,90 @@ static TmProcMeta *meta_find_locked(uint32_t pid) {
     return NULL;
 }
 
+static bool meta_pid_alive(uint32_t pid) {
+    if (pid == 0 || pid == 4) return true;
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid);
+    if (!h) {
+        DWORD err = GetLastError();
+        if (err == ERROR_INVALID_PARAMETER) return false; // PID does not exist
+        return true; // access denied / protected: assume still alive
+    }
+    DWORD wr = WaitForSingleObject(h, 0);
+    CloseHandle(h);
+    return wr != WAIT_OBJECT_0; // signaled = process exited
+}
+
+// Rebuild the open-addressed table without victim_pid so every surviving entry
+// keeps a valid probe chain, then g_meta has at least one empty slot again.
+static void meta_reclaim_pid_locked(uint32_t victim_pid) {
+    TmProcMeta *tmp = (TmProcMeta *)calloc(TM_META_CAP, sizeof(TmProcMeta));
+    if (!tmp) return;
+    for (uint32_t i = 0; i < TM_META_CAP; i++) {
+        const TmProcMeta *src = &g_meta[i];
+        if (!src->used || src->pid == victim_pid) continue;
+        uint32_t idx = (src->pid * 2654435761u) % TM_META_CAP;
+        for (uint32_t j = 0; j < TM_META_CAP; j++) {
+            TmProcMeta *dst = &tmp[(idx + j) % TM_META_CAP];
+            if (!dst->used) {
+                *dst = *src;
+                break;
+            }
+        }
+    }
+    memcpy(g_meta, tmp, (size_t)TM_META_CAP * sizeof(TmProcMeta));
+    free(tmp);
+}
+
 static TmProcMeta *meta_insert_locked(uint32_t pid) {
     if (!g_meta) {
         g_meta = (TmProcMeta *)calloc(TM_META_CAP, sizeof(TmProcMeta));
         if (!g_meta) return NULL;
     }
     uint32_t idx = (pid * 2654435761u) % TM_META_CAP;
-    TmProcMeta *first = NULL;
     for (uint32_t i = 0; i < TM_META_CAP; i++) {
         TmProcMeta *e = &g_meta[(idx + i) % TM_META_CAP];
         if (!e->used) {
             memset(e, 0, sizeof *e);
             e->used = 1;
             e->pid = pid;
+            e->last_touch = ++g_meta_clock;
             return e;
         }
         if (e->pid == pid) return e;
-        if (!first) first = e;
     }
-    // Table full: reuse the first probed slot.
-    TmProcMeta *e = first ? first : &g_meta[idx];
+    // Table full: prefer reclaiming the oldest entry whose PID is gone; only
+    // evict a live PID if every entry belongs to a running process.
+    TmProcMeta *victim = NULL;
+    uint64_t best = UINT64_MAX;
+    for (int pass = 0; pass < 2 && !victim; pass++) {
+        for (uint32_t i = 0; i < TM_META_CAP; i++) {
+            TmProcMeta *e = &g_meta[i];
+            if (!e->used) continue;
+            if (pass == 0 && meta_pid_alive(e->pid)) continue;
+            if (!victim || e->last_touch < best) {
+                victim = e;
+                best = e->last_touch;
+            }
+        }
+    }
+    uint32_t victim_pid = victim ? victim->pid : g_meta[idx].pid;
+    if (victim_pid != pid) meta_reclaim_pid_locked(victim_pid);
+    for (uint32_t i = 0; i < TM_META_CAP; i++) {
+        TmProcMeta *e = &g_meta[(idx + i) % TM_META_CAP];
+        if (!e->used) {
+            memset(e, 0, sizeof *e);
+            e->used = 1;
+            e->pid = pid;
+            e->last_touch = ++g_meta_clock;
+            return e;
+        }
+    }
+    // Defensive fallback (allocation failed during reclaim): overwrite home.
+    TmProcMeta *e = &g_meta[idx];
     memset(e, 0, sizeof *e);
     e->used = 1;
     e->pid = pid;
+    e->last_touch = ++g_meta_clock;
     return e;
 }
 
@@ -1287,6 +2054,7 @@ static void meta_request_reset_locked(TmProcMeta *e, uint32_t pid, const char *n
     e->queued = 0;
     e->cmd_state = 0;
     e->gen++;
+    e->last_touch = ++g_meta_clock;
     e->path_w[0] = 0;
     e->path[0] = 0;
     e->cmd[0] = 0;
@@ -1305,8 +2073,8 @@ static void meta_request_reset_locked(TmProcMeta *e, uint32_t pid, const char *n
     }
 }
 
-void tm_meta_request(uint32_t pid, const wchar_t *exe_name) {
-    if (!atomic_load(&g_started)) return;
+bool tm_meta_try_request(uint32_t pid, const wchar_t *exe_name) {
+    if (!atomic_load(&g_started)) return false;
 
     if (pid == 0 || pid == 4) {
         AcquireSRWLockExclusive(&g_meta_lock);
@@ -1326,14 +2094,16 @@ void tm_meta_request(uint32_t pid, const wchar_t *exe_name) {
             copy_z(e->desc, sizeof e->desc, pid == 0 ? "System Idle Process" : "System");
             copy_z(e->pub, sizeof e->pub, "Microsoft Windows");
         }
+        bool ok = (e != NULL);
         ReleaseSRWLockExclusive(&g_meta_lock);
-        return;
+        return ok;
     }
 
     char name[128];
     w2u(exe_name ? exe_name : L"", name, sizeof name);
 
     bool signal = false;
+    bool ok = false;
     AcquireSRWLockExclusive(&g_meta_lock);
     TmProcMeta *e = meta_find_locked(pid);
     bool need = false;
@@ -1342,15 +2112,22 @@ void tm_meta_request(uint32_t pid, const wchar_t *exe_name) {
         need = true;
     } else {
         bool mismatch = (e->exe[0] && name[0] && !ascii_ieq(e->exe, name));
-        if (mismatch) need = true;                    // PID was reused by another executable
-        else if (!e->ready && !e->queued) need = true; // never queued (ring was full)
+        if (mismatch) need = true;                     // PID was reused by another executable
+        else if (e->ready || e->queued) ok = true;     // already ready or queued
+        else need = true;                              // never queued (ring was full)
     }
     if (need && e) {
         meta_request_reset_locked(e, pid, name);
-        signal = e->queued != 0;
+        ok = (e->queued != 0);
+        signal = ok;
     }
     ReleaseSRWLockExclusive(&g_meta_lock);
     if (signal && g_meta_event) SetEvent(g_meta_event);
+    return ok;
+}
+
+void tm_meta_request(uint32_t pid, const wchar_t *exe_name) {
+    (void)tm_meta_try_request(pid, exe_name);
 }
 
 static void fetch_command_line_pid(uint32_t pid, char *out, size_t cap);
@@ -1394,17 +2171,17 @@ uint32_t tm_meta_get_info(uint32_t pid, char *desc_out, size_t desc_cap,
     ReleaseSRWLockShared(&g_meta_lock);
 
     if (pid_fetch != 0) {
-        char cmd[256];
+        char cmd[1024];
         cmd[0] = 0;
         fetch_command_line_pid(pid_fetch, cmd, sizeof cmd);
         AcquireSRWLockExclusive(&g_meta_lock);
         TmProcMeta *e2 = meta_find_locked(pid_fetch);
-        if (e2 && e2->gen == fetch_gen) {
+        // Only latch cmd_state when a command line was actually retrieved so
+        // transient failures (access denied, process starting) retry later.
+        if (e2 && e2->gen == fetch_gen && cmd[0]) {
             e2->cmd_state = 1;
-            if (cmd[0]) {
-                copy_z(e2->cmd, sizeof e2->cmd, cmd);
-                copy_z(cmd_out, cmd_cap, cmd);
-            }
+            copy_z(e2->cmd, sizeof e2->cmd, cmd);
+            copy_z(cmd_out, cmd_cap, cmd);
         }
         ReleaseSRWLockExclusive(&g_meta_lock);
     }
@@ -1420,7 +2197,7 @@ void tm_meta_get_path_w(uint32_t pid, wchar_t *out, size_t cap) {
     TmProcMeta *e = meta_find_locked(pid);
     if (e && (e->path_w[0] || e->ready)) {
         if (e->path_w[0]) {
-            size_t n = wlen_bounded(e->path_w, 259);
+            size_t n = wlen_bounded(e->path_w, 519);
             if (n >= cap) n = cap - 1;
             memcpy(out, e->path_w, n * sizeof(wchar_t));
             out[n] = 0;
@@ -1442,6 +2219,20 @@ void tm_meta_get_path_w(uint32_t pid, wchar_t *out, size_t cap) {
         out[n] = 0;
     }
     CloseHandle(h);
+}
+
+void tm_meta_get_cmd_w(uint32_t pid, wchar_t *out, size_t cap) {
+    if (!out || cap == 0) return;
+    out[0] = 0;
+    if (pid == 0 || pid == 4) return;
+    char cmd[1024];
+    cmd[0] = 0;
+    AcquireSRWLockShared(&g_meta_lock);
+    TmProcMeta *e = meta_find_locked(pid);
+    if (e && e->cmd[0]) copy_z(cmd, sizeof cmd, e->cmd);
+    ReleaseSRWLockShared(&g_meta_lock);
+    if (!cmd[0]) return;
+    (void)tm_utf8_to_wstr(cmd, strlen(cmd), out, cap);
 }
 
 // ============================================================================
@@ -1671,6 +2462,8 @@ static void meta_process_item(TmQueueItem item) {
     uint32_t pid = item.pid;
     wchar_t path_w[1024];
     path_w[0] = 0;
+    wchar_t aumid[TM_AUMID_MAX];
+    aumid[0] = 0;
     bool have_path = false;
     char arch[16] = {0};
 
@@ -1682,6 +2475,9 @@ static void meta_process_item(TmQueueItem item) {
             have_path = true;
         }
         query_arch(h, arch, sizeof arch);
+        // Packaged (UWP/MSIX) processes carry an Application User Model ID;
+        // the icon worker uses it for shell:AppsFolder<AUMID> resolution.
+        query_aumid(h, aumid, TM_AUMID_MAX);
         // Command line is NOT read here: it is fetched on demand by
         // tm_meta_get_info() only when the caller passes a cmd_out buffer.
         CloseHandle(h);
@@ -1708,7 +2504,10 @@ static void meta_process_item(TmQueueItem item) {
         } else {
             query_version_info(path_w, desc, sizeof desc, pub, sizeof pub);
         }
-        icon = tm_meta_icon_for_path(path_w);
+    }
+    if (have_path || aumid[0]) {
+        icon = tm_meta_icon_for_path_aumid(have_path ? path_w : NULL,
+                                           aumid[0] ? aumid : NULL);
     }
 
     AcquireSRWLockExclusive(&g_meta_lock);
@@ -1719,7 +2518,7 @@ static void meta_process_item(TmQueueItem item) {
             if (pub[0]) copy_z(e->pub, sizeof e->pub, pub);
             if (have_path) {
                 size_t n = wlen_bounded(path_w, 1023);
-                if (n > 259) n = 259;
+                if (n > 519) n = 519;
                 memcpy(e->path_w, path_w, n * sizeof(wchar_t));
                 e->path_w[n] = 0;
                 w2u(path_w, e->path, sizeof e->path);
@@ -1740,7 +2539,7 @@ static void meta_process_item(TmQueueItem item) {
 static DWORD WINAPI meta_worker_proc(LPVOID param) {
     (void)param;
     typedef HRESULT (WINAPI *FnSetThreadDescription)(HANDLE, PCWSTR);
-    FnSetThreadDescription fn_name = (FnSetThreadDescription)GetProcAddress(
+    FnSetThreadDescription fn_name = (FnSetThreadDescription)(void *)GetProcAddress(
         GetModuleHandleW(L"kernel32.dll"), "SetThreadDescription");
     if (fn_name) fn_name(GetCurrentThread(), L"tm-meta");
 
@@ -1819,6 +2618,21 @@ void tm_meta_init(void) {
     g_icon_slots[TM_ICON_DEFAULT_EXE].path_hash = 0;
     atomic_store_explicit(&g_icon_slots[TM_ICON_DEFAULT_EXE].last_used, 0, memory_order_relaxed);
     icon_gen_bump();
+    {
+        HICON hsvc = NULL;
+        if (ExtractIconExW(L"C:\\Windows\\System32\\Taskmgr.exe", 2, &hsvc, NULL, 1) == 0 || !hsvc) {
+            ExtractIconExW(L"C:\\Windows\\System32\\filemgmt.dll", 0, &hsvc, NULL, 1);
+        }
+        if (hsvc) {
+            if (hicon_to_icon24(hsvc, 24, g_icon_slots[TM_ICON_SERVICE].px)) {
+                atomic_store_explicit(&g_icon_slots[TM_ICON_SERVICE].rev, 1u, memory_order_relaxed);
+                g_icon_slots[TM_ICON_SERVICE].path_hash = 0;
+                atomic_store_explicit(&g_icon_slots[TM_ICON_SERVICE].last_used, 0, memory_order_relaxed);
+                icon_gen_bump();
+            }
+            DestroyIcon(hsvc);
+        }
+    }
     g_icon_next = TM_ICON_FIRST_PROC;
     atomic_store(&g_lru_clock, 0);
     ReleaseSRWLockExclusive(&g_icon_lock);
@@ -1833,6 +2647,7 @@ void tm_meta_init(void) {
     g_q_head = 0;
     g_q_tail = 0;
     g_q_count = 0;
+    g_meta_clock = 0;
     ReleaseSRWLockExclusive(&g_meta_lock);
 
     atomic_store(&g_stop, false);
@@ -1858,7 +2673,7 @@ void tm_meta_stop(void) {
 
     bool exited = false;
     if (g_meta_thread) {
-        DWORD wr = WaitForSingleObject(g_meta_thread, 1000);
+        DWORD wr = WaitForSingleObject(g_meta_thread, 2000);
         exited = (wr == WAIT_OBJECT_0);
     } else {
         exited = true;
@@ -1869,5 +2684,11 @@ void tm_meta_stop(void) {
         g_meta_thread = NULL;
         g_meta_event = NULL;
         atomic_store(&g_started, 0);
+    } else {
+        // Worker is still running (e.g. a hung shell icon call). Keep g_started
+        // and both handles alive: the worker may still touch g_meta_event and
+        // g_meta, so freeing them here would be a use-after-free. A later
+        // tm_meta_init() sees g_started == 1 and returns without reinitializing
+        // the tables underneath the live worker.
     }
 }

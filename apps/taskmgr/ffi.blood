@@ -17,12 +17,12 @@ pub extern service TmHost {
 
 pub fn c_str(cat: u32, a: u32, b: u32) -> str needs { TmHost } {
     provide { std.mem.Arena } {
-        let scratch: [u8] = std.slice.new<u8>(1024u64, 0u8)
+        let scratch: [u8] = std.slice.new<u8>(2048u64, 0u8)
         let n = TmHost.get_str(cat, a, b, mut scratch)
         if n == 0u64 {
             ""
         } else {
-            let clamped = if n > 1024u64 { 1024u64 } else { n }
+            let clamped = if n > 2048u64 { 2048u64 } else { n }
             std.text.from_utf8_lossy(scratch[0u64..clamped])
         }
     }
@@ -40,6 +40,10 @@ pub fn c_hist60(cat: u32, a: u32, b: u32) -> [f32; 60] needs { TmHost } {
     let out: [f32; 60] = [0.0f32; 60]
     let _ = TmHost.get_f32s(cat, a, b, mut out)
     out
+}
+
+pub fn c_set_opt(key: u32, val: i64) needs { TmHost } {
+    TmHost.set_opt(key, val)
 }
 
 pub fn c_set_str(key: u32, s: str) needs { TmHost } {

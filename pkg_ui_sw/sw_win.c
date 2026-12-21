@@ -78,6 +78,42 @@ static bool    g_sw_tables_ready = false;
 static float   g_srgb_to_lin[256];
 static uint8_t g_lin_to_srgb[4096];
 static float   g_lin_to_srgb_f[4097];
+// GDI ClearType transfer tables (read from OS SystemParametersInfoW; default contrast 1200 = gamma 1.2).
+static float   g_ct_to_lin[256];
+static uint8_t g_lin_to_ct[4096];
+static bool    g_ct_enabled = true;
+static bool    g_ct_bgr = false;
+static float   g_ct_gamma = 1.2f;
+static float   g_mica_cov[256];
+static float   g_cmd_cov[256];
+
+void ui_gpu_refresh_cleartype(void) {
+    BOOL fs = TRUE;
+    UINT fst = 2u; // FE_FONTSMOOTHINGCLEARTYPE
+    UINT fsc = 1200u;
+    UINT fso = 1u; // FE_FONTSMOOTHINGORIENTATIONRGB
+    (void)SystemParametersInfoW(SPI_GETFONTSMOOTHING, 0u, &fs, 0u);
+    (void)SystemParametersInfoW(SPI_GETFONTSMOOTHINGTYPE, 0u, &fst, 0u);
+    (void)SystemParametersInfoW(SPI_GETFONTSMOOTHINGCONTRAST, 0u, &fsc, 0u);
+    (void)SystemParametersInfoW(SPI_GETFONTSMOOTHINGORIENTATION, 0u, &fso, 0u);
+    if (fsc < 1000u) fsc = 1000u;
+    if (fsc > 2200u) fsc = 2200u;
+    g_ct_enabled = (fs != FALSE) && (fst == 2u);
+    g_ct_bgr = (fso == 0u);
+    float gamma = (float)fsc * 0.001f;
+    g_ct_gamma = gamma;
+    float inv_g = 1.0f / gamma;
+    for (int i = 0; i < 256; i++) {
+        g_ct_to_lin[i] = powf((float)i / 255.0f, gamma);
+    }
+    for (int i = 0; i < 4096; i++) {
+        float v = powf((float)i / 4095.0f, inv_g) * 255.0f;
+        int b = (int)roundf(v);
+        if (b < 0) b = 0;
+        if (b > 255) b = 255;
+        g_lin_to_ct[i] = (uint8_t)b;
+    }
+}
 
 static inline float sw_srgb_encode_d(double v) {
     if (v <= 0.0031308) return (float)(12.92 * v);
@@ -100,6 +136,14 @@ static void sw_init_tables(void) {
         g_lin_to_srgb[i] = (uint8_t)b;
     }
     g_lin_to_srgb_f[4096] = 1.0f;
+    ui_gpu_refresh_cleartype();
+    for (int i = 0; i < 256; i++) {
+        double a = (double)i / 255.0;
+        g_mica_cov[i] = (float)pow(a, 0.62);
+        // Linear coverage matching gamma-1.8 perceptual text blend over dark opaque #191919:
+        double tgt = pow(a, 1.0 / 1.8);
+        g_cmd_cov[i] = (float)(tgt <= 0.04045 ? tgt / 12.92 : pow((tgt + 0.055) / 1.055, 2.4));
+    }
     g_sw_tables_ready = true;
 }
 
@@ -347,6 +391,31 @@ __attribute__((always_inline)) static inline void sw_blend_px_var(uint32_t *p, f
     } else {
         sw_blend_px_mica(p, d, sr, sg, sb, sa);
     }
+}
+
+// Gamma-1.2 per-channel ClearType blend over an opaque destination pixel.
+__attribute__((always_inline)) static inline void sw_blend_ct_px(
+    uint32_t *p, uint32_t d, uint8_t cr, uint8_t cg, uint8_t cb,
+    uint8_t sr, uint8_t sg, uint8_t sb, float fa
+) {
+    if (g_ct_bgr) { uint8_t tmp = cr; cr = cb; cb = tmp; }
+    float ar = ((float)cr * (1.0f / 255.0f)) * fa;
+    float ag = ((float)cg * (1.0f / 255.0f)) * fa;
+    float ab = ((float)cb * (1.0f / 255.0f)) * fa;
+    int dr = (int)((d >> 16) & 255u);
+    int dg = (int)((d >> 8) & 255u);
+    int db = (int)(d & 255u);
+    float r = g_ct_to_lin[dr] * (1.0f - ar) + g_ct_to_lin[sr] * ar;
+    float g = g_ct_to_lin[dg] * (1.0f - ag) + g_ct_to_lin[sg] * ag;
+    float b = g_ct_to_lin[db] * (1.0f - ab) + g_ct_to_lin[sb] * ab;
+    int ir = (int)(r * 4095.0f + 0.5f);
+    int ig = (int)(g * 4095.0f + 0.5f);
+    int ib = (int)(b * 4095.0f + 0.5f);
+    if (ir < 0) ir = 0; else if (ir > 4095) ir = 4095;
+    if (ig < 0) ig = 0; else if (ig > 4095) ig = 4095;
+    if (ib < 0) ib = 0; else if (ib > 4095) ib = 4095;
+    *p = (uint32_t)g_lin_to_ct[ib] | ((uint32_t)g_lin_to_ct[ig] << 8) |
+         ((uint32_t)g_lin_to_ct[ir] << 16) | 0xFF000000u;
 }
 
 __attribute__((always_inline)) static inline void sw_blend_px_pre(uint32_t *p, float sr, float sg, float sb, float sa, float inv) {
@@ -610,6 +679,76 @@ static bool sw_range_y(const UiGpu *g, float p0, float p1, int *out_lo, int *out
     return true;
 }
 
+// -----------------------------------------------------------------------------
+// DIP -> physical pixel snapping (XAML layout rounding): crisp axis-aligned edges
+// -----------------------------------------------------------------------------
+__attribute__((always_inline)) static inline int sw_floor_to_i(float x) {
+    float f = floorf(x);
+    return (int)f;
+}
+__attribute__((always_inline)) static inline int sw_ceil_to_i(float x) {
+    float f = ceilf(x);
+    return (int)f;
+}
+__attribute__((always_inline)) static inline int sw_ceil_to_i_d(double x) {
+    double f = ceil(x);
+    return (int)f;
+}
+__attribute__((always_inline)) static inline int sw_floor_to_i_d(double x) {
+    double f = floor(x);
+    return (int)f;
+}
+__attribute__((always_inline)) static inline int sw_snap_px(float v, float scale) {
+    return sw_floor_to_i(v * scale + 0.5f);
+}
+
+// Snap a stroke/border thickness in DIPs to physical pixels; hairlines stay >= 1 px.
+__attribute__((always_inline)) static inline int sw_snap_thick(float w_dip, float scale) {
+    float wp = w_dip * scale;
+    if (wp < 1.35f) return 1;
+    return sw_floor_to_i(wp + 0.5f);
+}
+
+// Snapped half-open physical pixel bounds [x0, x1) x [y0, y1) of an axis-aligned DIP rect.
+// Thin rects (< 2 DIP) keep a stable snapped thickness independent of sub-pixel phase.
+static bool sw_snap_rect(const UiGpu *g, float rx, float ry, float rw, float rh, int *ox0, int *oy0, int *ox1, int *oy1) {
+    if (!(rw > 0.0f) || !(rh > 0.0f)) return false;
+    const float s = g->scale;
+    int x0 = sw_snap_px(rx, s);
+    int y0 = sw_snap_px(ry, s);
+    int wpx = (rw < 2.0f) ? sw_snap_thick(rw, s) : (sw_snap_px(rx + rw, s) - x0);
+    int hpx = (rh < 2.0f) ? sw_snap_thick(rh, s) : (sw_snap_px(ry + rh, s) - y0);
+    if (wpx < 1) wpx = 1;
+    if (hpx < 1) hpx = 1;
+    *ox0 = x0; *oy0 = y0; *ox1 = x0 + wpx; *oy1 = y0 + hpx;
+    return true;
+}
+
+// Snapped inclusive pixel range for a flat DIP AABB clip rect (matches sw_snap_rect edges).
+static bool sw_snap_range_x(const UiGpu *g, float p0, float p1, int *out_lo, int *out_hi) {
+    int lo = sw_snap_px(p0, g->scale);
+    int hi_ex = sw_snap_px(p1, g->scale);
+    if (hi_ex <= lo) hi_ex = lo + 1;
+    if (hi_ex <= 0 || lo >= (int)g->px_w) return false;
+    if (lo < 0) lo = 0;
+    if (hi_ex > (int)g->px_w) hi_ex = (int)g->px_w;
+    *out_lo = lo;
+    *out_hi = hi_ex - 1;
+    return lo <= *out_hi;
+}
+
+static bool sw_snap_range_y(const UiGpu *g, float p0, float p1, int *out_lo, int *out_hi) {
+    int lo = sw_snap_px(p0, g->scale);
+    int hi_ex = sw_snap_px(p1, g->scale);
+    if (hi_ex <= lo) hi_ex = lo + 1;
+    if (hi_ex <= 0 || lo >= (int)g->px_h) return false;
+    if (lo < 0) lo = 0;
+    if (hi_ex > (int)g->px_h) hi_ex = (int)g->px_h;
+    *out_lo = lo;
+    *out_hi = hi_ex - 1;
+    return lo <= *out_hi;
+}
+
 static bool sw_plan_inst_clip(UiGpu *g, uint32_t flags, const float clip[4], bool clip_zero, uint32_t cn, SwClipPlan *pl) {
     pl->rounded = false;
     pl->x0 = 0; pl->y0 = (int)g->band_y0; pl->x1 = (int)g->px_w - 1; pl->y1 = (int)g->band_y1;
@@ -620,30 +759,39 @@ static bool sw_plan_inst_clip(UiGpu *g, uint32_t flags, const float clip[4], boo
         if (sw_rect_zero(&cr)) return true;
         float z = cr.rect[2], w = cr.rect[3];
         if (!(z > 0.0f && w > 0.0f && z < 1e9f && w < 1e9f)) return false;
-        int rl, rh;
-        if (!sw_range_x(g, cr.rect[0], cr.rect[0] + z, &rl, &rh)) return false;
-        if (rl > pl->x0) pl->x0 = rl;
-        if (rh < pl->x1) pl->x1 = rh;
-        if (!sw_range_y(g, cr.rect[1], cr.rect[1] + w, &rl, &rh)) return false;
-        if (rl > pl->y0) pl->y0 = rl;
-        if (rh < pl->y1) pl->y1 = rh;
-        if (pl->x0 > pl->x1 || pl->y0 > pl->y1) return false;
         float tl = (cr.radii[0] > 0.01f && cr.radii[0] < 1e9f) ? cr.radii[0] : 0.0f;
         float tr = (cr.radii[1] > 0.01f && cr.radii[1] < 1e9f) ? cr.radii[1] : 0.0f;
         float br = (cr.radii[2] > 0.01f && cr.radii[2] < 1e9f) ? cr.radii[2] : 0.0f;
         float bl = (cr.radii[3] > 0.01f && cr.radii[3] < 1e9f) ? cr.radii[3] : 0.0f;
         float maxr = fmaxf(fmaxf(tl, tr), fmaxf(br, bl));
-        if (maxr > 0.01f) { pl->rounded = true; pl->cr = cr; }
+        int rl, rh;
+        if (maxr > 0.01f) {
+            if (!sw_range_x(g, cr.rect[0], cr.rect[0] + z, &rl, &rh)) return false;
+            if (rl > pl->x0) pl->x0 = rl;
+            if (rh < pl->x1) pl->x1 = rh;
+            if (!sw_range_y(g, cr.rect[1], cr.rect[1] + w, &rl, &rh)) return false;
+            if (rl > pl->y0) pl->y0 = rl;
+            if (rh < pl->y1) pl->y1 = rh;
+            pl->rounded = true; pl->cr = cr;
+        } else {
+            if (!sw_snap_range_x(g, cr.rect[0], cr.rect[0] + z, &rl, &rh)) return false;
+            if (rl > pl->x0) pl->x0 = rl;
+            if (rh < pl->x1) pl->x1 = rh;
+            if (!sw_snap_range_y(g, cr.rect[1], cr.rect[1] + w, &rl, &rh)) return false;
+            if (rl > pl->y0) pl->y0 = rl;
+            if (rh < pl->y1) pl->y1 = rh;
+        }
+        if (pl->x0 > pl->x1 || pl->y0 > pl->y1) return false;
         return true;
     }
     if (!clip_zero) {
         float z = clip[2], w = clip[3];
         if (!(z > 0.0f && w > 0.0f)) return false;
         int rl, rh;
-        if (!sw_range_x(g, clip[0], clip[0] + z, &rl, &rh)) return false;
+        if (!sw_snap_range_x(g, clip[0], clip[0] + z, &rl, &rh)) return false;
         if (rl > pl->x0) pl->x0 = rl;
         if (rh < pl->x1) pl->x1 = rh;
-        if (!sw_range_y(g, clip[1], clip[1] + w, &rl, &rh)) return false;
+        if (!sw_snap_range_y(g, clip[1], clip[1] + w, &rl, &rh)) return false;
         if (rl > pl->y0) pl->y0 = rl;
         if (rh < pl->y1) pl->y1 = rh;
         if (pl->x0 > pl->x1 || pl->y0 > pl->y1) return false;
@@ -659,20 +807,29 @@ static bool sw_plan_clip_index(UiGpu *g, uint32_t cix, uint32_t cn, SwClipPlan *
         if (sw_rect_zero(&cr)) return true;
         float z = cr.rect[2], w = cr.rect[3];
         if (!(z > 0.0f && w > 0.0f && z < 1e9f && w < 1e9f)) return false;
-        int rl, rh;
-        if (!sw_range_x(g, cr.rect[0], cr.rect[0] + z, &rl, &rh)) return false;
-        if (rl > pl->x0) pl->x0 = rl;
-        if (rh < pl->x1) pl->x1 = rh;
-        if (!sw_range_y(g, cr.rect[1], cr.rect[1] + w, &rl, &rh)) return false;
-        if (rl > pl->y0) pl->y0 = rl;
-        if (rh < pl->y1) pl->y1 = rh;
-        if (pl->x0 > pl->x1 || pl->y0 > pl->y1) return false;
         float tl = (cr.radii[0] > 0.01f && cr.radii[0] < 1e9f) ? cr.radii[0] : 0.0f;
         float tr = (cr.radii[1] > 0.01f && cr.radii[1] < 1e9f) ? cr.radii[1] : 0.0f;
         float br = (cr.radii[2] > 0.01f && cr.radii[2] < 1e9f) ? cr.radii[2] : 0.0f;
         float bl = (cr.radii[3] > 0.01f && cr.radii[3] < 1e9f) ? cr.radii[3] : 0.0f;
         float maxr = fmaxf(fmaxf(tl, tr), fmaxf(br, bl));
-        if (maxr > 0.01f) { pl->rounded = true; pl->cr = cr; }
+        int rl, rh;
+        if (maxr > 0.01f) {
+            if (!sw_range_x(g, cr.rect[0], cr.rect[0] + z, &rl, &rh)) return false;
+            if (rl > pl->x0) pl->x0 = rl;
+            if (rh < pl->x1) pl->x1 = rh;
+            if (!sw_range_y(g, cr.rect[1], cr.rect[1] + w, &rl, &rh)) return false;
+            if (rl > pl->y0) pl->y0 = rl;
+            if (rh < pl->y1) pl->y1 = rh;
+            pl->rounded = true; pl->cr = cr;
+        } else {
+            if (!sw_snap_range_x(g, cr.rect[0], cr.rect[0] + z, &rl, &rh)) return false;
+            if (rl > pl->x0) pl->x0 = rl;
+            if (rh < pl->x1) pl->x1 = rh;
+            if (!sw_snap_range_y(g, cr.rect[1], cr.rect[1] + w, &rl, &rh)) return false;
+            if (rl > pl->y0) pl->y0 = rl;
+            if (rh < pl->y1) pl->y1 = rh;
+        }
+        if (pl->x0 > pl->x1 || pl->y0 > pl->y1) return false;
     }
     return true;
 }
@@ -719,9 +876,9 @@ static void sw_quad_parse(const QuadInst *q, SwQuadCtx *c) {
 }
 
 static void sw_draw_sharp_solid(UiGpu *g, const SwQuadCtx *qc, const SwClipPlan *plan) {
-    int x0, x1, y0, y1;
-    if (!sw_range_x(g, qc->rx, qc->rx + qc->rw, &x0, &x1)) return;
-    if (!sw_range_y(g, qc->ry, qc->ry + qc->rh, &y0, &y1)) return;
+    int sx0, sy0, sx1, sy1;
+    if (!sw_snap_rect(g, qc->rx, qc->ry, qc->rw, qc->rh, &sx0, &sy0, &sx1, &sy1)) return;
+    int x0 = sx0, x1 = sx1 - 1, y0 = sy0, y1 = sy1 - 1;
     if (x0 < plan->x0) x0 = plan->x0;
     if (x1 > plan->x1) x1 = plan->x1;
     if (y0 < plan->y0) y0 = plan->y0;
@@ -734,79 +891,53 @@ static void sw_draw_sharp_solid(UiGpu *g, const SwQuadCtx *qc, const SwClipPlan 
     for (int y = y0; y <= y1; y++) sw_blend_span_const(g, y, x0, x1 + 1, &cs, true);
 }
 
-static inline void sw_sharp_border_px(UiGpu *g, const SwQuadCtx *qc, int ix, int iy, float ptx, float pty, float K) {
-    float dx = fminf(ptx - qc->rx, qc->rx + qc->rw - ptx);
-    float dy = fminf(pty - qc->ry, qc->ry + qc->rh - pty);
-    float depth = fminf(dx, dy);
-    float ring = hl_saturate(0.5f + (qc->bw - depth) * K);
-    float bc0 = qc->ink[0] * ring, bc1 = qc->ink[1] * ring, bc2 = qc->ink[2] * ring, bc3 = qc->ink[3] * ring;
-    float fm = 1.0f - bc3;
-    if (fm < 0.0f) fm = 0.0f;
-    float sr = bc0 + qc->fill[0] * fm;
-    float sg = bc1 + qc->fill[1] * fm;
-    float sb = bc2 + qc->fill[2] * fm;
-    float sa = bc3 + qc->fill[3] * fm;
-    if (sa <= 0.0005f) return;
-    sw_blend_px_var(&g->bits[(size_t)iy * (size_t)g->px_w + ix], sr, sg, sb, sa);
-}
-
 static void sw_draw_sharp_border(UiGpu *g, const SwQuadCtx *qc, const SwClipPlan *plan) {
-    int x0, x1, y0, y1;
-    if (!sw_range_x(g, qc->rx, qc->rx + qc->rw, &x0, &x1)) return;
-    if (!sw_range_y(g, qc->ry, qc->ry + qc->rh, &y0, &y1)) return;
+    int sx0, sy0, sx1, sy1;
+    if (!sw_snap_rect(g, qc->rx, qc->ry, qc->rw, qc->rh, &sx0, &sy0, &sx1, &sy1)) return;
+    int x0 = sx0, x1 = sx1, y0 = sy0, y1 = sy1;
     if (x0 < plan->x0) x0 = plan->x0;
-    if (x1 > plan->x1) x1 = plan->x1;
+    if (x1 > plan->x1 + 1) x1 = plan->x1 + 1;
     if (y0 < plan->y0) y0 = plan->y0;
-    if (y1 > plan->y1) y1 = plan->y1;
-    if (x0 > x1 || y0 > y1) return;
-    const float K = g->scale > 1.0f ? g->scale : 1.0f;
-    const float Tp = qc->bw + 0.5f / K;
-    const float x1f = qc->rx + qc->rw, y1f = qc->ry + qc->rh;
-    SwConstSrc fill_cs;
-    bool fill_ready = false;
-    for (int iy = y0; iy <= y1; iy++) {
-        float pty = ((float)iy + 0.5f) * g->inv_ky;
-        float dy = fminf(pty - qc->ry, y1f - pty);
-        bool has_c = false;
-        int c_lo = 0, c_hi = -1;
-        if (dy >= Tp) {
-            has_c = sw_range_x(g, qc->rx + Tp, x1f - Tp, &c_lo, &c_hi);
-            if (has_c) {
-                if (c_lo < x0) c_lo = x0;
-                if (c_hi > x1) c_hi = x1;
-                if (c_lo > c_hi) has_c = false;
-            }
-        }
-        if (!has_c) {
-            for (int ix = x0; ix <= x1; ix++) {
-                float ptx = ((float)ix + 0.5f) * g->inv_kx;
-                sw_sharp_border_px(g, qc, ix, iy, ptx, pty, K);
-            }
-            continue;
-        }
-        for (int ix = x0; ix < c_lo; ix++) {
-            float ptx = ((float)ix + 0.5f) * g->inv_kx;
-            sw_sharp_border_px(g, qc, ix, iy, ptx, pty, K);
-        }
-        if (qc->fill[3] > 0.0005f) {
-            if (!fill_ready) {
-                sw_constsrc_init(&fill_cs, qc->fill[0], qc->fill[1], qc->fill[2], qc->fill[3]);
-                fill_ready = true;
-            }
-            sw_blend_span_const(g, iy, c_lo, c_hi + 1, &fill_cs, true);
-        }
-        for (int ix = c_hi + 1; ix <= x1; ix++) {
-            float ptx = ((float)ix + 0.5f) * g->inv_kx;
-            sw_sharp_border_px(g, qc, ix, iy, ptx, pty, K);
+    if (y1 > plan->y1 + 1) y1 = plan->y1 + 1;
+    if (x0 >= x1 || y0 >= y1) return;
+    if (qc->fill[3] > 0.0005f) {
+        SwConstSrc fcs;
+        sw_constsrc_init(&fcs, qc->fill[0], qc->fill[1], qc->fill[2], qc->fill[3]);
+        for (int y = y0; y < y1; y++) sw_blend_span_const(g, y, x0, x1, &fcs, true);
+    }
+    int bw = sw_snap_thick(qc->bw, g->scale);
+    SwConstSrc bcs;
+    sw_constsrc_init(&bcs, qc->ink[0], qc->ink[1], qc->ink[2], qc->ink[3]);
+    // Crisp integer border strips strictly inside the snapped rect (top, bottom, left, right).
+    int ty1 = sy0 + bw;
+    if (ty1 > sy1) ty1 = sy1;
+    int by0 = sy1 - bw;
+    if (by0 < ty1) by0 = ty1;
+    for (int y = y0; y < ty1 && y < y1; y++) sw_blend_span_const(g, y, x0, x1, &bcs, true);
+    for (int y = (by0 > y0 ? by0 : y0); y < y1; y++) sw_blend_span_const(g, y, x0, x1, &bcs, true);
+    int my0 = ty1 > y0 ? ty1 : y0;
+    int my1 = by0 < y1 ? by0 : y1;
+    if (my0 < my1) {
+        int lx1 = sx0 + bw;
+        if (lx1 > sx1) lx1 = sx1;
+        int rx0 = sx1 - bw;
+        if (rx0 < lx1) rx0 = lx1;
+        int l_clip_end = lx1 < x1 ? lx1 : x1;
+        int r_clip_start = rx0 > x0 ? rx0 : x0;
+        for (int y = my0; y < my1; y++) {
+            if (x0 < l_clip_end) sw_blend_span_const(g, y, x0, l_clip_end, &bcs, true);
+            if (r_clip_start < x1) sw_blend_span_const(g, y, r_clip_start, x1, &bcs, true);
         }
     }
 }
 
-__attribute__((always_inline)) static inline void sw_rounded_shade_m(const SwQuadCtx *qc, float K, float m, float out[4]) {
-    float fill_cov = hl_saturate(0.5f + m * K);
+// All rounded-rect math below runs in physical pixel units against the snapped outer
+// bounds: outer edges and border thickness snap to whole pixels while corners stay AA.
+__attribute__((always_inline)) static inline void sw_rounded_shade_m(const SwQuadCtx *qc, float bw, float m, float out[4]) {
+    float fill_cov = hl_saturate(0.5f + m);
     float bc[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
     if (qc->border_active) {
-        float inner_cov = hl_saturate(0.5f + (m - qc->bw) * K);
+        float inner_cov = hl_saturate(0.5f + m - bw);
         float ring = hl_saturate(fill_cov - inner_cov);
         bc[0] = qc->ink[0] * ring; bc[1] = qc->ink[1] * ring;
         bc[2] = qc->ink[2] * ring; bc[3] = qc->ink[3] * ring;
@@ -820,7 +951,7 @@ __attribute__((always_inline)) static inline void sw_rounded_shade_m(const SwQua
 }
 
 __attribute__((always_inline)) static inline void sw_rounded_corner_px_fast(
-    UiGpu *g, const SwQuadCtx *qc, float K, bool border_active, float bw,
+    UiGpu *g, const SwQuadCtx *qc, bool border_active, float bw,
     float rad, bool sq, float expp, float qx, float qy, int ix, int iy
 ) {
     float outer;
@@ -831,10 +962,10 @@ __attribute__((always_inline)) static inline void sw_rounded_corner_px_fast(
         outer = rad * powf(powf(nx, expp) + powf(ny, expp), 1.0f / expp);
     }
     float sdf = outer - rad;
-    float fill_cov = hl_saturate(0.5f - sdf * K);
+    float fill_cov = hl_saturate(0.5f - sdf);
     float sr, sg, sb, sa;
     if (border_active) {
-        float inner_cov = hl_saturate(0.5f - (sdf + bw) * K);
+        float inner_cov = hl_saturate(0.5f - (sdf + bw));
         float ring = hl_saturate(fill_cov - inner_cov);
         float bc0 = qc->ink[0] * ring, bc1 = qc->ink[1] * ring, bc2 = qc->ink[2] * ring, bc3 = qc->ink[3] * ring;
         float fm = fill_cov - bc3;
@@ -853,12 +984,9 @@ __attribute__((always_inline)) static inline void sw_rounded_corner_px_fast(
     sw_blend_px_var(&g->bits[(size_t)iy * (size_t)g->px_w + ix], sr, sg, sb, sa);
 }
 
-static inline void sw_rounded_mid_px(UiGpu *g, const SwQuadCtx *qc, int ix, int iy, float ptx, float pty, float K) {
-    float dx = fminf(ptx - qc->rx, qc->rx + qc->rw - ptx);
-    float dy = fminf(pty - qc->ry, qc->ry + qc->rh - pty);
-    float m = fminf(dx, dy);
+static inline void sw_rounded_mid_px(UiGpu *g, const SwQuadCtx *qc, float bw, int ix, int iy, float m) {
     float col[4];
-    sw_rounded_shade_m(qc, K, m, col);
+    sw_rounded_shade_m(qc, bw, m, col);
     if (col[3] <= 0.0005f) return;
     sw_blend_px_var(&g->bits[(size_t)iy * (size_t)g->px_w + ix], col[0], col[1], col[2], col[3]);
 }
@@ -877,33 +1005,22 @@ static inline float sw_corner_qpx(float rad, bool sq, float expp, float qpy, flo
     return rad * powf(v, 1.0f / expp);
 }
 
-static inline int sw_first_px_ge(const UiGpu *g, double xpt) {
-    double a = xpt * g->kx - 0.5;
-    if (a <= -2.0) return -2;
-    if (a > (double)g->px_w + 2.0) return (int)g->px_w + 2;
-    return (int)ceil(a);
-}
-
-static inline int sw_last_px_le(const UiGpu *g, double xpt) {
-    double a = xpt * g->kx - 0.5;
-    if (a <= -2.0) return -2;
-    if (a > (double)g->px_w + 2.0) return (int)g->px_w + 2;
-    return (int)floor(a);
-}
-
 static void sw_draw_rounded(UiGpu *g, const SwQuadCtx *qc, const SwClipPlan *plan) {
-    const float K = g->scale > 1.0f ? g->scale : 1.0f;
-    const float rx = qc->rx, ry = qc->ry;
-    const float x1f = rx + qc->rw, y1f = ry + qc->rh;
-    const float minhalf = fminf(qc->halfx, qc->halfy);
+    int sx0, sy0, sx1, sy1;
+    if (!sw_snap_rect(g, qc->rx, qc->ry, qc->rw, qc->rh, &sx0, &sy0, &sx1, &sy1)) return;
+    const float x0f = (float)sx0, y0f = (float)sy0, x1f = (float)sx1, y1f = (float)sy1;
+    const float halfh = 0.5f * (float)(sy1 - sy0);
+    const float minhalf = fminf(0.5f * (float)(sx1 - sx0), halfh);
     const bool squircle_flag = (qc->flags & 1u) != 0u;
     const bool border_active = qc->border_active;
-    const float bw = qc->bw;
+    int bwi = sw_snap_thick(qc->bw, g->scale);
+    const float bw = (float)bwi;
     float r4c[4], expp[4];
     bool sq[4];
     for (int i = 0; i < 4; i++) {
         float v = qc->r4[i];
         if (!(v > 0.0f)) v = 0.0f;
+        v = floorf(v * g->scale + 0.5f);
         if (v > minhalf) v = minhalf;
         r4c[i] = v;
         sq[i] = squircle_flag && v > 1.5f && v < minhalf * 0.95f;
@@ -911,26 +1028,23 @@ static void sw_draw_rounded(UiGpu *g, const SwQuadCtx *qc, const SwClipPlan *pla
         expp[i] = hl_lerp(2.7f, 2.0f, hl_smoothstep(0.55f, 0.95f, ratio));
     }
     int col_lo = plan->x0, col_hi = plan->x1;
-    int rl, rh;
-    if (!sw_range_x(g, rx - 1.0f, x1f + 1.0f, &rl, &rh)) return;
-    if (rl > col_lo) col_lo = rl;
-    if (rh < col_hi) col_hi = rh;
+    if (col_lo < sx0 - 1) col_lo = sx0 - 1;
+    if (col_hi > sx1) col_hi = sx1;
     if (col_lo > col_hi) return;
     int row_lo = plan->y0, row_hi = plan->y1;
-    if (!sw_range_y(g, ry - 1.0f, y1f + 1.0f, &rl, &rh)) return;
-    if (rl > row_lo) row_lo = rl;
-    if (rh < row_hi) row_hi = rh;
+    if (row_lo < sy0 - 1) row_lo = sy0 - 1;
+    if (row_hi > sy1) row_hi = sy1;
     if (row_lo > row_hi) return;
 
-    float T0 = border_active ? (bw + 0.5f / K) : (0.5f / K);
-    const float mm = 0.4995f / K;
+    const float T0 = border_active ? (bw + 0.5f) : 0.5f;
+    const float mm = 0.4995f;
     SwConstSrc fill_cs;
     bool fill_ready = false;
     const bool has_fill = qc->fill[3] > 0.0005f;
-    const float inv_kx = g->inv_kx, inv_ky = g->inv_ky;
 
-    int c_lo0 = 0, c_hi0 = -1;
-    bool has_c0 = sw_range_x(g, rx + T0, x1f - T0, &c_lo0, &c_hi0);
+    int c_lo0 = sx0 + (border_active ? (int)bw : 0);
+    int c_hi0 = sx1 - 1 - (border_active ? (int)bw : 0);
+    bool has_c0 = c_lo0 <= c_hi0;
     if (has_c0) {
         if (c_lo0 < col_lo) c_lo0 = col_lo;
         if (c_hi0 > col_hi) c_hi0 = col_hi;
@@ -947,9 +1061,9 @@ static void sw_draw_rounded(UiGpu *g, const SwQuadCtx *qc, const SwClipPlan *pla
             nL = le - col_lo + 1;
             for (int j = 0; j < nL; j++) {
                 int ix = col_lo + j;
-                float ptx = ((float)ix + 0.5f) * inv_kx;
+                float px = (float)ix + 0.5f;
                 float col4[4];
-                sw_rounded_shade_m(qc, K, ptx - rx, col4);
+                sw_rounded_shade_m(qc, bw, px - x0f, col4);
                 preL[j].sr = col4[0]; preL[j].sg = col4[1]; preL[j].sb = col4[2]; preL[j].sa = col4[3];
                 preL[j].inv = 1.0f - col4[3];
             }
@@ -961,9 +1075,9 @@ static void sw_draw_rounded(UiGpu *g, const SwQuadCtx *qc, const SwClipPlan *pla
             preR_lo = rs;
             for (int j = 0; j < nR; j++) {
                 int ix = rs + j;
-                float ptx = ((float)ix + 0.5f) * inv_kx;
+                float px = (float)ix + 0.5f;
                 float col4[4];
-                sw_rounded_shade_m(qc, K, x1f - ptx, col4);
+                sw_rounded_shade_m(qc, bw, x1f - px, col4);
                 preR[j].sr = col4[0]; preR[j].sg = col4[1]; preR[j].sb = col4[2]; preR[j].sa = col4[3];
                 preR[j].inv = 1.0f - col4[3];
             }
@@ -971,15 +1085,15 @@ static void sw_draw_rounded(UiGpu *g, const SwQuadCtx *qc, const SwClipPlan *pla
     }
 
     for (int iy = row_lo; iy <= row_hi; iy++) {
-        float pty = ((float)iy + 0.5f) * inv_ky;
-        float dy = fminf(pty - ry, y1f - pty);
-        bool topq = pty <= qc->cy;
+        float py = (float)iy + 0.5f;
+        float dy = fminf(py - y0f, y1f - py);
+        bool topq = py <= y0f + halfh;
         float radL = topq ? r4c[0] : r4c[3];
         float radR = topq ? r4c[1] : r4c[2];
-        bool lcorner = topq ? (pty < ry + r4c[0]) : (pty > y1f - r4c[3]);
-        bool rcorner = topq ? (pty < ry + r4c[1]) : (pty > y1f - r4c[2]);
-        int lsplit = sw_first_px_ge(g, (double)(rx + radL));
-        int rsplit = sw_last_px_le(g, (double)(x1f - radR));
+        bool lcorner = topq ? (py < y0f + r4c[0]) : (py > y1f - r4c[3]);
+        bool rcorner = topq ? (py < y0f + r4c[1]) : (py > y1f - r4c[2]);
+        int lsplit = sw_ceil_to_i(x0f + radL - 0.5f);
+        int rsplit = sw_floor_to_i(x1f - radR - 0.5f);
 
         int sp_s[4], sp_e[4], nsp = 0;
         if (lcorner) {
@@ -988,22 +1102,22 @@ static void sw_draw_rounded(UiGpu *g, const SwQuadCtx *qc, const SwClipPlan *pla
             int lc_hi = lsplit - 1;
             if (lc_hi > col_hi) lc_hi = col_hi;
             if (lc_lo <= lc_hi) {
-                float cx_c = rx + radL;
-                float dyEdge = topq ? (pty - ry) : (y1f - pty);
+                float cx_c = x0f + radL;
+                float dyEdge = topq ? (py - y0f) : (y1f - py);
                 float qpy = radL - dyEdge;
                 float qpx_out = sw_corner_qpx(radL, sq[ci], expp[ci], qpy, radL + mm);
                 float qpx_in = (radL > T0) ? sw_corner_qpx(radL, sq[ci], expp[ci], qpy, radL - T0) : 0.0f;
                 double x_out = (double)cx_c - (double)qpx_out;
-                int bs = sw_first_px_ge(g, x_out);
+                int bs = sw_ceil_to_i_d(x_out - 0.5);
                 if (bs < lc_lo) bs = lc_lo;
-                int in_s = (qpx_in > 0.0f) ? sw_first_px_ge(g, (double)cx_c - (double)qpx_in) : lc_hi + 1;
+                int in_s = (qpx_in > 0.0f) ? sw_ceil_to_i_d((double)cx_c - (double)qpx_in - 0.5) : lc_hi + 1;
                 if (in_s < lc_lo) in_s = lc_lo;
                 if (in_s > lc_hi + 1) in_s = lc_hi + 1;
                 int band_end = in_s - 1;
                 if (band_end > lc_hi) band_end = lc_hi;
                 for (int ix = bs; ix <= band_end; ix++) {
-                    float ptx = ((float)ix + 0.5f) * inv_kx;
-                    sw_rounded_corner_px_fast(g, qc, K, border_active, bw, radL, sq[ci], expp[ci], cx_c - ptx, qpy, ix, iy);
+                    float px = (float)ix + 0.5f;
+                    sw_rounded_corner_px_fast(g, qc, border_active, bw, radL, sq[ci], expp[ci], cx_c - px, qpy, ix, iy);
                 }
                 int pstart = in_s > lc_lo ? in_s : lc_lo;
                 if (has_fill && qpx_in > 0.0f && pstart <= lc_hi) {
@@ -1024,8 +1138,8 @@ static void sw_draw_rounded(UiGpu *g, const SwQuadCtx *qc, const SwClipPlan *pla
                 }
                 if (!has_c) {
                     for (int ix = mid_lo; ix <= mid_hi; ix++) {
-                        float ptx = ((float)ix + 0.5f) * inv_kx;
-                        sw_rounded_mid_px(g, qc, ix, iy, ptx, pty, K);
+                        float px = (float)ix + 0.5f;
+                        sw_rounded_mid_px(g, qc, bw, ix, iy, fminf(fminf(px - x0f, x1f - px), dy));
                     }
                 } else {
                     if (nL > 0 && mid_lo >= preL_lo && c_lo - 1 < preL_lo + nL) {
@@ -1036,8 +1150,8 @@ static void sw_draw_rounded(UiGpu *g, const SwQuadCtx *qc, const SwClipPlan *pla
                         }
                     } else {
                         for (int ix = mid_lo; ix < c_lo; ix++) {
-                            float ptx = ((float)ix + 0.5f) * inv_kx;
-                            sw_rounded_mid_px(g, qc, ix, iy, ptx, pty, K);
+                            float px = (float)ix + 0.5f;
+                            sw_rounded_mid_px(g, qc, bw, ix, iy, fminf(fminf(px - x0f, x1f - px), dy));
                         }
                     }
                     if (has_fill) { sp_s[nsp] = c_lo; sp_e[nsp] = c_hi; nsp++; }
@@ -1049,39 +1163,36 @@ static void sw_draw_rounded(UiGpu *g, const SwQuadCtx *qc, const SwClipPlan *pla
                         }
                     } else {
                         for (int ix = c_hi + 1; ix <= mid_hi; ix++) {
-                            float ptx = ((float)ix + 0.5f) * inv_kx;
-                            sw_rounded_mid_px(g, qc, ix, iy, ptx, pty, K);
+                            float px = (float)ix + 0.5f;
+                            sw_rounded_mid_px(g, qc, bw, ix, iy, fminf(fminf(px - x0f, x1f - px), dy));
                         }
                     }
                 }
             } else {
-                int c_lo = 0, c_hi = -1;
-                bool has_c = sw_range_x(g, rx + dy, x1f - dy, &c_lo, &c_hi);
-                if (has_c) {
-                    if (c_lo < mid_lo) c_lo = mid_lo;
-                    if (c_hi > mid_hi) c_hi = mid_hi;
-                    if (c_lo > c_hi) has_c = false;
-                }
-                if (!has_c) {
+                int c_lo = sw_ceil_to_i(x0f + dy - 0.5f);
+                int c_hi = sw_floor_to_i(x1f - dy - 0.5f);
+                if (c_lo < mid_lo) c_lo = mid_lo;
+                if (c_hi > mid_hi) c_hi = mid_hi;
+                if (c_lo > c_hi) {
                     for (int ix = mid_lo; ix <= mid_hi; ix++) {
-                        float ptx = ((float)ix + 0.5f) * inv_kx;
-                        sw_rounded_mid_px(g, qc, ix, iy, ptx, pty, K);
+                        float px = (float)ix + 0.5f;
+                        sw_rounded_mid_px(g, qc, bw, ix, iy, fminf(fminf(px - x0f, x1f - px), dy));
                     }
                 } else {
                     for (int ix = mid_lo; ix < c_lo; ix++) {
-                        float ptx = ((float)ix + 0.5f) * inv_kx;
-                        sw_rounded_mid_px(g, qc, ix, iy, ptx, pty, K);
+                        float px = (float)ix + 0.5f;
+                        sw_rounded_mid_px(g, qc, bw, ix, iy, fminf(fminf(px - x0f, x1f - px), dy));
                     }
                     float sh[4];
-                    sw_rounded_shade_m(qc, K, dy, sh);
+                    sw_rounded_shade_m(qc, bw, dy, sh);
                     if (sh[3] > 0.0005f) {
                         SwConstSrc tmp;
                         sw_constsrc_init(&tmp, sh[0], sh[1], sh[2], sh[3]);
                         sw_blend_span_const(g, iy, c_lo, c_hi + 1, &tmp, true);
                     }
                     for (int ix = c_hi + 1; ix <= mid_hi; ix++) {
-                        float ptx = ((float)ix + 0.5f) * inv_kx;
-                        sw_rounded_mid_px(g, qc, ix, iy, ptx, pty, K);
+                        float px = (float)ix + 0.5f;
+                        sw_rounded_mid_px(g, qc, bw, ix, iy, fminf(fminf(px - x0f, x1f - px), dy));
                     }
                 }
             }
@@ -1093,22 +1204,22 @@ static void sw_draw_rounded(UiGpu *g, const SwQuadCtx *qc, const SwClipPlan *pla
             int rc_hi = col_hi;
             if (rc_lo <= rc_hi) {
                 float cx_c = x1f - radR;
-                float dyEdge = topq ? (pty - ry) : (y1f - pty);
+                float dyEdge = topq ? (py - y0f) : (y1f - py);
                 float qpy = radR - dyEdge;
                 float qpx_out = sw_corner_qpx(radR, sq[ci], expp[ci], qpy, radR + mm);
                 float qpx_in = (radR > T0) ? sw_corner_qpx(radR, sq[ci], expp[ci], qpy, radR - T0) : 0.0f;
-                int in_e = (qpx_in > 0.0f) ? sw_last_px_le(g, (double)cx_c + (double)qpx_in) : rc_lo - 1;
+                int in_e = (qpx_in > 0.0f) ? sw_floor_to_i_d((double)cx_c + (double)qpx_in - 0.5) : rc_lo - 1;
                 if (in_e > rc_hi) in_e = rc_hi;
                 if (in_e < rc_lo - 1) in_e = rc_lo - 1;
                 int p_end = in_e < rc_hi ? in_e : rc_hi;
                 if (has_fill && qpx_in > 0.0f && p_end >= rc_lo) { sp_s[nsp] = rc_lo; sp_e[nsp] = p_end; nsp++; }
                 int band_s = in_e + 1;
                 if (band_s < rc_lo) band_s = rc_lo;
-                int out_e = sw_last_px_le(g, (double)cx_c + (double)qpx_out);
+                int out_e = sw_floor_to_i_d((double)cx_c + (double)qpx_out - 0.5);
                 if (out_e > rc_hi) out_e = rc_hi;
                 for (int ix = band_s; ix <= out_e; ix++) {
-                    float ptx = ((float)ix + 0.5f) * inv_kx;
-                    sw_rounded_corner_px_fast(g, qc, K, border_active, bw, radR, sq[ci], expp[ci], ptx - cx_c, qpy, ix, iy);
+                    float px = (float)ix + 0.5f;
+                    sw_rounded_corner_px_fast(g, qc, border_active, bw, radR, sq[ci], expp[ci], px - cx_c, qpy, ix, iy);
                 }
             }
         }
@@ -1304,6 +1415,75 @@ static void sw_draw_quad_general(UiGpu *g, const SwQuadCtx *qc, const SwClipPlan
     if (y0 < plan->y0) y0 = plan->y0;
     if (y1 > plan->y1) y1 = plan->y1;
     if (x0 > x1 || y0 > y1) return;
+    if (qc->kind == 0u && qc->fill[3] <= 0.0005f && !qc->border_active && !qc->has_shadow) return;
+    // Fast flat-middle horizontal span fill for unbordered solid/rounded quads inside a rounded clip
+    // (e.g., 1440x1270 card_bg/proc_root inside card_in with a single 8pt top-left rounded corner).
+    if (qc->kind == 0u && !qc->border_active && !qc->has_shadow && qc->fill[3] > 0.0005f) {
+        float qr = (qc->max_rad > 0.01f && qc->max_rad < 1e9f) ? qc->max_rad : 0.0f;
+        float top_r = qr, bot_r = qr;
+        float qx0f = qc->rx, qx1f = qc->rx + qc->rw, qy0f = qc->ry, qy1f = qc->ry + qc->rh;
+        float flat_y0 = qy0f + top_r + 1.0f;
+        float flat_y1 = qy1f - bot_r - 1.0f;
+        float flat_x0 = qx0f + 1.0f;
+        float flat_x1 = qx1f - 1.0f;
+        if (plan->rounded) {
+            const float cx = plan->cr.rect[0], cy = plan->cr.rect[1], cw = plan->cr.rect[2], ch = plan->cr.rect[3];
+            const float ctl = (plan->cr.radii[0] > 0.01f && plan->cr.radii[0] < 1e9f) ? plan->cr.radii[0] : 0.0f;
+            const float ctr = (plan->cr.radii[1] > 0.01f && plan->cr.radii[1] < 1e9f) ? plan->cr.radii[1] : 0.0f;
+            const float cbr = (plan->cr.radii[2] > 0.01f && plan->cr.radii[2] < 1e9f) ? plan->cr.radii[2] : 0.0f;
+            const float cbl = (plan->cr.radii[3] > 0.01f && plan->cr.radii[3] < 1e9f) ? plan->cr.radii[3] : 0.0f;
+            float cty = cy + fmaxf(ctl, ctr) + 1.0f;
+            float cby = cy + ch - fmaxf(cbl, cbr) - 1.0f;
+            if (cty > flat_y0) flat_y0 = cty;
+            if (cby < flat_y1) flat_y1 = cby;
+            if (cx + 1.0f > flat_x0) flat_x0 = cx + 1.0f;
+            if (cx + cw - 1.0f < flat_x1) flat_x1 = cx + cw - 1.0f;
+        }
+        int fy0 = (int)ceilf(flat_y0 * (float)g->ky);
+        int fy1 = (int)floorf(flat_y1 * (float)g->ky) - 1;
+        int fx0 = (int)ceilf(flat_x0 * (float)g->kx);
+        int fx1 = (int)floorf(flat_x1 * (float)g->kx) - 1;
+        if (fy0 < y0) fy0 = y0;
+        if (fy1 > y1) fy1 = y1;
+        if (fx0 < x0) fx0 = x0;
+        if (fx1 > x1) fx1 = x1;
+        if (fy1 > fy0 + 2 && fx1 > fx0 + 4) {
+            float aa = 0.5f / fmaxf(g->scale, 1.0f);
+            SwConstSrc cs;
+            sw_constsrc_init(&cs, qc->fill[0], qc->fill[1], qc->fill[2], qc->fill[3]);
+            for (int iy = y0; iy < fy0; iy++) {
+                float pty = ((float)iy + 0.5f) * g->inv_ky;
+                for (int ix = x0; ix <= x1; ix++) {
+                    float ptx = ((float)ix + 0.5f) * g->inv_kx;
+                    float cc = plan->rounded ? sw_clip_coverage(&plan->cr, ptx, pty, aa) : 1.0f;
+                    if (cc > 0.0005f) sw_quad_general_shade(g, qc, ix, iy, ptx, pty, aa, cc);
+                }
+            }
+            for (int iy = fy0; iy <= fy1; iy++) {
+                float pty = ((float)iy + 0.5f) * g->inv_ky;
+                for (int ix = x0; ix < fx0; ix++) {
+                    float ptx = ((float)ix + 0.5f) * g->inv_kx;
+                    float cc = plan->rounded ? sw_clip_coverage(&plan->cr, ptx, pty, aa) : 1.0f;
+                    if (cc > 0.0005f) sw_quad_general_shade(g, qc, ix, iy, ptx, pty, aa, cc);
+                }
+                sw_blend_span_const(g, iy, fx0, fx1 + 1, &cs, true);
+                for (int ix = fx1 + 1; ix <= x1; ix++) {
+                    float ptx = ((float)ix + 0.5f) * g->inv_kx;
+                    float cc = plan->rounded ? sw_clip_coverage(&plan->cr, ptx, pty, aa) : 1.0f;
+                    if (cc > 0.0005f) sw_quad_general_shade(g, qc, ix, iy, ptx, pty, aa, cc);
+                }
+            }
+            for (int iy = fy1 + 1; iy <= y1; iy++) {
+                float pty = ((float)iy + 0.5f) * g->inv_ky;
+                for (int ix = x0; ix <= x1; ix++) {
+                    float ptx = ((float)ix + 0.5f) * g->inv_kx;
+                    float cc = plan->rounded ? sw_clip_coverage(&plan->cr, ptx, pty, aa) : 1.0f;
+                    if (cc > 0.0005f) sw_quad_general_shade(g, qc, ix, iy, ptx, pty, aa, cc);
+                }
+            }
+            return;
+        }
+    }
     float aa = 0.5f / fmaxf(g->scale, 1.0f);
     for (int iy = y0; iy <= y1; iy++) {
         float pty = ((float)iy + 0.5f) * g->inv_ky;
@@ -1325,8 +1505,33 @@ static void sw_draw_quads(UiGpu *g, uint32_t first, uint32_t count, uint32_t cn)
         const QuadInst *q = &g->quads[qi];
         SwQuadCtx qc;
         sw_quad_parse(q, &qc);
+        if (qc.kind == 0u && qc.fill[3] <= 0.0005f && !qc.border_active && !qc.has_shadow) continue;
         SwClipPlan plan;
         if (!sw_plan_inst_clip(g, qc.flags, qc.clip_raw, qc.clip_zero, cn, &plan)) continue;
+        if (plan.rounded && !qc.has_shadow) {
+            const float cx = plan.cr.rect[0], cy = plan.cr.rect[1], cw = plan.cr.rect[2], ch = plan.cr.rect[3];
+            const float qx0 = qc.rx, qy0 = qc.ry, qx1 = qc.rx + qc.rw, qy1 = qc.ry + qc.rh;
+            const float tl = (plan.cr.radii[0] > 0.01f && plan.cr.radii[0] < 1e9f) ? plan.cr.radii[0] : 0.0f;
+            const float tr = (plan.cr.radii[1] > 0.01f && plan.cr.radii[1] < 1e9f) ? plan.cr.radii[1] : 0.0f;
+            const float br = (plan.cr.radii[2] > 0.01f && plan.cr.radii[2] < 1e9f) ? plan.cr.radii[2] : 0.0f;
+            const float bl = (plan.cr.radii[3] > 0.01f && plan.cr.radii[3] < 1e9f) ? plan.cr.radii[3] : 0.0f;
+            bool hit_corner =
+                (tl > 0.0f && qx0 < cx + tl && qy0 < cy + tl) ||
+                (tr > 0.0f && qx1 > cx + cw - tr && qy0 < cy + tr) ||
+                (br > 0.0f && qx1 > cx + cw - br && qy1 > cy + ch - br) ||
+                (bl > 0.0f && qx0 < cx + bl && qy1 > cy + ch - bl);
+            if (!hit_corner) {
+                int rl, rh;
+                if (!sw_snap_range_x(g, cx, cx + cw, &rl, &rh)) continue;
+                plan.x0 = rl; plan.x1 = rh;
+                if (!sw_snap_range_y(g, cy, cy + ch, &rl, &rh)) continue;
+                if (rl < (int)g->band_y0) rl = (int)g->band_y0;
+                if (rh > (int)g->band_y1) rh = (int)g->band_y1;
+                if (rl > rh) continue;
+                plan.y0 = rl; plan.y1 = rh;
+                plan.rounded = false;
+            }
+        }
         if (qc.kind == 0u && !plan.rounded && !qc.has_shadow) {
             if (qc.max_rad <= 0.01f) {
                 if (!qc.border_active) sw_draw_sharp_solid(g, &qc, &plan);
@@ -1748,6 +1953,36 @@ static void sw_draw_strokes(UiGpu *g, uint32_t first, uint32_t count, uint32_t c
             if (y1 > st.plan.y1) y1 = st.plan.y1;
             if (x0 > x1 || y0 > y1) continue;
             if (!st.round_cap && !st.dashed && st.feather <= 0.01f && st.s0 <= 0.0f && st.s1 >= 1.0f && !st.plan.rounded && len2 > 1e-12f) {
+                const float ink0 = st.ink[0], ink1 = st.ink[1], ink2 = st.ink[2], ink3 = st.ink[3];
+                if (fabsf(dx) < 0.01f || fabsf(dy) < 0.01f) {
+                    // Axis-aligned solid line: snap center, thickness and butt ends to crisp physical pixels.
+                    const float sc = g->scale;
+                    int wpx = sw_snap_thick(2.0f * st.hw, sc);
+                    int rx0, rx1, ry0, ry1;
+                    if (fabsf(dx) < 0.01f) {
+                        int e0 = sw_floor_to_i(p0x * sc - 0.5f * (float)wpx + 0.5f);
+                        rx0 = e0; rx1 = e0 + wpx;
+                        ry0 = sw_snap_px(fminf(p0y, p2y), sc);
+                        ry1 = sw_snap_px(fmaxf(p0y, p2y), sc);
+                    } else {
+                        int e0 = sw_floor_to_i(p0y * sc - 0.5f * (float)wpx + 0.5f);
+                        ry0 = e0; ry1 = e0 + wpx;
+                        rx0 = sw_snap_px(fminf(p0x, p2x), sc);
+                        rx1 = sw_snap_px(fmaxf(p0x, p2x), sc);
+                    }
+                    if (rx1 <= rx0) rx1 = rx0 + 1;
+                    if (ry1 <= ry0) ry1 = ry0 + 1;
+                    if (rx0 < x0) rx0 = x0;
+                    if (rx1 > x1 + 1) rx1 = x1 + 1;
+                    if (ry0 < y0) ry0 = y0;
+                    if (ry1 > y1 + 1) ry1 = y1 + 1;
+                    if (rx0 < rx1 && ry0 < ry1) {
+                        SwConstSrc cs;
+                        sw_constsrc_init(&cs, ink0, ink1, ink2, ink3);
+                        for (int yy = ry0; yy < ry1; yy++) sw_blend_span_const(g, yy, rx0, rx1, &cs, true);
+                    }
+                    continue;
+                }
                 // Fast solid butt-cap line: tight per-row slab/AA interval, constant cov along horizontal rows.
                 const float inv_kx = g->inv_kx, inv_ky = g->inv_ky;
                 const float inv_aa = 1.0f / fmaxf(st.aa, 1e-4f);
@@ -1757,61 +1992,7 @@ static void sw_draw_strokes(UiGpu *g, uint32_t first, uint32_t count, uint32_t c
                 const double Ac = -(double)dy * (double)inv_kx;
                 const double bx_t = (double)dx * ((0.5 * (double)inv_kx) - (double)p0x);
                 const double bx_c = -(double)dy * ((0.5 * (double)inv_kx) - (double)p0x);
-                const bool horiz = (dy == 0.0f);
-                const float ink0 = st.ink[0], ink1 = st.ink[1], ink2 = st.ink[2], ink3 = st.ink[3];
                 const float hw_aa = st.hw + 0.5f * st.aa;
-                if (dx == 0.0f) {
-                    int sy0 = y0, sy1 = y1;
-                    int syr0, syr1;
-                    if (sw_range_y(g, fminf(p0y, p2y), fmaxf(p0y, p2y), &syr0, &syr1)) {
-                        if (syr0 > sy0) sy0 = syr0;
-                        if (syr1 < sy1) sy1 = syr1;
-                    } else {
-                        sy0 = 1; sy1 = 0;
-                    }
-                    int sxr0, sxr1;
-                    if (sy0 <= sy1 && sw_range_x(g, p0x - R, p0x + R, &sxr0, &sxr1)) {
-                        if (sxr0 < x0) sxr0 = x0;
-                        if (sxr1 > x1) sxr1 = x1;
-                        if (sxr0 <= sxr1 && (sxr1 - sxr0 + 1) <= 12) {
-                            SwConstSrc cols[12];
-                            int cols_ix[12];
-                            int nc = 0;
-                            for (int ix = sxr0; ix <= sxr1; ix++) {
-                                float ptx = ((float)ix + 0.5f) * inv_kx;
-                                float d = fabsf(ptx - p0x);
-                                float cov = hl_saturate((hw_aa - d) * inv_aa);
-                                if (cov <= 0.002f) continue;
-                                float a = ink3 * cov;
-                                if (a <= 0.0005f) continue;
-                                cols_ix[nc] = ix;
-                                sw_constsrc_init(&cols[nc], ink0 * cov, ink1 * cov, ink2 * cov, a);
-                                if (!cols[nc].opaque) sw_constsrc_lut(&cols[nc]);
-                                nc++;
-                            }
-                            for (int iy = sy0; iy <= sy1 && nc > 0; iy++) {
-                                uint32_t *drow = g->bits + (size_t)iy * (size_t)g->px_w;
-                                for (int j = 0; j < nc; j++) {
-                                    SwConstSrc *c = &cols[j];
-                                    uint32_t *pp = &drow[cols_ix[j]];
-                                    if (c->opaque) {
-                                        *pp = c->opaque_px;
-                                    } else {
-                                        uint32_t d = *pp;
-                                        if ((d >> 24) == 255u) {
-                                            *pp = (uint32_t)c->luts[0][d & 255u] |
-                                                  ((uint32_t)c->luts[1][(d >> 8) & 255u] << 8) |
-                                                  ((uint32_t)c->luts[2][(d >> 16) & 255u] << 16) | 0xFF000000u;
-                                        } else {
-                                            *pp = sw_mica_pack_pre(c->pm_b, c->pm_g, c->pm_r, c->sa255, c->inv, d);
-                                        }
-                                    }
-                                }
-                            }
-                            continue;
-                        }
-                    }
-                }
                 for (int iy = y0; iy <= y1; iy++) {
                     double pty = ((double)iy + 0.5) * (double)inv_ky;
                     int lo = x0, hi = x1;
@@ -1819,17 +2000,6 @@ static void sw_draw_strokes(UiGpu *g, uint32_t first, uint32_t count, uint32_t c
                     if (!sw_lin_range(&lo, &hi, At, Bt, 0.0, (double)len2)) continue;
                     double Bc = (double)dx * (pty - (double)p0y) + bx_c;
                     if (!sw_lin_range(&lo, &hi, Ac, Bc, -R_len, R_len)) continue;
-                    if (horiz) {
-                        float d = fabsf((float)pty - p0y);
-                        float cov = hl_saturate((hw_aa - d) * inv_aa);
-                        if (cov <= 0.002f) continue;
-                        float a = ink3 * cov;
-                        if (a <= 0.0005f) continue;
-                        SwConstSrc cs;
-                        sw_constsrc_init(&cs, ink0 * cov, ink1 * cov, ink2 * cov, a);
-                        sw_blend_span_const(g, iy, lo, hi + 1, &cs, true);
-                        continue;
-                    }
                     float ptyf = (float)pty;
                     uint32_t *drow = g->bits + (size_t)iy * (size_t)g->px_w;
                     for (int ix = lo; ix <= hi; ix++) {
@@ -2176,6 +2346,8 @@ static SwGlyphLut *sw_glyph_lut_get(UiGpu *g, const uint16_t h[4], uint32_t pol,
 
 static void sw_draw_glyphs(UiGpu *g, uint32_t first, uint32_t count, const uint8_t *atlas, uint32_t cn) {
     if (!atlas || count == 0u) return;
+    const uint8_t *atlas_rgb = g_ct_enabled ? ui_text_active_atlas_rgb() : NULL;
+    const int ct_y_min = (int)(103.333f * g->scale + 0.5f);
     const float aa_clip = 0.5f / fmaxf(g->scale, 1.0f);
     uint32_t end = first + count;
     for (uint32_t gi = first; gi < end; gi++) {
@@ -2190,6 +2362,13 @@ static void sw_draw_glyphs(UiGpu *g, uint32_t first, uint32_t count, const uint8
         float lin[4] = { sw_f16_to_f32(hcol[0]), sw_f16_to_f32(hcol[1]), sw_f16_to_f32(hcol[2]), sw_f16_to_f32(hcol[3]) };
         float szx = szv[0], szy = szv[1];
         if (!(szx > 0.0f) || !(szy > 0.0f)) continue;
+        float fa = fmaxf(lin[3], 0.0f);
+        int sr = 0, sg = 0, sb = 0;
+        if (fa > 0.0f) {
+            sr = (int)sw_lin_to_srgb_byte(lin[0] / fa);
+            sg = (int)sw_lin_to_srgb_byte(lin[1] / fa);
+            sb = (int)sw_lin_to_srgb_byte(lin[2] / fa);
+        }
         float px0f = (float)sw_floor_i(pos0), py0f = (float)sw_floor_i(pos1);
         float frac_x = pos0 - px0f, frac_y = pos1 - py0f;
         int grow_x = frac_x > 0.0f ? 1 : 0;
@@ -2215,17 +2394,25 @@ static void sw_draw_glyphs(UiGpu *g, uint32_t first, uint32_t count, const uint8
             if (!sw_rect_zero(&cr)) {
                 float z = cr.rect[2], w = cr.rect[3];
                 if (!(z > 0.0f && w > 0.0f && z < 1e9f && w < 1e9f)) continue;
-                int rl, rh;
-                if (!sw_range_x(g, cr.rect[0], cr.rect[0] + z, &rl, &rh)) continue;
-                cx0 = rl; cx1 = rh;
-                if (!sw_range_y(g, cr.rect[1], cr.rect[1] + w, &rl, &rh)) continue;
-                cy0 = rl; cy1 = rh;
                 float tl = (cr.radii[0] > 0.01f && cr.radii[0] < 1e9f) ? cr.radii[0] : 0.0f;
                 float tr = (cr.radii[1] > 0.01f && cr.radii[1] < 1e9f) ? cr.radii[1] : 0.0f;
                 float br = (cr.radii[2] > 0.01f && cr.radii[2] < 1e9f) ? cr.radii[2] : 0.0f;
                 float bl = (cr.radii[3] > 0.01f && cr.radii[3] < 1e9f) ? cr.radii[3] : 0.0f;
                 float maxr = fmaxf(fmaxf(tl, tr), fmaxf(br, bl));
-                mode = (maxr > 0.01f) ? 2 : 1;
+                int rl, rh;
+                if (maxr > 0.01f) {
+                    if (!sw_range_x(g, cr.rect[0], cr.rect[0] + z, &rl, &rh)) continue;
+                    cx0 = rl; cx1 = rh;
+                    if (!sw_range_y(g, cr.rect[1], cr.rect[1] + w, &rl, &rh)) continue;
+                    cy0 = rl; cy1 = rh;
+                    mode = 2;
+                } else {
+                    if (!sw_snap_range_x(g, cr.rect[0], cr.rect[0] + z, &rl, &rh)) continue;
+                    cx0 = rl; cx1 = rh;
+                    if (!sw_snap_range_y(g, cr.rect[1], cr.rect[1] + w, &rl, &rh)) continue;
+                    cy0 = rl; cy1 = rh;
+                    mode = 1;
+                }
             }
         }
         int bx0 = ix0, bx1 = ix1 - 1, by0 = iy0, by1 = iy1 - 1;
@@ -2243,16 +2430,44 @@ static void sw_draw_glyphs(UiGpu *g, uint32_t first, uint32_t count, const uint8
         }
         if (bx0 > bx1 || by0 > by1) continue;
         SwGlyphLut *lut = sw_glyph_lut_get(g, hcol, pol, lin);
+        float lum_fast = hl_saturate((lin[0] * 0.2126f + lin[1] * 0.7152f + lin[2] * 0.0722f) / fmaxf(fa, 1e-6f));
         if (lut && mode != 2 && feather == 0u && frac_x == 0.0f && frac_y == 0.0f && ex >= 0 && ey >= 0 && ex + iw <= 1024 && ey + ih <= 1024) {
             for (int iy = by0; iy <= by1; iy++) {
                 int jy = iy - iy0;
                 const uint8_t *rowp = atlas + (size_t)(ey + jy) * 1024u + (size_t)ex;
+                const uint8_t *rowc = (atlas_rgb && iy >= ct_y_min)
+                    ? atlas_rgb + ((size_t)(ey + jy) * 1024u + (size_t)ex) * 3u : NULL;
                 uint32_t *drow = g->bits + (size_t)iy * (size_t)g->px_w;
                 for (int ix = bx0; ix <= bx1; ix++) {
                     int jx = ix - ix0;
+                    if (rowc) {
+                        uint32_t d = drow[ix];
+                        if ((d >> 24) == 255u && fa > 0.0f) {
+                            const uint8_t *c = rowc + (size_t)jx * 3u;
+                            uint8_t cr = c[0], cg = c[1], cb = c[2];
+                            if ((cr | cg | cb) == 0u) continue;
+                            sw_blend_ct_px(&drow[ix], d, cr, cg, cb, (uint8_t)sr, (uint8_t)sg, (uint8_t)sb, fa);
+                            continue;
+                        }
+                    }
                     uint8_t cov = rowp[jx];
-                    if (!lut->keep[cov]) continue;
-                    sw_blend_px_pre(&drow[ix], lut->pr[cov], lut->pg[cov], lut->pb[cov], lut->pa[cov], lut->inv[cov]);
+                    if (cov == 0u) continue;
+                    uint32_t dcur = drow[ix];
+                    if ((dcur >> 24) < 255u) {
+                        float ma = g_mica_cov[cov] * fa;
+                        if (ma > 0.002f) {
+                            float inva_src = 1.0f / fmaxf(fa, 1e-6f);
+                            sw_blend_px_mica(&drow[ix], dcur, lin[0] * inva_src * ma, lin[1] * inva_src * ma, lin[2] * inva_src * ma, ma);
+                        }
+                    } else if (iy < ct_y_min && lum_fast > 0.25f) {
+                        float ca = g_cmd_cov[cov] * fa;
+                        if (ca > 0.002f) {
+                            float inva_src = 1.0f / fmaxf(fa, 1e-6f);
+                            sw_blend_px_pre(&drow[ix], lin[0] * inva_src * ca, lin[1] * inva_src * ca, lin[2] * inva_src * ca, ca, 1.0f - ca);
+                        }
+                    } else if (lut->keep[cov]) {
+                        sw_blend_px_pre(&drow[ix], lut->pr[cov], lut->pg[cov], lut->pb[cov], lut->pa[cov], lut->inv[cov]);
+                    }
                 }
             }
             continue;
@@ -2275,6 +2490,39 @@ static void sw_draw_glyphs(UiGpu *g, uint32_t first, uint32_t count, const uint8
                     coverage_scale *= hl_saturate(edge * (64.0f / (float)feather));
                 }
                 int jx = ix - ix0;
+                if (atlas_rgb && iy >= ct_y_min) {
+                    float fr = 0.0f, fg = 0.0f, fb = 0.0f;
+                    if (frac_x == 0.0f && frac_y == 0.0f) {
+                        int ax = ex + jx, ay = ey + jy;
+                        sw_atlas_clamp(&ax, &ay);
+                        const uint8_t *c = atlas_rgb + ((size_t)ay * 1024u + (size_t)ax) * 3u;
+                        fr = (float)c[0] / 255.0f; fg = (float)c[1] / 255.0f; fb = (float)c[2] / 255.0f;
+                    } else {
+                        float cellx = (float)jx + 0.5f;
+                        bool here_x = cellx <= szx, here_y = celly <= szy;
+                        bool back_x = cellx >= 1.0f, back_y = celly >= 1.0f;
+                        float r00 = 0.0f, r10 = 0.0f, r01 = 0.0f, r11 = 0.0f;
+                        float g00 = 0.0f, g10 = 0.0f, g01 = 0.0f, g11 = 0.0f;
+                        float b00 = 0.0f, b10 = 0.0f, b01 = 0.0f, b11 = 0.0f;
+                        if (here_x && here_y) { int ax = ex + jx, ay = ey + jy; sw_atlas_clamp(&ax, &ay); const uint8_t *c = atlas_rgb + ((size_t)ay * 1024u + (size_t)ax) * 3u; r00 = (float)c[0] / 255.0f; g00 = (float)c[1] / 255.0f; b00 = (float)c[2] / 255.0f; }
+                        if (back_x && here_y) { int ax = ex + jx - 1, ay = ey + jy; sw_atlas_clamp(&ax, &ay); const uint8_t *c = atlas_rgb + ((size_t)ay * 1024u + (size_t)ax) * 3u; r10 = (float)c[0] / 255.0f; g10 = (float)c[1] / 255.0f; b10 = (float)c[2] / 255.0f; }
+                        if (here_x && back_y) { int ax = ex + jx, ay = ey + jy - 1; sw_atlas_clamp(&ax, &ay); const uint8_t *c = atlas_rgb + ((size_t)ay * 1024u + (size_t)ax) * 3u; r01 = (float)c[0] / 255.0f; g01 = (float)c[1] / 255.0f; b01 = (float)c[2] / 255.0f; }
+                        if (back_x && back_y) { int ax = ex + jx - 1, ay = ey + jy - 1; sw_atlas_clamp(&ax, &ay); const uint8_t *c = atlas_rgb + ((size_t)ay * 1024u + (size_t)ax) * 3u; r11 = (float)c[0] / 255.0f; g11 = (float)c[1] / 255.0f; b11 = (float)c[2] / 255.0f; }
+                        fr = hl_lerp(hl_lerp(r00, r10, frac_x), hl_lerp(r01, r11, frac_x), frac_y);
+                        fg = hl_lerp(hl_lerp(g00, g10, frac_x), hl_lerp(g01, g11, frac_x), frac_y);
+                        fb = hl_lerp(hl_lerp(b00, b10, frac_x), hl_lerp(b01, b11, frac_x), frac_y);
+                    }
+                    fr *= coverage_scale; fg *= coverage_scale; fb *= coverage_scale;
+                    if (fr <= 0.0f && fg <= 0.0f && fb <= 0.0f) continue;
+                    uint32_t d = g->bits[(size_t)iy * (size_t)g->px_w + ix];
+                    if ((d >> 24) == 255u && fa > 0.0f) {
+                        uint8_t cr8 = (uint8_t)(fr * 255.0f + 0.5f);
+                        uint8_t cg8 = (uint8_t)(fg * 255.0f + 0.5f);
+                        uint8_t cb8 = (uint8_t)(fb * 255.0f + 0.5f);
+                        sw_blend_ct_px(&g->bits[(size_t)iy * (size_t)g->px_w + ix], d, cr8, cg8, cb8, (uint8_t)sr, (uint8_t)sg, (uint8_t)sb, fa);
+                        continue;
+                    }
+                }
                 float cov;
                 if (frac_x == 0.0f && frac_y == 0.0f) {
                     int ax = ex + jx, ay = ey + jy;
@@ -2294,9 +2542,19 @@ static void sw_draw_glyphs(UiGpu *g, uint32_t first, uint32_t count, const uint8
                 if (cov <= 0.002f) continue;
                 float alpha = fmaxf(lin[3], 1e-6f);
                 float lum = hl_saturate((lin[0] / alpha) * 0.2126f + (lin[1] / alpha) * 0.7152f + (lin[2] / alpha) * 0.0722f);
-                float boosted = sw_txb_text_coverage(cov, lum, pol) * coverage_scale;
-                if (boosted <= 0.002f) continue;
-                sw_blend_px_var(&g->bits[(size_t)iy * (size_t)g->px_w + ix], lin[0] * boosted, lin[1] * boosted, lin[2] * boosted, lin[3] * boosted);
+                uint32_t *dp = &g->bits[(size_t)iy * (size_t)g->px_w + ix];
+                uint32_t dv = *dp;
+                if ((dv >> 24) < 255u) {
+                    int ci = (int)(cov * 255.0f + 0.5f);
+                    if (ci < 0) ci = 0; else if (ci > 255) ci = 255;
+                    float ma = g_mica_cov[ci] * coverage_scale * alpha;
+                    if (ma > 0.002f) sw_blend_px_mica(dp, dv, (lin[0] / alpha) * ma, (lin[1] / alpha) * ma, (lin[2] / alpha) * ma, ma);
+                } else {
+                    float boosted = (iy < ct_y_min && lum > 0.25f)
+                        ? (g_cmd_cov[(int)(fminf(fmaxf(cov * 255.0f + 0.5f, 0.0f), 255.0f))] * coverage_scale)
+                        : (sw_txb_text_coverage(cov, lum, pol) * coverage_scale);
+                    if (boosted > 0.002f) sw_blend_px_var(dp, lin[0] * boosted, lin[1] * boosted, lin[2] * boosted, lin[3] * boosted);
+                }
             }
         }
     }
@@ -2417,6 +2675,23 @@ static void sw_destroy_surface(UiGpu *g) {
     g->owns_bits = false;
 }
 
+static void sw_restore_surface_bits(UiGpu *g, uint32_t *old_copy, uint32_t old_w, uint32_t old_h) {
+    if (!g->bits) {
+        free(old_copy);
+        return;
+    }
+    size_t total = (size_t)g->px_w * (size_t)g->px_h;
+    memset(g->bits, 0, total * 4u);
+    if (old_copy && old_w > 0u && old_h > 0u) {
+        uint32_t cw = old_w < g->px_w ? old_w : g->px_w;
+        uint32_t ch = old_h < g->px_h ? old_h : g->px_h;
+        for (uint32_t y = 0u; y < ch; y++) {
+            memcpy(g->bits + (size_t)y * g->px_w, old_copy + (size_t)y * old_w, (size_t)cw * 4u);
+        }
+    }
+    free(old_copy);
+}
+
 static bool sw_configure_surface(UiGpu *g) {
     uint32_t pw = (uint32_t)lroundf((float)g->width_pt * g->scale);
     uint32_t ph = (uint32_t)lroundf((float)g->height_pt * g->scale);
@@ -2425,6 +2700,16 @@ static bool sw_configure_surface(UiGpu *g) {
     if (pw > SW_MAX_IMAGE_DIM) pw = SW_MAX_IMAGE_DIM;
     if (ph > SW_MAX_IMAGE_DIM) ph = SW_MAX_IMAGE_DIM;
     if (g->bits && g->px_w == pw && g->px_h == ph) return true;
+    uint32_t old_w = g->bits ? g->px_w : 0u;
+    uint32_t old_h = g->bits ? g->px_h : 0u;
+    uint32_t *old_copy = NULL;
+    if (old_w > 0u && old_h > 0u && old_w <= SW_MAX_IMAGE_DIM && old_h <= SW_MAX_IMAGE_DIM) {
+        size_t old_bytes = (size_t)old_w * (size_t)old_h * 4u;
+        if (old_bytes / 4u / (size_t)old_w == (size_t)old_h) {
+            old_copy = (uint32_t *)malloc(old_bytes);
+            if (old_copy) memcpy(old_copy, g->bits, old_bytes);
+        }
+    }
     sw_destroy_surface(g);
     g->px_w = pw;
     g->px_h = ph;
@@ -2466,16 +2751,24 @@ static bool sw_configure_surface(UiGpu *g) {
                 g->owns_bits = false;
                 g->dib_old = SelectObject(dc, dib);
                 g->mem_dc = dc;
+                sw_restore_surface_bits(g, old_copy, old_w, old_h);
                 return true;
             }
             DeleteObject(dib);
         }
     }
     size_t total = (size_t)pw * (size_t)ph;
-    if (total > SIZE_MAX / 4u) return false;
+    if (total > SIZE_MAX / 4u) {
+        free(old_copy);
+        return false;
+    }
     g->bits = (uint32_t *)malloc(total * 4u);
-    if (!g->bits) return false;
+    if (!g->bits) {
+        free(old_copy);
+        return false;
+    }
     g->owns_bits = true;
+    sw_restore_surface_bits(g, old_copy, old_w, old_h);
     return true;
 }
 

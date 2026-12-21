@@ -1,6 +1,7 @@
 // tm_sys.c - live Windows telemetry sampler + snapshot store + view rebuild + formatter
 // Windows 11 Task Manager replica for Blood pkg/ui.
 
+#define _CRT_SECURE_NO_WARNINGS
 #ifndef _WIN32_WINNT
 #define _WIN32_WINNT 0x0A00
 #endif
@@ -34,6 +35,13 @@
 
 #include "tm_abi.h"
 #include "tm_internal.h"
+#include "tm_mock.h"
+
+#ifndef TM_S_COL_LAYOUT
+#define TM_S_COL_LAYOUT 266u
+#endif
+extern void tm_win_set_col_order(uint32_t key, const uint8_t *s, uint64_t len);
+extern uint64_t tm_win_get_col_order(uint32_t tab_id, uint8_t *out, uint64_t cap);
 
 #ifndef PF_VIRT_FIRMWARE_ENABLED
 #define PF_VIRT_FIRMWARE_ENABLED 21
@@ -42,7 +50,7 @@
 #define TM_MAX_PROCS         640
 #define TM_MAX_PROC_ROWS     1024
 #define TM_MAX_GROUPS        512
-#define TM_MAX_GROUP_MEMBERS 128
+#define TM_MAX_GROUP_MEMBERS 256
 #define TM_MAX_DETAILS       640
 #define TM_MAX_SVCS          512
 #define TM_MAX_SVC_ROWS      512
@@ -369,6 +377,15 @@ static void fmt_proc_net(double bps, char *out, size_t cap) {
     fmt_f1s(mbps, " Mbps", out, cap);
 }
 
+// Per-column "percentage" mode: part * num_scale / whole * 100, clamped to 0..100.
+static void fmt_proc_share_pct(double part, double whole, double num_scale, char *out, size_t cap) {
+    double pct = (isfinite(part) && isfinite(whole) && whole > 0.0 && part > 0.0)
+        ? part * num_scale / whole * 100.0 : 0.0;
+    if (!isfinite(pct) || pct < 0.05) { scopy(out, cap, "0%"); return; }
+    if (pct > 100.0) pct = 100.0;
+    fmt_f1s(pct, "%", out, cap);
+}
+
 
 
 static int heat_from(double v, double t0, double t1, double t2, double t3) {
@@ -409,6 +426,8 @@ typedef struct TmOpt {
     int32_t show_full_user, show_all_hist, show_values;
     int32_t show_kernel_times, show_logical_cpu;
     int32_t minimize_on_use, hide_minimized;
+    bool mem_values, disk_values, net_values;
+    uint32_t svc_highlight_pid;
     char search[128];
     uint64_t expanded_grps[64];
     uint32_t expanded_users[TM_MAX_USERS];
@@ -499,11 +518,14 @@ typedef struct TmStartup {
     uint32_t source;       // 0 Registry, 1 Folder, 2 Packaged
     uint32_t reg_hkcu;
     uint32_t reg_wow64;
+    uint32_t reg_runonce;
+    bool is_hklm;
     char name[128];
     char publisher[128];
     char type[24];
     char cmdline[512];
     wchar_t reg_name[128];
+    wchar_t reg_path[384];
 } TmStartup;
 typedef struct TmStartupRow { int32_t idx; } TmStartupRow;
 
@@ -603,6 +625,7 @@ typedef struct TmSnap {
     char cpu_brand[128];
     char os_version[128];
     uint32_t os_build;
+    uint8_t  hags_state; // 0 absent/unknown, 1 Off, 2 On
     float h_cpu[TM_HIST_LEN_];
     float h_cpu_kernel[TM_HIST_LEN_];
     float h_core[TM_MAX_CORES][TM_HIST_LEN_];
@@ -682,7 +705,11 @@ static SRWLOCK g_snap_lock = SRWLOCK_INIT;  // guards g_ui_ptr publication / rea
 static SRWLOCK g_aux_lock = SRWLOCK_INIT;   // guards lazy g_s.svc_all / g_s.startup_all
 static TmService *aux_svcs(uint32_t *count);
 static TmStartup *aux_startups(uint32_t *count);
+static void refresh_services(void);
+static void ensure_services_loaded(void);
+static int64_t ensure_svcs_goto_action(uint32_t pid);
 static void expand_env_w(const wchar_t *in, wchar_t *out, DWORD out_chars);
+static const char *uwp_display_from_pfn(const char *pfn, char *clean, size_t cap);
 static TmSnap *g_snap_a = NULL;
 static TmSnap *g_snap_b = NULL;
 static TmSnap *g_snap_c = NULL; // setter scratch buffer (held under g_lock exclusive)
@@ -696,6 +723,9 @@ static atomic_uint_fast64_t g_opt_ver = 0;
 static TmOpt g_opt;
 static atomic_int g_show_values = 0;
 static atomic_int g_show_full_user = 0;
+static atomic_int g_mem_values = 1;
+static atomic_int g_disk_values = 1;
+static atomic_int g_net_values = 1;
 static uint64_t g_host = 0;
 
 // Caller must hold g_lock exclusively.
@@ -740,6 +770,10 @@ static void opt_defaults(TmOpt *o) {
     o->proc_sort_asc = 1;
     o->group_by_type = 1;
     o->update_speed_ms = 1000;
+    o->mem_values = true;
+    o->disk_values = true;
+    o->net_values = true;
+    o->svc_highlight_pid = 0;
     o->detail_sort_col = 0; o->detail_sort_asc = 1;
     o->svc_sort_col = 0; o->svc_sort_asc = 1;
     o->startup_sort_col = 0; o->startup_sort_asc = 1;
@@ -853,6 +887,8 @@ static void friendly_group_title(const TmProc *p, char *out, size_t cap) {
     else scopy(out, cap, p->name);
 }
 
+static int detail_cmdline_cmp(const TmProc *a, const TmProc *b);
+
 static int cmp_groups(const TmSnap *s, const TmOpt *o, uint32_t ai, uint32_t bi) {
     const TmGroup *a = &s->groups[ai];
     const TmGroup *b = &s->groups[bi];
@@ -866,6 +902,23 @@ static int cmp_groups(const TmSnap *s, const TmOpt *o, uint32_t ai, uint32_t bi)
         case 5: ord = (int)dbl_cmp(a->net_bps, b->net_bps); break;
         case 6: ord = (int)dbl_cmp(a->gpu_pct, b->gpu_pct); break;
         case 7: ord = ci_cmp(a->gpu_engine, b->gpu_engine); break;
+        case 8: ord = (a->primary_pid > b->primary_pid) - (a->primary_pid < b->primary_pid); break;
+        case 9: {
+            const TmProc *pa = (a->primary_proc < s->proc_count) ? &s->procs[a->primary_proc] : NULL;
+            const TmProc *pb = (b->primary_proc < s->proc_count) ? &s->procs[b->primary_proc] : NULL;
+            ord = ci_cmp(pa ? pa->pub : "", pb ? pb->pub : "");
+            break;
+        }
+        case 10: ord = ci_cmp(a->exe_name, b->exe_name); break;
+        case 11: {
+            const TmProc *pa = (a->primary_proc < s->proc_count) ? &s->procs[a->primary_proc] : NULL;
+            const TmProc *pb = (b->primary_proc < s->proc_count) ? &s->procs[b->primary_proc] : NULL;
+            if (pa && pb) ord = detail_cmdline_cmp(pa, pb);
+            else if (pa) ord = 1;
+            else if (pb) ord = -1;
+            else ord = 0;
+            break;
+        }
         default: ord = 0; break;
     }
     if (!o->proc_sort_asc) ord = -ord;
@@ -901,6 +954,10 @@ static int cmp_child_procs(const TmSnap *s, const TmOpt *o, int32_t ai, int32_t 
         case 5: ord = (int)dbl_cmp(a->net_bps, b->net_bps); break;
         case 6: ord = (int)dbl_cmp(a->gpu_pct, b->gpu_pct); break;
         case 7: ord = ci_cmp(a->gpu_engine, b->gpu_engine); break;
+        case 8: ord = (a->pid > b->pid) - (a->pid < b->pid); break;
+        case 9: ord = ci_cmp(a->pub, b->pub); break;
+        case 10: ord = ci_cmp(a->name, b->name); break;
+        case 11: ord = detail_cmdline_cmp(a, b); break;
         default: ord = 0; break;
     }
     if (!o->proc_sort_asc) ord = -ord;
@@ -913,7 +970,8 @@ static bool proc_matches_query(const TmProc *p, const char *q, int32_t q_pid) {
     if (!q[0]) return true;
     if (q_pid >= 0 && (int32_t)p->pid == q_pid) return true;
     return ci_contains(p->name, q) || ci_contains(p->display, q) || ci_contains(p->win_title, q) ||
-           ci_contains(p->desc, q) || ci_contains(p->pub, q);
+           ci_contains(p->desc, q) || ci_contains(p->pub, q) || ci_contains(p->user, q) ||
+           ci_contains(p->exe_path, q);
 }
 
 static void proc_row_heats_from_proc(const TmProc *p, TmProcRow *r) {
@@ -978,7 +1036,7 @@ static void push_group_row(TmSnap *s, const TmOpt *o, uint32_t gidx, uint32_t se
     row->section_id = (uint8_t)sec;
     row->group_idx = (int32_t)gidx;
     row->proc_idx = g->primary_proc;
-    row->child_count = (uint16_t)(g->count > 65535u ? 65535u : g->count);
+    row->child_count = (uint16_t)(g->count > 65535u ? 65535u : ((g->count == 1u && sec != 0u) ? 0u : g->count));
     row->icon_slot = (uint16_t)g->icon_slot;
     row->status_flags = (uint16_t)g->status_flags;
     row->pid = g->primary_pid;
@@ -995,6 +1053,14 @@ static void section_title(const TmSnap *s, int sec, char *out, size_t cap) {
     }
 }
 
+static int detail_cmdline_cmp(const TmProc *a, const TmProc *b) {
+    char ca[512], cb[512];
+    ca[0] = cb[0] = 0;
+    if (a->pid > 0) tm_meta_get_info(a->pid, NULL, 0, NULL, 0, NULL, 0, ca, sizeof(ca), NULL, 0);
+    if (b->pid > 0) tm_meta_get_info(b->pid, NULL, 0, NULL, 0, NULL, 0, cb, sizeof(cb), NULL, 0);
+    return ci_cmp(ca, cb);
+}
+
 static int cmp_detail_procs(const TmSnap *s, const TmOpt *o, int32_t ai, int32_t bi) {
     const TmProc *a = &s->procs[ai];
     const TmProc *b = &s->procs[bi];
@@ -1006,12 +1072,12 @@ static int cmp_detail_procs(const TmSnap *s, const TmOpt *o, int32_t ai, int32_t
         case 3: ord = ci_cmp(a->user, b->user); break;
         case 4: ord = (int)dbl_cmp(a->cpu_pct, b->cpu_pct); break;
         case 5: ord = (a->mem_private > b->mem_private) - (a->mem_private < b->mem_private); break;
-        case 6: ord = ci_cmp(a->desc, b->desc); break;
-        case 7: ord = 0; break;
-        case 8: ord = ci_cmp(a->arch, b->arch); break;
-        case 9: ord = (a->priority_class > b->priority_class) - (a->priority_class < b->priority_class); break;
-        case 10: ord = (a->threads > b->threads) - (a->threads < b->threads); break;
-        case 11: ord = (a->handles > b->handles) - (a->handles < b->handles); break;
+        case 6: ord = ci_cmp(a->arch, b->arch); break;
+        case 7: ord = ci_cmp(a->desc, b->desc); break;
+        case 8: ord = (a->priority_class > b->priority_class) - (a->priority_class < b->priority_class); break;
+        case 9: ord = (a->threads > b->threads) - (a->threads < b->threads); break;
+        case 10: ord = (a->handles > b->handles) - (a->handles < b->handles); break;
+        case 11: ord = detail_cmdline_cmp(a, b); break;
         case 12: ord = (a->io_reads > b->io_reads) - (a->io_reads < b->io_reads); break;
         case 13: ord = (a->io_writes > b->io_writes) - (a->io_writes < b->io_writes); break;
         case 14: ord = (a->session_id > b->session_id) - (a->session_id < b->session_id); break;
@@ -1126,6 +1192,7 @@ static void rebuild_proc_view(TmSnap *s, const TmOpt *o) {
             }
             if (!g->gpu_engine[0] && p->gpu_engine[0]) scopy(g->gpu_engine, sizeof(g->gpu_engine), p->gpu_engine);
             if (p->status == 2) { g->status = 2; }
+            g->status_flags |= p->status_flags;
             if (g->is_app && g->desc[0] == 0 && p->desc[0] && !is_generic_desc(p->desc)) {
                 char nt[160];
                 friendly_group_title(p, nt, sizeof(nt));
@@ -1193,7 +1260,14 @@ static void rebuild_detail_view(TmSnap *s, const TmOpt *o) {
         if (qs[0]) {
             bool match = (q_pid >= 0 && (int32_t)p->pid == q_pid) ||
                          ci_contains(p->name, qs) || ci_contains(p->desc, qs) ||
-                         ci_contains(p->user, qs);
+                         ci_contains(p->user, qs) || ci_contains(p->arch, qs) ||
+                         ci_contains(p->pub, qs);
+            if (!match && p->pid > 0) {
+                char cmdbuf[512];
+                cmdbuf[0] = 0;
+                tm_meta_get_info(p->pid, NULL, 0, NULL, 0, NULL, 0, cmdbuf, sizeof(cmdbuf), NULL, 0);
+                if (ci_contains(cmdbuf, qs)) match = true;
+            }
             if (!match) continue;
         }
         dord[dn++] = (int32_t)i;
@@ -1623,6 +1697,29 @@ static int64_t get_i64_locked(const TmSnap *s, uint32_t cat, uint32_t a, uint32_
             }
         }
 
+        // ---- Cross-tab goto row indices ----
+        case TM_I_DETAIL_ROW_IDX: {
+            for (uint32_t i = 0; i < s->detail_count && i < TM_MAX_DETAILS; i++) {
+                int32_t pi = s->detail_rows[i].proc_idx;
+                if (pi >= 0 && pi < (int32_t)s->proc_count && s->procs[pi].pid == a) return (int64_t)i;
+            }
+            return -1;
+        }
+        case TM_I_SVC_ROW_IDX_PID: {
+            if (a == 0) return -1;
+            int64_t res = -1;
+            AcquireSRWLockShared(&g_aux_lock);
+            uint32_t cnt = 0;
+            const TmService *svcs = aux_svcs(&cnt);
+            if (cnt > TM_MAX_SVCS) cnt = TM_MAX_SVCS;
+            for (uint32_t i = 0; i < s->svc_count && i < TM_MAX_SVC_ROWS; i++) {
+                int32_t si = s->svc_rows[i].idx;
+                if (si >= 0 && (uint32_t)si < cnt && svcs[si].pid == a) { res = (int64_t)i; break; }
+            }
+            ReleaseSRWLockShared(&g_aux_lock);
+            return res;
+        }
+
         // ---- Details rows ----
         case TM_I_DETAIL_ROW: {
             if (a >= s->detail_count) return 0;
@@ -1780,9 +1877,11 @@ static int64_t get_i64_locked(const TmSnap *s, uint32_t cat, uint32_t a, uint32_
 }
 
 int64_t tm_get_i64_sys(uint32_t cat, uint32_t a, uint32_t b) {
+    if (tm_mock_active()) return tm_mock_get_i64(cat, a, b);
     AcquireSRWLockShared(&g_snap_lock);
     const TmSnap *s = snap_read_locked();
-    int64_t r = s ? get_i64_locked(s, cat, a, b) : 0;
+    int64_t r = s ? get_i64_locked(s, cat, a, b)
+                  : ((cat == TM_I_DETAIL_ROW_IDX || cat == TM_I_SVC_ROW_IDX_PID) ? -1 : 0);
     ReleaseSRWLockShared(&g_snap_lock);
     return r;
 }
@@ -1826,6 +1925,7 @@ static double get_f64_locked(const TmSnap *s, uint32_t cat, uint32_t a, uint32_t
 }
 
 double tm_get_f64(uint32_t cat, uint32_t a, uint32_t b) {
+    if (tm_mock_active()) return tm_mock_get_f64(cat, a, b);
     AcquireSRWLockShared(&g_snap_lock);
     const TmSnap *s = snap_read_locked();
     double r = s ? get_f64_locked(s, cat, a, b) : 0.0;
@@ -1854,7 +1954,8 @@ static void fmt_net_speed(double bps, char *out, size_t cap) {
 }
 
 static uint64_t get_str_locked(const TmSnap *s, uint32_t cat, uint32_t a, uint32_t b,
-                              uint8_t *out, uint64_t cap, int show_values, int show_full_user) {
+                              uint8_t *out, uint64_t cap, int show_values, int show_full_user,
+                              int mem_values, int disk_values, int net_values) {
     char buf[768];
     buf[0] = 0;
 
@@ -1895,11 +1996,11 @@ static uint64_t get_str_locked(const TmSnap *s, uint32_t cat, uint32_t a, uint32
             bool is_group = (r->kind == 1);
             const TmGroup *g = (r->group_idx >= 0 && r->group_idx < (int32_t)s->group_count) ? &s->groups[r->group_idx] : NULL;
             const TmProc *p = (r->proc_idx >= 0 && r->proc_idx < (int32_t)s->proc_count) ? &s->procs[r->proc_idx] : NULL;
-            if (is_group && !g) p = NULL;
+            if (is_group && !g) return 0;
             if (!is_group && !p) return 0;
             const TmProc *prim = p;
             if (is_group && g) {
-                prim = (g->primary_proc >= 0 && g->primary_proc < (int32_t)s->proc_count) ? &s->procs[g->primary_proc] : NULL;
+                prim = (g->primary_proc < s->proc_count) ? &s->procs[g->primary_proc] : NULL;
             }
             switch (b) {
                 case 0:
@@ -1917,14 +2018,32 @@ static uint64_t get_str_locked(const TmSnap *s, uint32_t cat, uint32_t a, uint32
                     fmt_proc_cpu(is_group ? g->cpu_pct : p->cpu_pct, buf, sizeof(buf));
                     return out_copy(buf, out, cap);
                 case 3:
-                    fmt_proc_mem(is_group ? g->mem_private : p->mem_private, show_values != 0, s->mem_total, buf, sizeof(buf));
+                    fmt_proc_mem(is_group ? g->mem_private : p->mem_private, mem_values == 0, s->mem_total, buf, sizeof(buf));
                     return out_copy(buf, out, cap);
-                case 4:
-                    fmt_proc_disk(is_group ? g->disk_bps : p->disk_bps, buf, sizeof(buf));
+                case 4: {
+                    double bps = is_group ? g->disk_bps : p->disk_bps;
+                    if (disk_values) {
+                        fmt_proc_disk(bps, buf, sizeof(buf));
+                    } else {
+                        double whole = 0.0;
+                        for (uint32_t i = 0; i < s->disk_count && i < TM_MAX_DISKS; i++)
+                            whole += s->disks[i].read_bps + s->disks[i].write_bps;
+                        fmt_proc_share_pct(bps, whole, 1.0, buf, sizeof(buf));
+                    }
                     return out_copy(buf, out, cap);
-                case 5:
-                    fmt_proc_net(is_group ? g->net_bps : p->net_bps, buf, sizeof(buf));
+                }
+                case 5: {
+                    double bps = is_group ? g->net_bps : p->net_bps;
+                    if (net_values) {
+                        fmt_proc_net(bps, buf, sizeof(buf));
+                    } else {
+                        double link_bps = 0.0;
+                        for (uint32_t i = 0; i < s->net_count && i < TM_MAX_NETS; i++)
+                            link_bps += (double)s->nets[i].link_speed_bps;
+                        fmt_proc_share_pct(bps, link_bps, 8.0, buf, sizeof(buf));
+                    }
                     return out_copy(buf, out, cap);
+                }
                 case 6:
                     fmt_proc_cpu(is_group ? g->gpu_pct : p->gpu_pct, buf, sizeof(buf));
                     return out_copy(buf, out, cap);
@@ -1963,7 +2082,12 @@ static uint64_t get_str_locked(const TmSnap *s, uint32_t cat, uint32_t a, uint32
             switch (b) {
                 case 0: return out_copy(p->name, out, cap);
                 case 1: fmt_u32(p->pid, buf, sizeof(buf)); return out_copy(buf, out, cap);
-                case 2: return out_copy(proc_status_str(p->status), out, cap);
+                case 2: {
+                    if (p->status == 2) return out_copy("Not responding", out, cap);
+                    if ((p->status_flags & 2u) || p->status == 1) return out_copy("Suspended", out, cap);
+                    if (p->status_flags & 1u) return out_copy("Efficiency mode", out, cap);
+                    return out_copy("Running", out, cap);
+                }
                 case 3: {
                     const char *u = p->user;
                     if (!show_full_user) {
@@ -2339,6 +2463,11 @@ static uint64_t get_str_locked(const TmSnap *s, uint32_t cat, uint32_t a, uint32
 
         // ---- Performance GPU page ----
         case TM_S_PERF_GPU: {
+            if (b == 17) {
+                if (s->hags_state == 2) return out_copy("On", out, cap);
+                if (s->hags_state == 1) return out_copy("Off", out, cap);
+                return 0;
+            }
             if (a >= s->gpu_count) return 0;
             const TmGpu *g = &s->gpus[a];
             const double GB = 1024.0 * 1024.0 * 1024.0;
@@ -2374,6 +2503,7 @@ static uint64_t get_str_locked(const TmSnap *s, uint32_t cat, uint32_t a, uint32
             return out_copy(buf, out, cap);
         case 265: { // first service name hosted by PID a (Details -> Go to service(s))
             if (a == 0) return 0;
+            ensure_services_loaded();
             uint64_t res = 0;
             AcquireSRWLockShared(&g_aux_lock);
             uint32_t cnt = 0;
@@ -2394,11 +2524,19 @@ static uint64_t get_str_locked(const TmSnap *s, uint32_t cat, uint32_t a, uint32
 }
 
 uint64_t tm_get_str(uint32_t cat, uint32_t a, uint32_t b, uint8_t *out, uint64_t cap) {
+    if (cat == TM_S_COL_LAYOUT) {
+        if (tm_mock_active()) return 0;
+        return tm_win_get_col_order(a, out, cap);
+    }
+    if (tm_mock_active()) return tm_mock_get_str(cat, a, b, out, cap);
     int show_values = atomic_load_explicit(&g_show_values, memory_order_relaxed);
     int show_full_user = atomic_load_explicit(&g_show_full_user, memory_order_relaxed);
+    int mem_values = atomic_load_explicit(&g_mem_values, memory_order_relaxed);
+    int disk_values = atomic_load_explicit(&g_disk_values, memory_order_relaxed);
+    int net_values = atomic_load_explicit(&g_net_values, memory_order_relaxed);
     AcquireSRWLockShared(&g_snap_lock);
     const TmSnap *s = snap_read_locked();
-    uint64_t r = s ? get_str_locked(s, cat, a, b, out, cap, show_values, show_full_user) : 0;
+    uint64_t r = s ? get_str_locked(s, cat, a, b, out, cap, show_values, show_full_user, mem_values, disk_values, net_values) : 0;
     ReleaseSRWLockShared(&g_snap_lock);
     return r;
 }
@@ -2492,6 +2630,7 @@ static uint64_t get_f32s_locked(const TmSnap *s, uint32_t cat, uint32_t a, uint3
 }
 
 uint64_t tm_get_f32s(uint32_t cat, uint32_t a, uint32_t b, float *out, uint64_t cap) {
+    if (tm_mock_active()) return tm_mock_get_f32s(cat, a, b, out, cap);
     if (!out) return 0;
     AcquireSRWLockShared(&g_snap_lock);
     const TmSnap *s = snap_read_locked();
@@ -2501,10 +2640,12 @@ uint64_t tm_get_f32s(uint32_t cat, uint32_t a, uint32_t b, float *out, uint64_t 
 }
 
 uint64_t tm_poll_gen(void) {
+    if (tm_mock_active()) return tm_mock_gen();
     return (uint64_t)atomic_load(&g_gen);
 }
 
 uint64_t tm_snap_begin(void) {
+    if (tm_mock_active()) return tm_mock_gen();
     AcquireSRWLockShared(&g_snap_lock);
     TmSnap *s = atomic_load(&g_ui_ptr);
     TmSnap *old = tls_snap;
@@ -2523,6 +2664,7 @@ uint64_t tm_snap_begin(void) {
 // ============================================================================
 
 void tm_set_opt_sys(uint32_t key, int64_t val) {
+    if (tm_mock_active()) { tm_mock_set_opt(key, val); return; }
     bool view_dirty = false;
     bool wake = false;
     bool tab_changed = false;
@@ -2570,9 +2712,45 @@ void tm_set_opt_sys(uint32_t key, int64_t val) {
         case TM_OPT_HIDE_MINIMIZED: g_opt.hide_minimized = val ? 1 : 0; break;
         case TM_OPT_SHOW_KERNEL_TIMES: g_opt.show_kernel_times = val ? 1 : 0; break;
         case TM_OPT_SHOW_LOGICAL_CPU: g_opt.show_logical_cpu = val ? 1 : 0; break;
+        case TM_OPT_DEFAULT_TAB:
+        case TM_OPT_DETAIL_COL_MASK:
+        case TM_OPT_NAV_OPEN:
+        case TM_OPT_SEARCH_VISIBLE:
+        case TM_OPT_TEXT_FOCUSED:
+        case TM_OPT_PROC_COL_MASK:
+        case TM_OPT_HIST_COL_MASK:
+        case TM_OPT_STARTUP_COL_MASK:
+        case TM_OPT_USER_COL_MASK:
+        case TM_OPT_SVC_COL_MASK:
+        case TM_OPT_RESIZE_CURSOR:
+            break; // persisted UI-only state: accepted as a no-op
         case TM_OPT_PROC_SHOW_VALUES:
+            // Legacy Memory alias: 0 = values, 1 = percents.
             g_opt.show_values = val ? 1 : 0;
+            g_opt.mem_values = (g_opt.show_values == 0);
             atomic_store_explicit(&g_show_values, g_opt.show_values, memory_order_relaxed);
+            atomic_store_explicit(&g_mem_values, g_opt.mem_values ? 1 : 0, memory_order_relaxed);
+            view_dirty = true;
+            break;
+        case TM_OPT_MEM_VALUES:
+            g_opt.mem_values = val != 0;
+            g_opt.show_values = g_opt.mem_values ? 0 : 1;
+            atomic_store_explicit(&g_show_values, g_opt.show_values, memory_order_relaxed);
+            atomic_store_explicit(&g_mem_values, g_opt.mem_values ? 1 : 0, memory_order_relaxed);
+            view_dirty = true;
+            break;
+        case TM_OPT_DISK_VALUES:
+            g_opt.disk_values = val != 0;
+            atomic_store_explicit(&g_disk_values, g_opt.disk_values ? 1 : 0, memory_order_relaxed);
+            view_dirty = true;
+            break;
+        case TM_OPT_NET_VALUES:
+            g_opt.net_values = val != 0;
+            atomic_store_explicit(&g_net_values, g_opt.net_values ? 1 : 0, memory_order_relaxed);
+            view_dirty = true;
+            break;
+        case TM_OPT_SVC_HIGHLIGHT_PID:
+            g_opt.svc_highlight_pid = (uint32_t)val;
             view_dirty = true;
             break;
         case TM_OPT_FREEZE: {
@@ -2609,6 +2787,11 @@ void tm_set_opt_sys(uint32_t key, int64_t val) {
 }
 
 void tm_set_str(uint32_t key, const uint8_t *s, uint64_t len) {
+    if (tm_mock_active()) { tm_mock_set_str(key, s, len); return; }
+    if (key >= TM_STR_COL_ORDER_PROC && key <= TM_STR_COL_ORDER_SVC) {
+        tm_win_set_col_order(key, s, len);
+        return;
+    }
     if (key != TM_STR_SEARCH) return;
     AcquireSRWLockExclusive(&g_lock);
     size_t n = 0;
@@ -2680,7 +2863,7 @@ static NtProcFn load_nt_proc_fn(const char *name) {
 static int64_t act_startup_toggle(uint32_t orig_idx, bool enable) {
     wchar_t reg_name[128];
     reg_name[0] = 0;
-    uint32_t source = 0, hkcu = 0, wow64 = 0;
+    uint32_t source = 0, hkcu = 0, wow64 = 0, runonce = 0;
     AcquireSRWLockShared(&g_aux_lock);
     uint32_t scnt = 0;
     const TmStartup *sall = aux_startups(&scnt);
@@ -2691,13 +2874,17 @@ static int64_t act_startup_toggle(uint32_t orig_idx, bool enable) {
         source = st->source;
         hkcu = st->reg_hkcu;
         wow64 = st->reg_wow64;
+        runonce = st->reg_runonce;
     }
     ReleaseSRWLockShared(&g_aux_lock);
-    if (!reg_name[0]) return 0;
+    if (!reg_name[0] || source == 2) return 0;
     const wchar_t *sub = NULL;
     HKEY root;
     if (source == 1) {
         sub = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\StartupFolder";
+        root = hkcu ? HKEY_CURRENT_USER : HKEY_LOCAL_MACHINE;
+    } else if (runonce) {
+        sub = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\RunOnce";
         root = hkcu ? HKEY_CURRENT_USER : HKEY_LOCAL_MACHINE;
     } else {
         if (hkcu) {
@@ -2857,7 +3044,7 @@ int64_t tm_sys_action(uint32_t act, uint64_t a, uint64_t b, const char *text) {
                 uint32_t pid = pids[m];
                 if (pid > 4 && apply_efficiency_pid(pid, enable)) any_ok = 1;
             }
-            if (any_ok) { atomic_store(&g_eff_dirty, true); tm_sys_force_refresh(); }
+            if (any_ok) tm_sys_mark_eff_dirty();
             return any_ok;
         }
         case TM_ACT_END_GROUP: {
@@ -2897,9 +3084,11 @@ int64_t tm_sys_action(uint32_t act, uint64_t a, uint64_t b, const char *text) {
         case TM_ACT_EFFICIENCY: {
             if (!a) return 0;
             bool ok = apply_efficiency_pid((uint32_t)a, b != 0);
-            if (ok) { atomic_store(&g_eff_dirty, true); tm_sys_force_refresh(); }
+            if (ok) tm_sys_mark_eff_dirty();
             return ok ? 1 : 0;
         }
+        case TM_ACT_ENSURE_SVCS_GOTO:
+            return ensure_svcs_goto_action((uint32_t)a);
         case TM_ACT_PRIORITY: {
             if (!a) return 0;
             static const DWORD classes[6] = {
@@ -2947,19 +3136,21 @@ int64_t tm_sys_action(uint32_t act, uint64_t a, uint64_t b, const char *text) {
     }
 }
 
-bool tm_sys_get_startup_entry(uint32_t orig_idx, bool *enabled, uint32_t *source,
-                              wchar_t *reg_name, size_t rn_cap,
-                              wchar_t *reg_path, size_t rp_cap,
-                              wchar_t *cmd, size_t cmd_cap) {
+bool tm_sys_get_startup_entry_ex(uint32_t orig_idx, bool *enabled, uint32_t *source,
+                                  bool *is_hklm,
+                                  wchar_t *reg_name, size_t rn_cap,
+                                  wchar_t *reg_path, size_t rp_cap,
+                                  wchar_t *cmd, size_t cmd_cap) {
     if (reg_name && rn_cap) reg_name[0] = 0;
     if (reg_path && rp_cap) reg_path[0] = 0;
     if (cmd && cmd_cap) cmd[0] = 0;
     if (orig_idx >= TM_MAX_STARTUP) return false;
-    wchar_t rn[128];
+    wchar_t rn[128], rps[384];
     char cmdbuf[512];
-    uint32_t src = 0, hkcu = 0, wow64 = 0;
-    bool en = false, found = false;
+    uint32_t src = 0, hkcu = 0, wow64 = 0, runonce = 0;
+    bool en = false, hklm = false, found = false;
     rn[0] = 0;
+    rps[0] = 0;
     cmdbuf[0] = 0;
     AcquireSRWLockShared(&g_aux_lock);
     uint32_t scnt = 0;
@@ -2970,8 +3161,12 @@ bool tm_sys_get_startup_entry(uint32_t orig_idx, bool *enabled, uint32_t *source
         src = st->source;
         hkcu = st->reg_hkcu;
         wow64 = st->reg_wow64;
+        runonce = st->reg_runonce;
+        hklm = st->is_hklm;
         wcsncpy(rn, st->reg_name, 127);
         rn[127] = 0;
+        wcsncpy(rps, st->reg_path, 383);
+        rps[383] = 0;
         scopy(cmdbuf, sizeof(cmdbuf), st->cmdline);
         found = true;
     }
@@ -2979,16 +3174,28 @@ bool tm_sys_get_startup_entry(uint32_t orig_idx, bool *enabled, uint32_t *source
     if (!found) return false;
     if (enabled) *enabled = en;
     if (source) *source = src;
+    if (is_hklm) *is_hklm = hklm;
     if (reg_name && rn_cap) { wcsncpy(reg_name, rn, rn_cap - 1); reg_name[rn_cap - 1] = 0; }
     if (reg_path && rp_cap) {
-        if (src == 1) {
+        if (src == 2 && rps[0]) {
+            wcsncpy(reg_path, rps, rp_cap - 1);
+            reg_path[rp_cap - 1] = 0;
+        } else if (src == 1) {
             expand_env_w(hkcu ? L"%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup"
                               : L"%ProgramData%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup",
                          reg_path, (DWORD)rp_cap);
         } else {
-            const wchar_t *sub = (hkcu || !wow64)
-                ? L"Software\\Microsoft\\Windows\\CurrentVersion\\Run"
-                : L"Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Run";
+            const wchar_t *sub;
+            if (hkcu) {
+                sub = runonce ? L"Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce"
+                              : L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+            } else if (wow64) {
+                sub = runonce ? L"Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\RunOnce"
+                              : L"Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Run";
+            } else {
+                sub = runonce ? L"Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce"
+                              : L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+            }
             wcsncpy(reg_path, sub, rp_cap - 1);
             reg_path[rp_cap - 1] = 0;
         }
@@ -2998,6 +3205,14 @@ bool tm_sys_get_startup_entry(uint32_t orig_idx, bool *enabled, uint32_t *source
         cmd[cmd_cap - 1] = 0;
     }
     return true;
+}
+
+bool tm_sys_get_startup_entry(uint32_t orig_idx, bool *enabled, uint32_t *source,
+                              wchar_t *reg_name, size_t rn_cap,
+                              wchar_t *reg_path, size_t rp_cap,
+                              wchar_t *cmd, size_t cmd_cap) {
+    return tm_sys_get_startup_entry_ex(orig_idx, enabled, source, NULL,
+                                       reg_name, rn_cap, reg_path, rp_cap, cmd, cmd_cap);
 }
 
 static void perf_summary_locked(const TmSnap *s, uint32_t sub, char *out, size_t cap) {
@@ -3021,6 +3236,7 @@ static void perf_summary_locked(const TmSnap *s, uint32_t sub, char *out, size_t
         APPEND_FMT("CPU\n%s\n\nUtilization\t%s\nSpeed\t%s\nProcesses\t%u\nThreads\t%u\nHandles\t%u\nUp time\t%s\nBase speed\t%s\nSockets\t%u\nCores\t%u\nLogical processors\t%u\nVirtualization\t%s\nL1 cache\t%s\nL2 cache\t%s\nL3 cache\t%s\n",
             s->cpu_brand, util, speed, s->proc_count, s->total_threads, s->total_handles, upt, base,
             s->cpu_sockets, s->cpu_cores, s->cpu_logical, s->cpu_virt ? "Enabled" : "Disabled", l1, l2, l3);
+        if (s->cpu_numa > 0) APPEND_FMT("NUMA nodes\t%u\n", s->cpu_numa);
     } else if (sub == 1) {
         char inuse[80], avail[32], committed[64], cached[32], paged[32], nonpaged[32], reserved[40];
         {
@@ -3061,24 +3277,29 @@ static void perf_summary_locked(const TmSnap *s, uint32_t sub, char *out, size_t
         uint32_t ni = sub - 18;
         if (ni < s->net_count) {
             const TmNet *n = &s->nets[ni];
-            char snd[32], rcv[32];
+            char snd[32], rcv[32], link[48];
             fmt_net_speed(n->send_bps, snd, sizeof(snd));
             fmt_net_speed(n->recv_bps, rcv, sizeof(rcv));
-            APPEND_FMT("%s\n%s\n\nSend\t%s\nReceive\t%s\nSSID\t%s\nConnection type\t%s\nIPv4 address\t%s\nIPv6 address\t%s\nLink speed\t%.1f Gbps\n",
-                n->name, n->adapter, snd, rcv, n->ssid, n->conn_type, n->ipv4, n->ipv6,
-                (double)n->link_speed_bps / 1e9);
+            double mbps = (double)n->link_speed_bps / 1e6;
+            if (mbps < 1000.0) fmt_f0s(mbps, " Mbps", link, sizeof(link));
+            else fmt_f1s(mbps / 1000.0, " Gbps", link, sizeof(link));
+            APPEND_FMT("%s\n%s\n\nSend\t%s\nReceive\t%s\nSSID\t%s\nConnection type\t%s\nIPv4 address\t%s\nIPv6 address\t%s\nLink speed\t%s\n",
+                n->name, n->adapter, snd, rcv, n->ssid, n->conn_type, n->ipv4, n->ipv6, link);
         }
     } else if (sub >= 34 && sub < 42) {
         uint32_t gi = sub - 34;
         if (gi < s->gpu_count) {
             const TmGpu *g = &s->gpus[gi];
             const double GB = 1024.0 * 1024.0 * 1024.0;
-            APPEND_FMT("GPU %u\n%s\n\nUtilization\t%d%%\nDedicated GPU memory\t%.1f/%.1f GB\nShared GPU memory\t%.1f/%.1f GB\nGPU memory\t%.1f/%.1f GB\nTemperature\t%d \xC2\xB0" "C\nDriver version\t%s\nDriver date\t%s\nDirectX version\t%s\nPhysical location\t%s\n",
+            char temp_line[64];
+            temp_line[0] = 0;
+            if (g->temp_c >= 0) snprintf(temp_line, sizeof(temp_line), "Temperature\t%d \xC2\xB0" "C\n", g->temp_c);
+            APPEND_FMT("GPU %u\n%s\n\nUtilization\t%d%%\nDedicated GPU memory\t%.1f/%.1f GB\nShared GPU memory\t%.1f/%.1f GB\nGPU memory\t%.1f/%.1f GB\n%sDriver version\t%s\nDriver date\t%s\nDirectX version\t%s\nPhysical location\t%s\n",
                 g->index, g->name, clamp_pct_i(g->util_pct),
                 (double)g->ded_used / GB, (double)g->ded_total / GB,
                 (double)g->shared_used / GB, (double)g->shared_total / GB,
                 (double)(g->ded_used + g->shared_used) / GB, (double)(g->ded_total + g->shared_total) / GB,
-                g->temp_c, g->driver_ver, g->driver_date, g->dx_ver[0] ? g->dx_ver : "12 (FL 12.1)", g->location);
+                temp_line, g->driver_ver, g->driver_date, g->dx_ver[0] ? g->dx_ver : "12 (FL 12.1)", g->location);
         }
     }
     #undef APPEND_FMT
@@ -3332,6 +3553,7 @@ static struct {
     // gpus
     TmGpu gpu_defs[TM_MAX_GPUS];
     uint32_t gpu_count;
+    bool perf_sampled;
     bool nvml_tried;
     bool nvml_ok;
     HMODULE nvml_mod;
@@ -3398,6 +3620,7 @@ static struct {
     // perf outputs cached
     float mem_comp[4];
     double last_cpu_total;
+    uint8_t hags_state; // 0 absent/unknown, 1 Off, 2 On
 } g_s;
 
 static TmService *aux_svcs(uint32_t *count) {
@@ -3407,6 +3630,34 @@ static TmService *aux_svcs(uint32_t *count) {
 static TmStartup *aux_startups(uint32_t *count) {
     if (count) *count = g_s.startup_count;
     return g_s.startup_all;
+}
+
+static void ensure_services_loaded(void) {
+    if (!g_s.svc_loaded) {
+        refresh_services();
+        g_s.svc_loaded = true;
+    }
+}
+
+static int64_t ensure_svcs_goto_action(uint32_t pid) {
+    int64_t count = 0;
+    AcquireSRWLockExclusive(&g_lock);
+    ensure_services_loaded();
+    g_opt.svc_highlight_pid = pid;
+    if (pid != 0) {
+        AcquireSRWLockShared(&g_aux_lock);
+        uint32_t cnt = g_s.svc_count;
+        if (cnt > TM_MAX_SVCS) cnt = TM_MAX_SVCS;
+        for (uint32_t i = 0; i < cnt; i++) {
+            if (g_s.svc_all[i].pid == pid) count++;
+        }
+        ReleaseSRWLockShared(&g_aux_lock);
+    }
+    atomic_fetch_add(&g_opt_ver, 1);
+    bool published = publish_rebuilt_view_locked(&g_opt);
+    ReleaseSRWLockExclusive(&g_lock);
+    if (published) tm_win_wake();
+    return count;
 }
 
 // history helpers
@@ -3436,6 +3687,15 @@ static bool reg_get_dword(HKEY root, const wchar_t *sub, const wchar_t *val, uin
     if (RegGetValueW(root, sub, val, RRF_RT_REG_DWORD, NULL, &v, &sz) != ERROR_SUCCESS) return false;
     *out = (uint32_t)v;
     return true;
+}
+
+// Hardware-accelerated GPU scheduling (HAGS): HwSchMode == 2 means On.
+static void probe_hags(void) {
+    uint32_t mode = 0;
+    if (reg_get_dword(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers", L"HwSchMode", &mode))
+        g_s.hags_state = (mode == 2u) ? 2u : 1u;
+    else
+        g_s.hags_state = 0u;
 }
 
 static bool reg_get_u64(HKEY root, const wchar_t *sub, const wchar_t *val, uint64_t *out) {
@@ -4485,7 +4745,7 @@ static void probe_gpus(void) {
         g->index = gi;
         if (!g->shared_total) g->shared_total = shared_default;
     }
-    for (int i = 0; i < TM_MAX_GPUS; i++) g_s.nvml_map[i] = -1;
+    for (uint32_t i = 0; i < TM_MAX_GPUS; i++) g_s.nvml_map[i] = -1;
 }
 
 static void nvml_init(void) {
@@ -4710,6 +4970,18 @@ static void clean_value_name(const char *name, char *out, size_t cap) {
     trim_ws(out);
 }
 
+static const char *const k_startup_exts[] = { ".exe", ".lnk", ".bat", ".cmd", ".url" };
+
+static bool startup_has_icon_ext(const char *path) {
+    if (!path || !path[0]) return false;
+    size_t pl = strlen(path);
+    for (size_t i = 0; i < sizeof(k_startup_exts) / sizeof(k_startup_exts[0]); i++) {
+        size_t el = strlen(k_startup_exts[i]);
+        if (pl > el && _stricmp(path + pl - el, k_startup_exts[i]) == 0) return true;
+    }
+    return false;
+}
+
 static void parse_exe_path_u8(const char *cmd, char *out, size_t cap) {
     out[0] = 0;
     if (!cmd) return;
@@ -4723,13 +4995,25 @@ static void parse_exe_path_u8(const char *cmd, char *out, size_t cap) {
     }
     const char *p = cmd;
     while (*p) {
-        if (p[0] == '.' && (p[1] == 'e' || p[1] == 'E') && (p[2] == 'x' || p[2] == 'X') && (p[3] == 'e' || p[3] == 'E')) {
-            const char *after = p + 4;
-            if (!*after || *after == ' ' || *after == '\t' || *after == '"' || *after == ',') {
-                size_t n = (size_t)(after - cmd);
-                if (n >= cap) n = cap - 1;
-                memcpy(out, cmd, n); out[n] = 0;
-                return;
+        if (*p == '.') {
+            for (size_t k = 0; k < sizeof(k_startup_exts) / sizeof(k_startup_exts[0]); k++) {
+                const char *ext = k_startup_exts[k];
+                size_t el = strlen(ext);
+                bool eq = true;
+                for (size_t j = 0; j < el; j++) {
+                    char a = p[j], b = ext[j];
+                    if (!a) { eq = false; break; }
+                    if (a >= 'A' && a <= 'Z') a = (char)(a + 32);
+                    if (a != b) { eq = false; break; }
+                }
+                if (!eq) continue;
+                const char *after = p + el;
+                if (!*after || *after == ' ' || *after == '\t' || *after == '"' || *after == ',') {
+                    size_t n = (size_t)(after - cmd);
+                    if (n >= cap) n = cap - 1;
+                    memcpy(out, cmd, n); out[n] = 0;
+                    return;
+                }
             }
         }
         p++;
@@ -4783,18 +5067,22 @@ static void resolve_startup_friendly(const char *exe_path, const char *fallback,
         scopy(name, ncap, desc);
     }
     if (company[0]) scopy(pub, pcap, company);
-    if (icon_slot && looks_exe) {
+    if (icon_slot) {
+        // Pass .exe, .lnk, .bat, .cmd and .url paths alike: tm_meta_icon_for_path
+        // resolves shell shortcuts via IShellLinkW.
         uint32_t slot = tm_meta_icon_for_path(wpath);
         if (slot) *icon_slot = slot;
     }
 }
 
-static void enum_startup_run_key(HKEY root, const wchar_t *sub, int hkcu, int wow64) {
+static void enum_startup_run_key(HKEY root, const wchar_t *sub, int hkcu, int wow64, int runonce) {
     HKEY h = NULL;
     if (RegOpenKeyExW(root, sub, 0, KEY_READ, &h) != ERROR_SUCCESS || !h) return;
-    const wchar_t *approved_sub = wow64 ?
-        L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run32" :
-        L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
+    const wchar_t *approved_sub = runonce ?
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\RunOnce" :
+        (wow64 ?
+            L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run32" :
+            L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run");
     HKEY aroot = hkcu ? HKEY_CURRENT_USER : HKEY_LOCAL_MACHINE;
     wchar_t name_buf[512], data_buf[4096];
     for (DWORD idx = 0; idx < 512; idx++) {
@@ -4830,6 +5118,8 @@ static void enum_startup_run_key(HKEY root, const wchar_t *sub, int hkcu, int wo
         st.source = 0;
         st.reg_hkcu = hkcu ? 1 : 0;
         st.reg_wow64 = wow64 ? 1 : 0;
+        st.reg_runonce = runonce ? 1u : 0u;
+        st.is_hklm = (root == HKEY_LOCAL_MACHINE);
         resolve_startup_friendly(exe_path, clean_name[0] ? clean_name : value_name, st.name, sizeof(st.name), st.publisher, sizeof(st.publisher), &st.icon_slot);
         scopy(st.type, sizeof(st.type), "Registry");
         scopy(st.cmdline, sizeof(st.cmdline), raw_cmd);
@@ -4868,9 +5158,10 @@ static void enum_startup_folder(const wchar_t *dir, int hkcu) {
         st.enabled = approved_lookup(aroot, approved_sub, fd.cFileName, &found) ? 1 : 0;
         st.source = 1;
         st.reg_hkcu = hkcu ? 1 : 0;
+        st.is_hklm = (hkcu == 0);
         char exe_path[512];
         exe_path[0] = 0;
-        if (strlen(full) > 4 && _stricmp(full + strlen(full) - 4, ".exe") == 0) scopy(exe_path, sizeof(exe_path), full);
+        if (startup_has_icon_ext(full)) scopy(exe_path, sizeof(exe_path), full);
         resolve_startup_friendly(exe_path, fallback, st.name, sizeof(st.name), st.publisher, sizeof(st.publisher), &st.icon_slot);
         scopy(st.type, sizeof(st.type), "Folder");
         scopy(st.cmdline, sizeof(st.cmdline), full);
@@ -4879,6 +5170,59 @@ static void enum_startup_folder(const wchar_t *dir, int hkcu) {
         startup_add(&st, 0);
     } while (FindNextFileW(hf, &fd) && g_s.startup_count < TM_MAX_STARTUP);
     FindClose(hf);
+}
+
+static void enum_startup_uwp(void) {
+    static const wchar_t *base = L"Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\SystemAppData";
+    HKEY root = NULL;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, base, 0, KEY_ENUMERATE_SUB_KEYS | KEY_READ, &root) != ERROR_SUCCESS || !root) return;
+    wchar_t pfn[512];
+    for (DWORD i = 0; i < 512 && g_s.startup_count < TM_MAX_STARTUP; i++) {
+        DWORD len = 512;
+        if (RegEnumKeyExW(root, i, pfn, &len, NULL, NULL, NULL, NULL) != ERROR_SUCCESS) break;
+        pfn[511] = 0;
+        HKEY pkg = NULL;
+        if (RegOpenKeyExW(root, pfn, 0, KEY_ENUMERATE_SUB_KEYS | KEY_READ, &pkg) != ERROR_SUCCESS || !pkg) continue;
+        wchar_t task[256];
+        for (DWORD j = 0; j < 64 && g_s.startup_count < TM_MAX_STARTUP; j++) {
+            DWORD tlen = 256;
+            if (RegEnumKeyExW(pkg, j, task, &tlen, NULL, NULL, NULL, NULL) != ERROR_SUCCESS) break;
+            task[255] = 0;
+            HKEY tk = NULL;
+            if (RegOpenKeyExW(pkg, task, 0, KEY_READ, &tk) != ERROR_SUCCESS || !tk) continue;
+            DWORD state = 0, ty = 0, sz = sizeof(state);
+            LONG rc = RegQueryValueExW(tk, L"State", NULL, &ty, (LPBYTE)&state, &sz);
+            RegCloseKey(tk);
+            if (rc != ERROR_SUCCESS || ty != REG_DWORD) continue;
+            char pfn_u8[512], clean[256];
+            utf16_to_utf8(pfn, wcslen(pfn), pfn_u8, sizeof(pfn_u8));
+            if (!pfn_u8[0]) continue;
+            const char *display = uwp_display_from_pfn(pfn_u8, clean, sizeof(clean));
+            TmStartup st;
+            memset(&st, 0, sizeof(st));
+            st.enabled = (state == 2u || state == 3u) ? 1u : 0u;
+            st.source = 2;
+            st.reg_hkcu = 1;
+            st.reg_wow64 = 0;
+            st.reg_runonce = 0;
+            st.is_hklm = false;
+            wcsncpy(st.reg_name, task, 127);
+            st.reg_name[127] = 0;
+            swprintf(st.reg_path, 384, L"%s\\%s\\%s", base, pfn, task);
+            st.reg_path[383] = 0;
+            wchar_t aumid[384];
+            swprintf(aumid, 384, L"%s!App", pfn);
+            aumid[383] = 0;
+            uint32_t icon = tm_meta_icon_for_aumid(aumid);
+            st.icon_slot = (icon > 0 && icon < TM_ICON_SLOTS) ? icon : TM_ICON_DEFAULT_EXE;
+            scopy(st.name, sizeof(st.name), display);
+            scopy(st.type, sizeof(st.type), "Packaged");
+            scopy(st.cmdline, sizeof(st.cmdline), "");
+            startup_add(&st, 0);
+        }
+        RegCloseKey(pkg);
+    }
+    RegCloseKey(root);
 }
 
 static void refresh_startup(void) {
@@ -4890,14 +5234,18 @@ static void refresh_startup(void) {
         g_s.bios_ms = bios;
         g_s.has_bios = true;
     }
-    enum_startup_run_key(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 1, 0);
-    enum_startup_run_key(HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, 0);
-    enum_startup_run_key(HKEY_LOCAL_MACHINE, L"Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Run", 0, 1);
+    enum_startup_run_key(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 1, 0, 0);
+    enum_startup_run_key(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce", 1, 0, 1);
+    enum_startup_run_key(HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, 0, 0);
+    enum_startup_run_key(HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce", 0, 0, 1);
+    enum_startup_run_key(HKEY_LOCAL_MACHINE, L"Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Run", 0, 1, 0);
+    enum_startup_run_key(HKEY_LOCAL_MACHINE, L"Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\RunOnce", 0, 1, 1);
     wchar_t dir[512];
     expand_env_w(L"%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup", dir, 512);
     if (dir[0] && dir[0] != L'%') enum_startup_folder(dir, 1);
     expand_env_w(L"%ProgramData%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup", dir, 512);
     if (dir[0] && dir[0] != L'%') enum_startup_folder(dir, 0);
+    enum_startup_uwp();
     ReleaseSRWLockExclusive(&g_aux_lock);
 }
 
@@ -4975,6 +5323,26 @@ static const struct { const char *prefix; const char *display; } k_pkg_names[] =
     { "realteksemiconductorcorp", "Realtek Audio Console" },
 };
 
+static const char *uwp_display_from_pfn(const char *pfn, char *clean, size_t cap) {
+    if (!clean || cap == 0) return "";
+    size_t ci = 0;
+    if (pfn) {
+        while (pfn[ci] && pfn[ci] != '_' && ci + 1 < cap) { clean[ci] = pfn[ci]; ci++; }
+    }
+    clean[ci] = 0;
+    trim_ws(clean);
+    if (!clean[0]) return clean;
+    char lower[256];
+    lower_copy(lower, sizeof(lower), clean);
+    for (size_t k = 0; k < sizeof(k_pkg_names) / sizeof(k_pkg_names[0]); k++) {
+        size_t pl = strlen(k_pkg_names[k].prefix);
+        if (strncmp(lower, k_pkg_names[k].prefix, pl) == 0) return k_pkg_names[k].display;
+    }
+    const char *dot = strrchr(clean, '.');
+    if (dot && dot[1]) memmove(clean, dot + 1, strlen(dot + 1) + 1);
+    return clean;
+}
+
 static const char *k_hidden_pkg_markers[] = {
     "vclibs", "ui.xaml", "net.native", "windowsappruntime", "services.store", "videoextension",
     "imageextension", "webp", "webmedia", "heif", "hevc", "vp9", "rawimage", "mpeg2", "av1", "avc",
@@ -5043,12 +5411,32 @@ static void seed_uwp_history(void) {
         }
         if (hidden) continue;
         if ((display == clean) && ((display[0] >= '0' && display[0] <= '9') || strncmp(display, "com.", 4) == 0 || strstr(display, "AppUp.") || strchr(display, '.'))) continue;
+        uint32_t uwp_slot = 0;
+        {
+            wchar_t wpfn[256], waumid[384];
+            utf8_to_utf16(clean, wpfn, 256);
+            if (wpfn[0]) {
+                swprintf(waumid, 384, L"%s!App", wpfn);
+                waumid[383] = 0;
+                uwp_slot = tm_meta_icon_for_aumid(waumid);
+                if (uwp_slot >= TM_ICON_SLOTS) uwp_slot = 0;
+            }
+        }
         bool exists = false;
         for (uint32_t i = 0; i < g_s.hist_count; i++) {
-            if (ci_cmp(g_s.hist[i].name, display) == 0) { exists = true; break; }
+            if (ci_cmp(g_s.hist[i].name, display) == 0) {
+                exists = true;
+                if (uwp_slot > 0 && g_s.hist[i].icon_slot == TM_ICON_DEFAULT_EXE)
+                    g_s.hist[i].icon_slot = uwp_slot;
+                break;
+            }
         }
         if (exists) continue;
-        if (hist_find_or_add(display, true)) added++;
+        TmHist *nh = hist_find_or_add(display, true);
+        if (nh) {
+            if (uwp_slot > 0) nh->icon_slot = uwp_slot;
+            added++;
+        }
     }
     RegCloseKey(h);
 }
@@ -5269,8 +5657,6 @@ static void query_process_arch(HANDLE h, char *out, size_t cap) {
 
 static bool is_efficiency_process(HANDLE h) {
     if (!h) return false;
-    DWORD pc = GetPriorityClass(h);
-    if (pc == IDLE_PRIORITY_CLASS) return true;
     typedef BOOL (WINAPI *GetProcInfoFn)(HANDLE, int, LPVOID, DWORD);
     static GetProcInfoFn s_fn = NULL;
     static bool s_tried = false;
@@ -5282,7 +5668,7 @@ static bool is_efficiency_process(HANDLE h) {
     if (s_fn) {
         struct { ULONG Version; ULONG ControlMask; ULONG StateMask; } pts;
         pts.Version = 1; pts.ControlMask = 0; pts.StateMask = 0;
-        if (s_fn(h, 4, &pts, sizeof(pts)) && (pts.StateMask & 1)) return true;
+        if (s_fn(h, 4, &pts, sizeof(pts))) return (pts.StateMask & 1u) != 0;
     }
     return false;
 }
@@ -5343,7 +5729,7 @@ static void sample_cpu(TmSnap *b, bool use_pdh) {
     ULONG ret = 0;
     int n = (int)g_s.logical;
     if (n < 1) n = 1;
-    if (n > TM_MAX_CORES) n = TM_MAX_CORES;
+    if (n > (int)TM_MAX_CORES) n = (int)TM_MAX_CORES;
     double total = 0.0, kernel = 0.0;
     NTSTATUS st = NtQuerySystemInformation((SYSTEM_INFORMATION_CLASS)8, pi, (ULONG)((size_t)n * sizeof(TmProcPerfInfo)), &ret);
     if (st >= 0) {
@@ -6072,8 +6458,7 @@ static void sample_processes(TmSnap *b, double dt, bool valid_dt, double total_p
         if (p->pid > 4 && !mdesc[0] && !pe->meta_requested) {
             wchar_t wname[128];
             utf8_to_utf16(p->name, wname, 128);
-            tm_meta_request(p->pid, wname);
-            pe->meta_requested = 1;
+            if (tm_meta_try_request(p->pid, wname)) pe->meta_requested = 1;
         }
 
         if (!p->desc[0]) {
@@ -6154,7 +6539,7 @@ static void history_update(TmSnap *b, uint32_t ep) {
 // Main sample tick
 // ============================================================================
 
-static void sample_tick_ex(bool fast_start) {
+static void sample_tick_ex(bool fast_start, bool force) {
     uint32_t ep = ++g_s.epoch;
     LARGE_INTEGER qpc;
     QueryPerformanceCounter(&qpc);
@@ -6187,6 +6572,7 @@ static void sample_tick_ex(bool fast_start) {
     sample_nets(b, dt, valid_dt, perf_tab);
     if (perf_tab) {
         sample_gpus(b);
+        g_s.perf_sampled = true;
     } else {
         g_s.proc_gpu_count = 0;
         uint32_t ng = g_s.gpu_count < TM_MAX_GPUS ? g_s.gpu_count : TM_MAX_GPUS;
@@ -6196,7 +6582,7 @@ static void sample_tick_ex(bool fast_start) {
     }
     sample_processes(b, dt, valid_dt, total_phys, ep, fast_start);
 
-    bool need_refresh = atomic_exchange(&g_refresh_secondary, false);
+    bool need_refresh = atomic_exchange(&g_refresh_secondary, false) || force;
     uint64_t now_ms = GetTickCount64();
     // Secondary tables are loaded lazily the first time their tab becomes visible.
     if (active_tab == 6 && (!g_s.svc_loaded || need_refresh || now_ms - g_s.svc_last_ms >= 3000)) {
@@ -6235,6 +6621,7 @@ static void sample_tick_ex(bool fast_start) {
     // hardware strings
     scopy(b->os_version, sizeof(b->os_version), g_s.os_version);
     b->os_build = g_s.os_build;
+    b->hags_state = g_s.hags_state;
 
     // histories
     memcpy(b->h_cpu, g_s.h_cpu, sizeof(b->h_cpu));
@@ -6289,11 +6676,17 @@ static void sample_tick_ex(bool fast_start) {
 
 // While the update speed is Paused (0), a tab switch still loads that tab's lazy table and
 // refreshes only the secondary view rows, preserving the published Processes/Perf numbers.
-static void secondary_tick_paused(void) {
+static void secondary_tick_paused(bool force_publish) {
     int32_t active_tab;
     AcquireSRWLockShared(&g_lock);
     active_tab = g_opt.active_tab;
     ReleaseSRWLockShared(&g_lock);
+    if (active_tab == 1 && !g_s.perf_sampled) {
+        // Performance data was never collected (started on another tab): take one real
+        // sample so PDH/GPU values are populated even while Paused.
+        sample_tick_ex(false, false);
+        return;
+    }
     uint64_t now_ms = GetTickCount64();
     bool loaded = false;
     if (active_tab == 6 && !g_s.svc_loaded) {
@@ -6317,7 +6710,7 @@ static void secondary_tick_paused(void) {
         g_s.hist_seeded = true;
         loaded = true;
     }
-    if (!loaded) return;
+    if (!loaded && !force_publish) return;
     TmSnap *b = g_back;
     if (!b) return;
     AcquireSRWLockShared(&g_snap_lock);
@@ -6344,7 +6737,7 @@ static void secondary_tick_paused(void) {
 }
 
 static void sample_tick(void) {
-    sample_tick_ex(false);
+    sample_tick_ex(false, false);
 }
 
 // ============================================================================
@@ -6370,23 +6763,42 @@ static DWORD WINAPI sampler_thread_proc(LPVOID arg) {
             continue;
         }
         if (atomic_exchange(&g_unfreeze_refresh, false)) {
-            sample_tick();
-            last_sample = GetTickCount64();
-            first = false;
+            int speed_ms;
+            AcquireSRWLockShared(&g_lock);
+            speed_ms = g_opt.update_speed_ms;
+            ReleaseSRWLockShared(&g_lock);
+            // Releasing Ctrl-hold freeze must not force a sample while Paused.
+            if (speed_ms > 0) {
+                sample_tick();
+                last_sample = GetTickCount64();
+                first = false;
+            }
             continue;
         }
         AcquireSRWLockShared(&g_lock);
         int interval = g_opt.update_speed_ms;
         ReleaseSRWLockShared(&g_lock);
         if (interval <= 0) {
-            // Paused: suppress forced/periodic ticks; only service a tab-switch lazy refresh.
-            atomic_store(&g_force_flag, false);
-            if (atomic_exchange(&g_paused_tab_refresh, false)) secondary_tick_paused();
+            // Paused: service explicit force refresh (F5), history delete and tab-switch lazy refreshes.
+            bool force_now = atomic_exchange(&g_force_flag, false);
+            bool del_now = atomic_exchange(&g_delete_history_flag, false);
+            if (del_now) {
+                history_reset();
+                secondary_tick_paused(true);
+                continue;
+            }
+            if (force_now) {
+                sample_tick_ex(false, true);
+                last_sample = GetTickCount64();
+                first = false;
+                continue;
+            }
+            if (atomic_exchange(&g_paused_tab_refresh, false)) secondary_tick_paused(false);
             WaitForSingleObject(g_wake_event, INFINITE);
             continue;
         }
         if (atomic_exchange(&g_force_flag, false)) {
-            sample_tick();
+            sample_tick_ex(false, true);
             last_sample = GetTickCount64();
             first = false;
             continue;
@@ -6441,10 +6853,14 @@ void tm_sys_start(uint64_t host) {
     atomic_store(&g_opt_ver, 0);
     ReleaseSRWLockExclusive(&g_lock);
     atomic_store(&g_show_values, 0);
+    atomic_store(&g_mem_values, 1);
+    atomic_store(&g_disk_values, 1);
+    atomic_store(&g_net_values, 1);
     atomic_store(&g_show_full_user, 0);
 
     probe_os_version();
     probe_cpu_static();
+    probe_hags();
     // probe_smbios / probe_disks / probe_nets / probe_gpus run on the background sampler thread.
     // PDH, NVML, WLAN, services, startup, users and UWP history load lazily on demand.
 
@@ -6467,7 +6883,7 @@ void tm_sys_start(uint64_t host) {
 
     // Fast synchronous baseline sample: frame 0 has real processes, CPU and memory; the background
     // thread resolves paths/users and publishes the fully probed frame immediately after.
-    sample_tick_ex(true);
+    sample_tick_ex(true, false);
 
     if (g_wake_event) {
         g_thread_handle = CreateThread(NULL, 0, sampler_thread_proc, NULL, 0, NULL);
@@ -6532,4 +6948,26 @@ void tm_sys_delete_history(void) {
     atomic_store(&g_delete_history_flag, true);
     atomic_store(&g_force_flag, true);
     if (g_wake_event) SetEvent(g_wake_event);
+}
+
+void tm_sys_mark_eff_dirty(void) {
+    atomic_store(&g_eff_dirty, true);
+    tm_sys_force_refresh();
+}
+
+bool tm_sys_is_pid_explorer(uint32_t pid) {
+    if (pid == 0) return false;
+    bool is_explorer = false;
+    AcquireSRWLockShared(&g_snap_lock);
+    const TmSnap *s = snap_read_locked();
+    if (s) {
+        for (uint32_t i = 0; i < s->proc_count && i < TM_MAX_PROCS; i++) {
+            if (s->procs[i].pid == pid) {
+                is_explorer = (ci_cmp(s->procs[i].name, "explorer.exe") == 0);
+                break;
+            }
+        }
+    }
+    ReleaseSRWLockShared(&g_snap_lock);
+    return is_explorer;
 }

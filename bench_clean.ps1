@@ -42,7 +42,7 @@ public class CB {
       Color cb = b.GetPixel(520, 100);
       if (tb.R > 80 || cb.R < 18 || cb.R > 32 || cb.G < 18 || cb.G > 32 || cb.B < 18 || cb.B > 32) return false;
       int bright = 0;
-      for (int y=95; y<135; y++) for (int x=375; x<540; x++) if (b.GetPixel(x,y).R > 120) bright++;
+      for (int y=95; y<135; y++) for (int x=60; x<540; x++) if (b.GetPixel(x,y).R > 120) bright++;
       return bright >= 30;
     }
   }
@@ -109,7 +109,7 @@ try {
 
   # Steady-state (10s quiet) — OURS
   $p = Start-Process -FilePath $Exe -PassThru
-  Start-Sleep -Milliseconds 3000; $p.Refresh()
+  Start-Sleep -Milliseconds 6000; $p.Refresh()
   $c0 = $p.TotalProcessorTime.TotalMilliseconds; $tsw = [System.Diagnostics.Stopwatch]::StartNew()
   Start-Sleep -Milliseconds 10000; $tsw.Stop(); $p.Refresh()
   $c1 = $p.TotalProcessorTime.TotalMilliseconds
@@ -122,14 +122,14 @@ try {
   # Steady-state (10s quiet) — STOCK
   KillStock | Out-Null
   Start-Process "C:\Windows\System32\Taskmgr.exe"
-  Start-Sleep -Milliseconds 4000
-  $stockPainted = Get-Process -Name Taskmgr -ErrorAction SilentlyContinue | Select-Object -First 1
-  $sc0 = $stockPainted.TotalProcessorTime.TotalMilliseconds; $tsw2 = [System.Diagnostics.Stopwatch]::StartNew()
-  Start-Sleep -Milliseconds 10000; $tsw2.Stop(); $stockPainted.Refresh()
-  $sc1 = $stockPainted.TotalProcessorTime.TotalMilliseconds
+  Start-Sleep -Milliseconds 6000
+  $sProc = Get-Process -Name Taskmgr -ErrorAction SilentlyContinue | Select-Object -First 1
+  $sc0 = $sProc.TotalProcessorTime.TotalMilliseconds; $tsw2 = [System.Diagnostics.Stopwatch]::StartNew()
+  Start-Sleep -Milliseconds 10000; $tsw2.Stop(); $sProc.Refresh()
+  $sc1 = $sProc.TotalProcessorTime.TotalMilliseconds
   $sCpu = ($sc1 - $sc0) / $tsw2.Elapsed.TotalSeconds
-  $sWs = $stockPainted.WorkingSet64 / 1MB; $sCom = $stockPainted.PrivateMemorySize64 / 1MB; $sThr = $stockPainted.Threads.Count; $sHnd = $stockPainted.HandleCount
-  $spObj = Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -Filter "IDProcess=$($stockPainted.Id)" -ErrorAction SilentlyContinue; $sPriv = if ($spObj) { [double]$spObj.WorkingSetPrivate / 1MB } else { 0.0 }
+  $sWs = $sProc.WorkingSet64 / 1MB; $sCom = $sProc.PrivateMemorySize64 / 1MB; $sThr = $sProc.Threads.Count; $sHnd = $sProc.HandleCount
+  $spObj = Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -Filter "IDProcess=$($sProc.Id)" -ErrorAction SilentlyContinue; $sPriv = if ($spObj) { [double]$spObj.WorkingSetPrivate / 1MB } else { 0.0 }
   KillStock | Out-Null
 
   Write-Output ("RAW steady ours: cpu=$oCpu ws=$oWs priv=$oPriv com=$oCom thr=$oThr hnd=$oHnd | stock: cpu=$sCpu ws=$sWs priv=$sPriv com=$sCom thr=$sThr hnd=$sHnd")

@@ -23,7 +23,8 @@ extern "C" {
 #define TM_ICON_SLOTS            200u
 #define TM_ICON_APP_LOGO         1u   // Task Manager app window icon (24x24)
 #define TM_ICON_DEFAULT_EXE      2u   // Miniature white window with blue header (24x24)
-#define TM_ICON_FIRST_PROC       3u   // Dynamic extracted HICON slots [3..199]
+#define TM_ICON_FIRST_PROC       3u   // Dynamic extracted HICON slots [3..198]
+#define TM_ICON_SERVICE          199u // Built-in Windows service double-gear icon (24x24)
 
 // History ring length
 #define TM_HIST_LEN              60u
@@ -62,6 +63,23 @@ enum {
     TM_I_HOVER_MIN           = 23,
     TM_I_HOVER_MAX           = 24,
     TM_I_HOVER_CLOSE         = 25,
+    TM_I_KEY_SEQ             = 30,  // pending key sequence / count
+    TM_I_KEY_CODE            = 31,  // pop next key code from 64-entry ring (-1 if empty)
+    TM_I_EXT_TAB_VALID       = 32,  // 0/1
+    TM_I_EXT_SUB_VALID       = 33,  // 0/1
+    TM_I_TRAY_OPT_SEQ        = 34,  // incremented on tray menu toggle
+    TM_I_CTRL_HELD           = 35,  // 0/1
+    TM_I_EXT_RUN_NEW_SEQ     = 36,  // incremented on forwarded /n
+    TM_I_EXT_NAV_VALID       = 37,  // 0/1
+    TM_I_EXT_NAV_VAL         = 38,  // 0/1
+    TM_I_LAST_MSG_SEQ        = 39,  // incremented on every tm_win_set_last_msg(_ex)
+    TM_I_LAST_MSG_IS_ERR     = 40,  // 0=info, 1=error
+    TM_I_LBTN_DOWN           = 42,  // 0/1 left mouse button currently held
+    TM_I_DETAIL_ROW_IDX      = 43,  // a = pid -> visible row index in details (-1 if absent)
+    TM_I_SVC_ROW_IDX_PID     = 44,  // a = pid -> first visible row index in services (-1 if absent)
+    TM_I_HWHEEL_SEQ          = 45,  // horizontal wheel sequence
+    TM_I_HWHEEL_DX           = 46,  // accumulated horizontal wheel delta (notches * 120)
+    TM_I_SAVED_OPT           = 400, // a = SavedSettings slot -> persisted value
 
     // Counts (after current filter & sort)
     TM_I_PROC_ROW_COUNT      = 100, // visible flattened rows (including section headers & expanded children)
@@ -282,12 +300,34 @@ enum {
     TM_OPT_HIDE_MINIMIZED    = 25,
     TM_OPT_SHOW_KERNEL_TIMES = 26,
     TM_OPT_SHOW_LOGICAL_CPU  = 27,
-    TM_OPT_PROC_SHOW_VALUES  = 28,  // 0=values, 1=percents
+    TM_OPT_PROC_SHOW_VALUES  = 28,  // 0=values, 1=percents (legacy Memory alias)
+    TM_OPT_DEFAULT_TAB       = 29,  // 0..7 persisted default start page
+    TM_OPT_DETAIL_COL_MASK   = 30,  // persisted Details column bitmask
+    TM_OPT_NAV_OPEN          = 31,  // persisted nav rail open state
+    TM_OPT_SEARCH_VISIBLE    = 32,  // 0/1 search box rendered (0 on Performance)
+    TM_OPT_MEM_VALUES        = 33,  // 1=values, 0=percents
+    TM_OPT_DISK_VALUES       = 34,  // 1=values, 0=percents
+    TM_OPT_FREEZE            = 35,  // 0/1 Ctrl-hold freeze
+    TM_OPT_NET_VALUES        = 36,  // 1=values, 0=percents
+    TM_OPT_TEXT_FOCUSED      = 37,  // 0/1 text field focused in Blood UI
+    TM_OPT_SVC_HIGHLIGHT_PID = 38,  // 0 or PID whose services should be highlighted/filtered
+    TM_OPT_PROC_COL_MASK     = 39,  // persisted Processes column bitmask (default 0x3F)
+    TM_OPT_HIST_COL_MASK     = 40,  // persisted App history column bitmask (default 0x0F)
+    TM_OPT_STARTUP_COL_MASK  = 41,  // persisted Startup column bitmask (default 0x0F)
+    TM_OPT_USER_COL_MASK     = 42,  // persisted Users column bitmask (default 0x3F)
+    TM_OPT_SVC_COL_MASK      = 43,  // persisted Services column bitmask (default 0x1F)
+    TM_OPT_RESIZE_CURSOR     = 44,  // 0=arrow, 1=IDC_SIZEWE (column divider hover/drag)
 };
 
 // Keys for tm_set_str(key, s, len)
 enum {
     TM_STR_SEARCH            = 1,
+    TM_STR_COL_ORDER_PROC    = 2,   // "0,1,2,..."
+    TM_STR_COL_ORDER_HIST    = 3,
+    TM_STR_COL_ORDER_STARTUP = 4,
+    TM_STR_COL_ORDER_USER    = 5,
+    TM_STR_COL_ORDER_DETAIL  = 6,
+    TM_STR_COL_ORDER_SVC     = 7,
 };
 
 // Actions for tm_action(act, a, b, text, len)
@@ -327,6 +367,22 @@ enum {
     TM_ACT_USER_LOGOFF       = 64,  // a = session_id
     TM_ACT_COPY_PERF         = 70,  // a = perf_sub
     TM_ACT_TOGGLE_EFF_GRP    = 71,  // a = group_id
+    TM_ACT_END_GROUP         = 72,  // a = group_id
+    TM_ACT_SWITCH_TO         = 73,  // a = pid (Win32 + UWP ApplicationFrameHost)
+    TM_ACT_STARTUP_PROPS     = 74,  // a = orig_idx (ShellExecuteEx "properties")
+    TM_ACT_MANAGE_USERS      = 75,  // opens ms-settings:otherusers / netplwiz
+    TM_ACT_OPEN_PERFMON      = 76,  // opens perfmon.exe
+    TM_ACT_OPEN_FEEDBACK     = 77,  // opens feedback-hub:
+    TM_ACT_LIVE_KERNEL_DUMP  = 78,  // b = 0 full live dump, 1 kernel stacks/mini (async)
+    TM_ACT_PROC_WIN_CMD      = 79,  // a = pid, b = 0 bring-to-front, 1 minimize, 2 maximize
+    TM_ACT_USER_CONNECT      = 80,  // a = session_id
+    TM_ACT_USER_SEND_MSG     = 81,  // a = session_id, text = "title|body" or "body"
+    TM_ACT_SVC_PAUSE         = 82,  // text = service name
+    TM_ACT_SVC_RESUME        = 83,  // text = service name
+    TM_ACT_COPY_TEXT         = 84,  // text = UTF-8 text to copy to clipboard
+    TM_ACT_ENSURE_SVCS_GOTO  = 85,  // a = pid -> ensure services loaded, return count
+    TM_ACT_OPEN_WIN_SETTINGS = 86,  // opens ms-settings:
+    TM_ACT_OPEN_HELP         = 87,  // opens Windows Task Manager help
 };
 
 // Exported C FFI functions (matched by `ffi.symbols: ["tm_*"]`)

@@ -19,15 +19,9 @@ struct GraphState {
     grid_offset: i64
     hist: [f32; 60]
     hist2: [f32; 60]
-}
-
-// Memory composition bar state: 4 proportional fractions
-// [in_use, modified, standby, free].
-@derive(Copy)
-struct CompState {
-    w: f32
-    h: f32
-    comp: [f32; 4]
+    scale: f32
+    stroke_rgb: u32
+    fill_rgb: u32
 }
 
 priv fn graph_clamp_pct(v: f32) -> f32 {
@@ -59,73 +53,83 @@ priv fn graph_clamp_frac(v: f32) -> f32 {
 fn graph_paint(g: GraphState, mut c: ui.canvas.Ctx) -> ui.canvas.Ctx {
     let w: f32 = if g.w < 8.0 { 8.0 } else { g.w }
     let h: f32 = if g.h < 8.0 { 8.0 } else { g.h }
-    let span_h: f32 = h - 2.0
+    // Multi-DPI: 1 physical pixel = 1/scale pt, snapped to physical pixel centers.
+    let sc: f32 = if g.scale >= 0.5 && g.scale <= 4.0 { g.scale } else { 1.5 }
+    let px1: f32 = 1.0 / sc
+    // Interior data box (1px crisp border = px1 pt on each side).
+    let span_x: f32 = w - 2.0 * px1
+    let span_y: f32 = h - 2.0 * px1
 
     // 10 horizontal rows x 20 scrolling 3-second time columns on full graphs.
+    // Gridlines are snapped to exact 1px physical centers (px1 pt stroke) so
+    // they render as solid 1px #2C2C2C lines at any DPI.
     if !g.mini {
-        let gst = ui.canvas.StrokeStyle { width: 1.0, ink: c_graph_grid(), dash_period: 0.0, dash_duty: 1.0 }
+        let gst = ui.canvas.StrokeStyle { width: px1, ink: c_graph_grid(), dash_period: 0.0, dash_duty: 1.0 }
         for j in 1u64..10u64 {
-            let y: f32 = h * (j.to_f32() / 10.0)
-            if y > 1.0 && y < h - 1.0 {
-                c.line(ui.canvas.Pt.new(1.0, y), ui.canvas.Pt.new(w - 1.0, y), gst)
+            let raw: f32 = (h - 0.55) * (j.to_f32() / 10.0) * sc
+            let ip: i64 = (raw + 0.5).to_i64()
+            let y: f32 = (ip.to_f32() + 0.5) / sc
+            if y > px1 && y < h - px1 {
+                c.line(ui.canvas.Pt.new(0.0, y), ui.canvas.Pt.new(span_x, y), gst)
             }
         }
-        // Real Task Manager graph: 1 line per 3 samples (3s), spaced 3/59 of
-        // the 60-sample interior width and scrolling left 1 sample per tick.
         let raw_ph: i64 = ((g.grid_offset % 3i64) + 3i64) % 3i64
         let ph: f32 = ((3i64 - raw_ph) % 3i64).to_f32()
         for k in 0u64..21u64 {
             let s: f32 = ph + k.to_f32() * 3.0
             if s <= 59.0 {
-                let x: f32 = 1.0 + (s / 59.0) * (w - 2.0)
-                if x > 1.5 && x < w - 1.5 {
-                    c.line(ui.canvas.Pt.new(x, 1.0), ui.canvas.Pt.new(x, h - 1.0), gst)
+                let raw: f32 = (s / 59.0) * (w - 2.0 * px1) * sc
+                let ip: i64 = (raw + 0.58).to_i64()
+                let x: f32 = (ip.to_f32() + 0.5) / sc
+                if x > px1 && x < w - 2.2 * px1 {
+                    c.line(ui.canvas.Pt.new(x, 0.0), ui.canvas.Pt.new(x, span_y), gst)
                 }
             }
         }
     }
 
     // Filled area under the primary curve (2 triangles per active segment).
-    let fill_col: ui.Color = c_graph_fill()
+    // Mini sparklines use the lighter sidebar fill sampled from the reference.
+    let fill_col: ui.Color = if g.fill_rgb != 0u32 { rgb(g.fill_rgb) } else if g.mini { rgb(0x19273Eu32) } else { c_graph_fill() }
     for i in 0u64..59u64 {
         let v0: f32 = g.hist[i]
         let v1: f32 = g.hist[i + 1u64]
         if v0 > 0.001 || v1 > 0.001 {
-            let x0: f32 = 1.0 + (i.to_f32() / 59.0) * (w - 2.0)
-            let x1: f32 = 1.0 + ((i + 1u64).to_f32() / 59.0) * (w - 2.0)
-            let y0: f32 = h - 1.0 - (graph_clamp_pct(v0) / 100.0) * span_h
-            let y1: f32 = h - 1.0 - (graph_clamp_pct(v1) / 100.0) * span_h
-            c.tri(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y1), ui.canvas.Pt.new(x1, h - 1.0), fill_col, fill_col, fill_col, 0u32)
-            c.tri(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, h - 1.0), ui.canvas.Pt.new(x0, h - 1.0), fill_col, fill_col, fill_col, 0u32)
+            let x0: f32 = (i.to_f32() / 59.0) * span_x
+            let x1: f32 = ((i + 1u64).to_f32() / 59.0) * span_x
+            let y0: f32 = span_y - (graph_clamp_pct(v0) / 100.0) * span_y
+            let y1: f32 = span_y - (graph_clamp_pct(v1) / 100.0) * span_y
+            c.tri(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y1), ui.canvas.Pt.new(x1, span_y), fill_col, fill_col, fill_col, 0u32)
+            c.tri(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, span_y), ui.canvas.Pt.new(x0, span_y), fill_col, fill_col, fill_col, 0u32)
         }
     }
 
-    // Primary curve stroke.
-    let curve_w: f32 = if g.mini { 1.1 } else { 1.35 }
-    let cst = ui.canvas.StrokeStyle { width: curve_w, ink: c_graph_curve(), dash_period: 0.0, dash_duty: 1.0 }
+    // Primary 1px curve stroke (#5C9EFA) on full graphs and mini sparklines.
+    let curve_col: ui.Color = if g.stroke_rgb != 0u32 { rgb(g.stroke_rgb) } else { c_graph_curve() }
+    let cst = ui.canvas.StrokeStyle { width: px1, ink: curve_col, dash_period: 0.0, dash_duty: 1.0 }
     for i in 0u64..59u64 {
         let v0: f32 = g.hist[i]
         let v1: f32 = g.hist[i + 1u64]
         if v0 > 0.001 || v1 > 0.001 {
-            let x0: f32 = 1.0 + (i.to_f32() / 59.0) * (w - 2.0)
-            let x1: f32 = 1.0 + ((i + 1u64).to_f32() / 59.0) * (w - 2.0)
-            let y0: f32 = h - 1.0 - (graph_clamp_pct(v0) / 100.0) * span_h
-            let y1: f32 = h - 1.0 - (graph_clamp_pct(v1) / 100.0) * span_h
+            let x0: f32 = (i.to_f32() / 59.0) * span_x
+            let x1: f32 = ((i + 1u64).to_f32() / 59.0) * span_x
+            let y0: f32 = span_y - (graph_clamp_pct(v0) / 100.0) * span_y
+            let y1: f32 = span_y - (graph_clamp_pct(v1) / 100.0) * span_y
             c.line(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y1), cst)
         }
     }
 
     // Optional dashed secondary curve (kernel time, disk write, network send).
     if !g.mini && g.has_dash {
-        let dst = ui.canvas.StrokeStyle { width: 1.1, ink: c_graph_curve(), dash_period: 5.0, dash_duty: 0.55 }
+        let dst = ui.canvas.StrokeStyle { width: px1, ink: c_graph_curve(), dash_period: 5.0, dash_duty: 0.55 }
         for i in 0u64..59u64 {
             let v0: f32 = g.hist2[i]
             let v1: f32 = g.hist2[i + 1u64]
             if v0 > 0.001 || v1 > 0.001 {
-                let x0: f32 = 1.0 + (i.to_f32() / 59.0) * (w - 2.0)
-                let x1: f32 = 1.0 + ((i + 1u64).to_f32() / 59.0) * (w - 2.0)
-                let y0: f32 = h - 1.0 - (graph_clamp_pct(v0) / 100.0) * span_h
-                let y1: f32 = h - 1.0 - (graph_clamp_pct(v1) / 100.0) * span_h
+                let x0: f32 = (i.to_f32() / 59.0) * span_x
+                let x1: f32 = ((i + 1u64).to_f32() / 59.0) * span_x
+                let y0: f32 = span_y - (graph_clamp_pct(v0) / 100.0) * span_y
+                let y1: f32 = span_y - (graph_clamp_pct(v1) / 100.0) * span_y
                 c.line(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y1), dst)
             }
         }
@@ -133,101 +137,38 @@ fn graph_paint(g: GraphState, mut c: ui.canvas.Ctx) -> ui.canvas.Ctx {
     c
 }
 
-// Canvas painter for the memory composition bar, drawn in the same 1.5x-crisp
-// style as Windows 11: #191919 bg, 1.33pt (2px @1.5x) #5C9EFA border and
-// dividers separating In-use (#0F1D34), Modified (#1C3559), Standby (#191919)
-// and Free (#191919). Fractions <= 0.001 draw no segment/dividers; a tiny
-// Modified sliver (> 0.001) still keeps both of its dividers visible.
-fn comp_paint(g: CompState, mut c: ui.canvas.Ctx) -> ui.canvas.Ctx {
-    let w: f32 = if g.w < 8.0 { 8.0 } else { g.w }
-    let h: f32 = if g.h < 8.0 { 8.0 } else { g.h }
-    let b: f32 = 1.33
-    let f0: f32 = graph_clamp_frac(g.comp[0])
-    let f1: f32 = graph_clamp_frac(g.comp[1])
-    let f2: f32 = graph_clamp_frac(g.comp[2])
-    let f3: f32 = graph_clamp_frac(g.comp[3])
-    let total: f32 = f0 + f1 + f2 + f3
-    let norm: f32 = if total > 0.0001 { total } else { 1.0 }
-    let x0: f32 = (f0 / norm) * w
-    let x1: f32 = ((f0 + f1) / norm) * w
-    let x2: f32 = ((f0 + f1 + f2) / norm) * w
-
-    // In-use fill (extends under a sub-2pt Modified sliver, matching Windows 11).
-    if f0 > 0.001 {
-        let fx1: f32 = if x1 > w - b {
-            w - b
-        } else if x1 < b {
-            b
-        } else {
-            x1
-        }
-        let col: ui.Color = c_comp_in_use()
-        c.tri(ui.canvas.Pt.new(b, b), ui.canvas.Pt.new(fx1, b), ui.canvas.Pt.new(fx1, h - b), col, col, col, 0u32)
-        c.tri(ui.canvas.Pt.new(b, b), ui.canvas.Pt.new(fx1, h - b), ui.canvas.Pt.new(b, h - b), col, col, col, 0u32)
-    }
-    // Modified fill (only when wide enough to show between its 2px dividers).
-    if f1 > 0.001 && (x1 - x0) > 2.0 {
-        let mx0: f32 = if x0 < b {
-            b
-        } else {
-            x0
-        }
-        let mx1: f32 = if x1 > w - b {
-            w - b
-        } else {
-            x1
-        }
-        if mx1 > mx0 + 0.1 {
-            let col2: ui.Color = c_comp_modified()
-            c.tri(ui.canvas.Pt.new(mx0, b), ui.canvas.Pt.new(mx1, b), ui.canvas.Pt.new(mx1, h - b), col2, col2, col2, 0u32)
-            c.tri(ui.canvas.Pt.new(mx0, b), ui.canvas.Pt.new(mx1, h - b), ui.canvas.Pt.new(mx0, h - b), col2, col2, col2, 0u32)
-        }
-    }
-
-    // 1px (2px @1.5x) #5C9EFA dividers at each visible segment boundary.
-    let dst = ui.canvas.StrokeStyle { width: b, ink: c_comp_border(), dash_period: 0.0, dash_duty: 1.0 }
-    if f0 > 0.001 && x0 > b && x0 < w - b {
-        c.line(ui.canvas.Pt.new(x0, b), ui.canvas.Pt.new(x0, h - b), dst)
-    }
-    if f1 > 0.001 && x1 > b && x1 < w - b {
-        c.line(ui.canvas.Pt.new(x1, b), ui.canvas.Pt.new(x1, h - b), dst)
-    }
-    if f2 > 0.001 && x2 > b && x2 < w - b {
-        c.line(ui.canvas.Pt.new(x2, b), ui.canvas.Pt.new(x2, h - b), dst)
-    }
-
-    // Outer border.
-    let hb: f32 = b * 0.5
-    c.line(ui.canvas.Pt.new(hb, hb), ui.canvas.Pt.new(w - hb, hb), dst)
-    c.line(ui.canvas.Pt.new(hb, h - hb), ui.canvas.Pt.new(w - hb, h - hb), dst)
-    c.line(ui.canvas.Pt.new(hb, 0.0), ui.canvas.Pt.new(hb, h), dst)
-    c.line(ui.canvas.Pt.new(w - hb, 0.0), ui.canvas.Pt.new(w - hb, h), dst)
-    c
-}
-
 // Full Task Manager graph: #191919 bg, 1px #757575 border, 10x20 grid,
 // filled area, solid primary curve + optional dashed secondary curve.
-pub fn draw_graph<Msg>(mut v: ui.View<Msg>, key: str, w: f32, h: f32, hist: [f32; 60], hist2: [f32; 60], has_dash: bool, grid_offset: i64) {
+pub fn draw_graph<Msg>(mut v: ui.View<Msg>, key: str, w: f32, h: f32, hist: [f32; 60], hist2: [f32; 60], has_dash: bool, grid_offset: i64, scale: f32) {
     let gw: f32 = if w < 8.0 { 8.0 } else { w }
     let gh: f32 = if h < 8.0 { 8.0 } else { h }
-    let gs = GraphState { w: gw, h: gh, mini: false, has_dash: has_dash, grid_offset: grid_offset, hist: hist, hist2: hist2 }
+    let sc: f32 = if scale >= 0.5 && scale <= 4.0 { scale } else { 1.5 }
+    let px1: f32 = 1.0 / sc
+    let gs = GraphState { w: gw, h: gh, mini: false, has_dash: has_dash, grid_offset: grid_offset, hist: hist, hist2: hist2, scale: sc, stroke_rgb: 0u32, fill_rgb: 0u32 }
     v.stack(key, ui.Box {
         w: .Fixed { pt: gw }, h: .Fixed { pt: gh }, gap: 0.0,
-        bg: c_graph_bg(), border_w: 1.0, border_color: c_graph_border(), clip: true,
+        bg: c_graph_bg(), border_w: px1, border_color: c_graph_border(), clip: true,
     }, |mut v| {
         v.canvas("cv", ui.Size { w: gw, h: gh }, gs, graph_paint)
     })
 }
 
-// Compact sidebar / core sparkline: same bg + 1px #757575 border, fill + 1.1pt curve.
-pub fn draw_mini_graph<Msg>(mut v: ui.View<Msg>, key: str, w: f32, h: f32, hist: [f32; 60]) {
+// Compact sidebar / core sparkline: #292929 bg + 1px crisp #757575 border,
+// #19273E fill + 1px #5C9EFA curve (sampled from the reference sidebar).
+pub fn draw_mini_graph<Msg>(mut v: ui.View<Msg>, key: str, w: f32, h: f32, hist: [f32; 60], scale: f32) {
+    draw_mini_graph_col(mut v, key, w, h, hist, scale, 0u32, 0u32)
+}
+
+pub fn draw_mini_graph_col<Msg>(mut v: ui.View<Msg>, key: str, w: f32, h: f32, hist: [f32; 60], scale: f32, stroke_rgb: u32, fill_rgb: u32) {
     let gw: f32 = if w < 8.0 { 8.0 } else { w }
     let gh: f32 = if h < 8.0 { 8.0 } else { h }
+    let sc: f32 = if scale >= 0.5 && scale <= 4.0 { scale } else { 1.5 }
+    let px1: f32 = 1.0 / sc
     let zero: [f32; 60] = [0.0f32; 60]
-    let gs = GraphState { w: gw, h: gh, mini: true, has_dash: false, grid_offset: 0i64, hist: hist, hist2: zero }
+    let gs = GraphState { w: gw, h: gh, mini: true, has_dash: false, grid_offset: 0i64, hist: hist, hist2: zero, scale: sc, stroke_rgb: stroke_rgb, fill_rgb: fill_rgb }
     v.stack(key, ui.Box {
         w: .Fixed { pt: gw }, h: .Fixed { pt: gh }, gap: 0.0,
-        bg: c_graph_bg(), border_w: 1.0, border_color: c_graph_border(), clip: true,
+        bg: rgb(0x292929u32), border_w: px1, border_color: c_graph_border(), clip: true,
     }, |mut v| {
         v.canvas("cv", ui.Size { w: gw, h: gh }, gs, graph_paint)
     })
@@ -235,15 +176,70 @@ pub fn draw_mini_graph<Msg>(mut v: ui.View<Msg>, key: str, w: f32, h: f32, hist:
 
 // Memory composition bar: #191919 bg, #5C9EFA border and dividers drawn in the
 // canvas (all four edges crisp), proportional segments from comp [0..4].
-pub fn draw_mem_comp_bar<Msg>(mut v: ui.View<Msg>, key: str, w: f32, h: f32, comp: [f32; 4]) {
+pub fn draw_mem_comp_bar<Msg>(mut v: ui.View<Msg>, key: str, w: f32, h: f32, comp: [f32; 4], scale: f32) {
     let gw: f32 = if w < 8.0 { 8.0 } else { w }
     let gh: f32 = if h < 8.0 { 8.0 } else { h }
-    let cs = CompState { w: gw, h: gh, comp: comp }
+    let sc: f32 = if scale >= 0.5 && scale <= 4.0 { scale } else { 1.5 }
+    let bpx: f32 = if sc < 1.2 { 1.0 } else { 2.0 }
+    let bpt: f32 = bpx / sc
+    let f0: f32 = graph_clamp_frac(comp[0])
+    let f1: f32 = graph_clamp_frac(comp[1])
+    let f2: f32 = graph_clamp_frac(comp[2])
+    let f3: f32 = graph_clamp_frac(comp[3])
+    let total: f32 = f0 + f1 + f2 + f3
+    let norm: f32 = if total > 0.0001 { total } else { 1.0 }
+    let wpx: f32 = (gw * sc + 0.5).to_i64().to_f32()
+    let s0i: i64 = ((f0 / norm) * wpx + 0.5).to_i64() - 1i64
+    let s1i: i64 = (((f0 + f1) / norm) * wpx + 0.5).to_i64() - 1i64
+    let maxs: f32 = wpx - 2.0 * bpx
+    let s0r: f32 = s0i.to_f32()
+    let s1r: f32 = s1i.to_f32()
+    let s0: f32 = if s0r < bpx { bpx } else if s0r > maxs { maxs } else { s0r }
+    let s1: f32 = if s1r < bpx { bpx } else if s1r > maxs { maxs } else { s1r }
+    let has_mod: bool = f1 > 0.001
+    let draw_mod: bool = has_mod && (s1 - (s0 + bpx)) >= 3.0
+    let fe0: f32 = if has_mod && !draw_mod { s1 + bpx } else { s0 + bpx }
+    let fe: f32 = if fe0 > wpx - bpx { wpx - bpx } else { fe0 }
+    let in_w: f32 = if f0 > 0.001 && fe > bpx { (fe - bpx) / sc } else { 0.0 }
+    let mod_w: f32 = if draw_mod && s1 > s0 + bpx { (s1 - (s0 + bpx)) / sc } else { 0.0 }
+    let d0_x: f32 = (s0 - bpx) / sc
+    let d1_x: f32 = (s1 - bpx) / sc
+    let col_in: ui.Color = c_comp_in_use()
+    let col_mod: ui.Color = c_comp_modified()
+    let col_b: ui.Color = c_comp_border()
     v.stack(key, ui.Box {
         w: .Fixed { pt: gw }, h: .Fixed { pt: gh }, gap: 0.0,
         bg: c_graph_bg(), clip: true,
     }, |mut v| {
-        v.canvas("cv", ui.Size { w: gw, h: gh }, cs, comp_paint)
+        v.stack("in", ui.Box {
+            w: .Fill, h: .Fill,
+            pad: ui.Insets { left: bpt, top: bpt, right: bpt, bottom: bpt },
+            clip: true,
+        }, |mut v| {
+            v.row("fills", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+                if in_w > 0.0 {
+                    v.row("fin", ui.Box { w: .Fixed { pt: in_w }, h: .Fill, bg: col_in }, |mut v| {})
+                }
+                if mod_w > 0.0 {
+                    v.row("fmod", ui.Box { w: .Fixed { pt: mod_w }, h: .Fill, bg: col_mod }, |mut v| {})
+                }
+            })
+            if f0 > 0.001 && s0 >= bpx && s0 + bpx <= wpx - bpx {
+                v.row("d0w", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+                    if d0_x > 0.0 { v.spacer("sp", .Fixed { pt: d0_x }, .Fixed { pt: 1.0 }) }
+                    v.row("d0", ui.Box { w: .Fixed { pt: bpt }, h: .Fill, bg: col_b }, |mut v| {})
+                })
+            }
+            if f0 > 0.001 && has_mod && s1 >= bpx && s1 + bpx <= wpx - bpx {
+                v.row("d1w", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+                    if d1_x > 0.0 { v.spacer("sp", .Fixed { pt: d1_x }, .Fixed { pt: 1.0 }) }
+                    v.row("d1", ui.Box { w: .Fixed { pt: bpt }, h: .Fill, bg: col_b }, |mut v| {})
+                })
+            }
+        })
+        let gb = v.open_row("bdr", ui.Box { w: .Fill, h: .Fill })
+        v.style(ui.Style { fill_color: .Some(ui.Color.clear()), border_w: bpt, border_color: .Some(col_b) })
+        v.end(move gb)
     })
 }
 
@@ -260,20 +256,24 @@ priv fn graph_grid_cols(n: u32) -> u32 {
 }
 
 // Per-logical-processor CPU grid: compact sparkline cell per core, 4pt gaps.
-pub fn draw_cpu_core_grid<Msg>(mut v: ui.View<Msg>, key: str, w: f32, h: f32, cores: Vec<f32>, logical: u32) {
+pub fn draw_cpu_core_grid<Msg>(mut v: ui.View<Msg>, key: str, w: f32, h: f32, cores: Vec<f32>, logical: u32, scale: f32) {
     let gw: f32 = if w < 16.0 { 16.0 } else { w }
     let gh: f32 = if h < 16.0 { 16.0 } else { h }
+    let sc: f32 = if scale >= 0.5 && scale <= 4.0 { scale } else { 1.5 }
+    let px1: f32 = 1.0 / sc
     let n: u32 = logical
     if n == 0u32 {
         return
     }
     let cols: u32 = graph_grid_cols(n)
     let rows: u32 = (n + cols - 1u32) / cols
-    let gap: f32 = 4.0
+    let dense: bool = rows > 8u32
+    let gap: f32 = if dense { 2.0 } else { 4.0 }
     let raw_w: f32 = (gw - gap * (cols - 1u32).to_f32()) / cols.to_f32()
     let raw_h: f32 = (gh - gap * (rows - 1u32).to_f32()) / rows.to_f32()
     let cw: f32 = if raw_w < 8.0 { 8.0 } else { raw_w }
-    let ch: f32 = if raw_h < 8.0 { 8.0 } else { raw_h }
+    let min_ch: f32 = if dense { 4.0 } else { 8.0 }
+    let ch: f32 = if raw_h < min_ch { min_ch } else { raw_h }
     let zero: [f32; 60] = [0.0f32; 60]
     v.col(key, ui.Box {
         w: .Fixed { pt: gw }, h: .Fixed { pt: gh }, gap: gap, clip: true, align: .Start,
@@ -293,10 +293,10 @@ pub fn draw_cpu_core_grid<Msg>(mut v: ui.View<Msg>, key: str, w: f32, h: f32, co
                                 hist[j] = cores[at]
                             }
                         }
-                        let gs = GraphState { w: cw, h: ch, mini: true, has_dash: false, grid_offset: 0i64, hist: hist, hist2: zero }
+                        let gs = GraphState { w: cw, h: ch, mini: true, has_dash: false, grid_offset: 0i64, hist: hist, hist2: zero, scale: sc, stroke_rgb: 0u32, fill_rgb: 0u32 }
                         v.stack("cc_${ci}", ui.Box {
                             w: .Fixed { pt: cw }, h: .Fixed { pt: ch }, gap: 0.0,
-                            bg: c_graph_bg(), border_w: 1.0, border_color: c_graph_border(), clip: true,
+                            bg: rgb(0x292929u32), border_w: px1, border_color: c_graph_border(), clip: true,
                         }, |mut v| {
                             v.canvas("cv", ui.Size { w: cw, h: ch }, gs, graph_paint)
                         })

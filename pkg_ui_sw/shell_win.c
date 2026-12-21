@@ -395,9 +395,23 @@ static float ui_scale_of(const WinShell *s) {
 }
 
 static float effective_scale(const WinShell *s) {
+    static float g_scale_override = -1.0f;
+    if (g_scale_override < 0.0f) {
+        wchar_t buf[32];
+        DWORD n = GetEnvironmentVariableW(L"TASKMGR_SCALE", buf, (DWORD)(sizeof(buf) / sizeof(buf[0])));
+        float v = 0.0f;
+        if (n > 0u && n < (DWORD)(sizeof(buf) / sizeof(buf[0]))) {
+            v = wcstof(buf, NULL);
+            if (!(v > 0.0f) || !isfinite(v)) v = 0.0f;
+            else if (v < 0.75f) v = 0.75f;
+            else if (v > 3.0f) v = 3.0f;
+        }
+        g_scale_override = v;
+    }
     float bs = (s && s->scale > 0.0f) ? s->scale : 1.0f;
     float es = bs * ui_scale_of(s);
-    return es < 0.5f ? 0.5f : es;
+    if (g_scale_override > 0.0f) es = g_scale_override * ui_scale_of(s);
+    return es < 0.5f ? 0.5f : (es > 4.0f ? 4.0f : es);
 }
 
 static int32_t clamp_fp16(double v) {
@@ -1029,6 +1043,10 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
             return 0;
         }
 
+        case WM_SHOWWINDOW:
+            if (lp == 0) s->hidden = (wp == FALSE);
+            return DefWindowProcW(hwnd, msg, wp, lp);
+
         case WM_SIZE: {
             if (wp == SIZE_MINIMIZED) return 0;
             uint32_t px_w = (uint32_t)LOWORD(lp);
@@ -1064,6 +1082,9 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
         }
 
         case WM_SETTINGCHANGE:
+#ifdef BLOOD_UI_SW
+            ui_gpu_refresh_cleartype();
+#endif
             if (lp != 0 && wcscmp((const wchar_t *)lp, L"ImmersiveColorSet") == 0) {
                 apply_dwm_attributes(s);
             }
@@ -1078,6 +1099,7 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
 
         case WM_KILLFOCUS:
             s->pending_high_surrogate = 0u;
+            maybe_push_mods(s, 0u, mono_ns());
             if (s->focused) {
                 s->focused = false;
                 (void)push_event_shell(s, (HostEvent){ .kind = UI_EV_BLUR, .t_ns = mono_ns() });
@@ -1180,10 +1202,15 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
             if (vk == VK_F4 && (mods & UI_MOD_OPT) != 0u) {
                 return DefWindowProcW(hwnd, msg, wp, lp); // Let Alt+F4 trigger WM_CLOSE
             }
+            if (vk == VK_SPACE && (mods & UI_MOD_OPT) != 0u) {
+                return DefWindowProcW(hwnd, msg, wp, lp); // Let Alt+Space open the Windows system menu
+            }
+#ifndef BLOOD_UI_SW
             if (vk == VK_F11 && mods == 0u) {
                 (void)toggle_fullscreen_shell(s);
                 return 0;
             }
+#endif
             int32_t named = ui_win_vk_to_key(vk);
             if (named != 0) {
                 (void)push_event_shell(s, (HostEvent){

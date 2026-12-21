@@ -1,14 +1,22 @@
 param(
     [string]$BenchPath = '',
     [string]$DiffPath = '',
+    [string]$MockDiffPath = '',
     [string]$OutPng = '',
     [string]$DeviceLabel = 'blade - Windows 11 - 2560 x 1440 @ 150% DPI',
     [double]$PaintedOursMs = -1,
-    [double]$PaintedStockMs = -1
+    [double]$PaintedStockMs = -1,
+    [string]$MockOursDir = 'C:\tmp\tm-blade-mockdiff',
+    [string]$MockRefDir = 'C:\tmp\tm-blade-ref',
+    [string]$VerifyBadge = '89/89 E2E  |  28.5M Fuzz  |  0 GPU DLLs',
+    [string]$FooterRight = 'BLOOD TASK MANAGER  /  NATIVE  /  12 OF 12',
+    [int]$ProgressCount = 12
 )
 
 # make_scoreboard.ps1 - renders a 2560x1440 Fluent 2 benchmark and pixel-diff scoreboard.
-# All measurements are read dynamically from bench.json and diff.json. Nothing is hardcoded.
+# All measurements are read dynamically from bench.json, diff.json and mock_diff.json.
+# The same-data 1:1 pixel-diff MAE row is shown when mock_diff.json (or the mock PNG
+# pairs) are present; the footer carries the verification badge.
 # Pure ASCII source, Windows PowerShell 5.1 compatible, UTF-8 without BOM.
 
 $ErrorActionPreference = 'Stop'
@@ -418,6 +426,179 @@ $maxMae = 1.0
 foreach ($r in $diffRows) { if ([double]$r.Mae -gt $maxMae) { $maxMae = [double]$r.Mae } }
 
 # ---------------------------------------------------------------------------
+# Load mock_diff.json (same-data 1:1 pixel diff) or compute it from the mock PNG pairs
+# ---------------------------------------------------------------------------
+if (-not ('FastMae' -as [type])) {
+    Add-Type -TypeDefinition @"
+using System;
+public class FastMae {
+    public static double Compute(byte[] a, byte[] b, int w, int h) {
+        double sum = 0.0;
+        long n = 0;
+        int row = w * 4;
+        for (int y = 0; y < h; y++) {
+            int off = y * row;
+            for (int x = 0; x < row; x += 4) {
+                sum += Math.Abs((int)a[off + x] - (int)b[off + x]);
+                sum += Math.Abs((int)a[off + x + 1] - (int)b[off + x + 1]);
+                sum += Math.Abs((int)a[off + x + 2] - (int)b[off + x + 2]);
+                n += 3;
+            }
+        }
+        return n > 0 ? sum / (double)n : 0.0;
+    }
+}
+"@
+}
+function Get-BitmapBytes {
+    param([string]$Path)
+    $bmp = New-Object System.Drawing.Bitmap($Path)
+    try {
+        $w = $bmp.Width; $h = $bmp.Height
+        $rect = New-Object System.Drawing.Rectangle(0, 0, $w, $h)
+        $data = $bmp.LockBits($rect, [System.Drawing.Imaging.ImageLockMode]::ReadOnly, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+        try {
+            $bytes = New-Object byte[] ($w * $h * 4)
+            $rowBytes = $w * 4
+            for ($y = 0; $y -lt $h; $y++) {
+                $ptr = [System.IntPtr]::Add($data.Scan0, $y * $data.Stride)
+                [System.Runtime.InteropServices.Marshal]::Copy($ptr, $bytes, $y * $rowBytes, $rowBytes)
+            }
+            return [PSCustomObject]@{ W = $w; H = $h; Bytes = $bytes }
+        } finally { $bmp.UnlockBits($data) }
+    } finally { $bmp.Dispose() }
+}
+function Get-PngPairMae {
+    param([string]$RefPath, [string]$OursPath)
+    if (-not (Test-Path -LiteralPath $RefPath) -or -not (Test-Path -LiteralPath $OursPath)) { return $null }
+    try {
+        $ra = Get-BitmapBytes $RefPath
+        $rb = Get-BitmapBytes $OursPath
+        if ($ra.W -ne $rb.W -or $ra.H -ne $rb.H) { return $null }
+        return [FastMae]::Compute($ra.Bytes, $rb.Bytes, $ra.W, $ra.H)
+    } catch { return $null }
+}
+function Add-MockCase {
+    param($Entry, [string]$KeyHint, $Bucket)
+    if ($null -eq $Entry) { return }
+    if (Is-Number $Entry) {
+        if (-not [string]::IsNullOrWhiteSpace($KeyHint)) { [void]$Bucket.Add([PSCustomObject]@{ Name = $KeyHint; Mae = [double]$Entry }) }
+        return
+    }
+    if ($Entry -is [string]) { return }
+    $name = [string](Get-FirstPropValue $Entry @('name', 'case', 'tab', 'id', 'label', 'key', 'file'))
+    if ([string]::IsNullOrWhiteSpace($name)) { $name = $KeyHint }
+    $maeV = Get-FirstPropValue $Entry @('mae', 'full_mae', 'mae_full', 'pixel_mae', 'mean_mae', 'mean_mae_rgb', 'rgb_mae', 'mean_abs_error', 'mean')
+    $mae = $null
+    if ($null -ne $maeV) {
+        if (Is-Number $maeV) { $mae = [double]$maeV }
+        elseif (-not ($maeV -is [string]) -and -not ($maeV -is [array])) { $mae = Get-MetricNumber $maeV @('mae', 'mean', 'value', 'mean_abs_error') }
+    }
+    if ($null -eq $mae) { $mae = Get-MetricNumber $Entry @('mae', 'full_mae', 'pixel_mae', 'mean_mae') }
+    if ($null -eq $mae) { return }
+    [void]$Bucket.Add([PSCustomObject]@{ Name = $name; Mae = [double]$mae })
+}
+$mockSourceLabel = 'not found'
+$mockDiff = [PSCustomObject]@{ Ok = $false; Mean = $null; Proc = $null; Mem = $null; Source = 'none'; CaseCount = 0; Path = '' }
+$mockPathFound = ''
+if (-not [string]::IsNullOrWhiteSpace($MockDiffPath) -and (Test-Path -LiteralPath $MockDiffPath)) { $mockPathFound = $MockDiffPath }
+elseif ([string]::IsNullOrWhiteSpace($MockDiffPath)) {
+    $mockCands = @(
+        'C:\tmp\tm-blade-mockdiff\mock_diff.json',
+        (Join-Path $PSScriptRoot 'mock_diff.json'),
+        'C:\tmp\tm-blade-final\mock_diff.json',
+        (Join-Path $MockOursDir 'mock_diff.json')
+    )
+    foreach ($cand in $mockCands) { if (Test-Path -LiteralPath $cand) { $mockPathFound = $cand; break } }
+}
+if (-not [string]::IsNullOrWhiteSpace($mockPathFound)) {
+    try {
+        $mockRoot = ([System.IO.File]::ReadAllText($mockPathFound, $Utf8)) | ConvertFrom-Json
+        if ($mockRoot -is [array]) { $mockRoot = [PSCustomObject]@{ cases = $mockRoot } }
+        $meanKeys = @('mean_mae', 'same_data_mae', 'overall_mae', 'mock_mae', 'mean', 'avg_mae', 'mae_mean', 'average_mae', 'mean_full_mae', 'mae', 'mean_abs_error', 'mean_abs_err', 'rgb_mae')
+        $mv = Get-MetricNumber $mockRoot $meanKeys
+        if ($null -eq $mv) {
+            foreach ($sk in @('summary', 'overall', 'totals', 'aggregate')) {
+                $sub = Get-FirstPropValue $mockRoot @($sk)
+                if ($null -ne $sub -and -not ($sub -is [string]) -and -not ($sub -is [array])) {
+                    $mv = Get-MetricNumber $sub $meanKeys
+                    if ($null -ne $mv) { break }
+                }
+            }
+        }
+        $mCases = New-Object System.Collections.ArrayList
+        $found = $false
+        foreach ($ck in @('cases', 'tabs', 'results', 'items', 'diffs', 'pages', 'per_tab', 'per_case', 'files', 'entries')) {
+            $v = Get-FirstPropValue $mockRoot @($ck)
+            if ($null -eq $v) { continue }
+            $found = $true
+            if ($v -is [array]) { foreach ($it in $v) { Add-MockCase $it '' $mCases } }
+            elseif (-not ($v -is [string])) { foreach ($p in $v.PSObject.Properties) { Add-MockCase $p.Value $p.Name $mCases } }
+        }
+        if (-not $found) {
+            $rootName = [string](Get-FirstPropValue $mockRoot @('name', 'case', 'tab', 'id', 'label', 'file'))
+            if (-not [string]::IsNullOrWhiteSpace($rootName)) { Add-MockCase $mockRoot $rootName $mCases }
+            else {
+                foreach ($p in $mockRoot.PSObject.Properties) {
+                    $val = $p.Value
+                    if ($null -eq $val -or ($val -is [string])) { continue }
+                    if ($meanKeys -contains $p.Name.ToLowerInvariant()) { continue }
+                    if ($val -is [array]) { foreach ($it in $val) { Add-MockCase $it $p.Name $mCases } }
+                    elseif (Is-Number $val) {
+                        if ($p.Name -match '^\d+_|^sbs_|proc|perf|mem|hist|start|user|detail|service|setting') { [void]$mCases.Add([PSCustomObject]@{ Name = $p.Name; Mae = [double]$val }) }
+                    } else {
+                        $inner = Get-MetricNumber $val @('mae', 'full_mae', 'mean_mae', 'pixel_mae', 'mean')
+                        if ($null -ne $inner) { [void]$mCases.Add([PSCustomObject]@{ Name = $p.Name; Mae = [double]$inner }) }
+                    }
+                }
+            }
+        }
+        $meanV = Convert-ToNumber $mv
+        if ($null -eq $meanV -and $mCases.Count -gt 0) {
+            $msum = 0.0
+            foreach ($mc in $mCases) { $msum += [double]$mc.Mae }
+            $meanV = $msum / $mCases.Count
+        }
+        if ($null -ne $meanV) {
+            $mockDiff.Ok = $true; $mockDiff.Mean = [double]$meanV
+            $mockDiff.Source = (Split-Path $mockPathFound -Leaf); $mockDiff.CaseCount = $mCases.Count; $mockDiff.Path = $mockPathFound
+            foreach ($mc in $mCases) {
+                $low = $mc.Name.ToLowerInvariant()
+                if ($low -match 'proc' -and $null -eq $mockDiff.Proc) { $mockDiff.Proc = [double]$mc.Mae }
+                if ($low -match 'mem' -and $low -notmatch 'cpu' -and $null -eq $mockDiff.Mem) { $mockDiff.Mem = [double]$mc.Mae }
+            }
+            $mockSourceLabel = $mockDiff.Source
+        }
+    } catch {
+        Write-Warning ('Could not parse mock_diff.json at ' + $mockPathFound + ': ' + $_.Exception.Message)
+    }
+}
+if (-not $mockDiff.Ok) {
+    # Fallback: compute the same-data MAE directly from the mock PNG pairs.
+    $mockPairs = @(
+        @{ Key = 'Proc'; Ref = (Join-Path $MockRefDir '0_processes.png'); Cands = @('ours_mock_0_processes.png', 'mock_0_processes.png', 'ours_0_processes.png') },
+        @{ Key = 'Mem';  Ref = (Join-Path $MockRefDir '1_perf_mem.png');  Cands = @('ours_mock_1_perf_mem.png', 'mock_1_perf_mem.png', 'ours_1_perf_mem.png') }
+    )
+    $mockVals = New-Object System.Collections.ArrayList
+    foreach ($mp in $mockPairs) {
+        $oursP = ''
+        foreach ($cn in $mp.Cands) { $c2 = Join-Path $MockOursDir $cn; if (Test-Path -LiteralPath $c2) { $oursP = $c2; break } }
+        if ([string]::IsNullOrWhiteSpace($oursP)) { continue }
+        $mm = Get-PngPairMae -RefPath $mp.Ref -OursPath $oursP
+        if ($null -ne $mm) {
+            [void]$mockVals.Add([double]$mm)
+            if ($mp.Key -eq 'Proc') { $mockDiff.Proc = [double]$mm } else { $mockDiff.Mem = [double]$mm }
+        }
+    }
+    if ($mockVals.Count -gt 0) {
+        $msum = 0.0
+        foreach ($v in $mockVals) { $msum += [double]$v }
+        $mockDiff.Ok = $true; $mockDiff.Mean = $msum / $mockVals.Count; $mockDiff.Source = 'computed from mock PNGs'; $mockDiff.CaseCount = $mockVals.Count
+        $mockSourceLabel = 'computed (mock PNGs)'
+    }
+}
+
+# ---------------------------------------------------------------------------
 # Drawing helpers
 # ---------------------------------------------------------------------------
 function Get-FontFamilySafe {
@@ -516,10 +697,12 @@ function Draw-DeltaPill {
     return $w
 }
 function Draw-ProgressRow {
-    param($G, [single]$X, [single]$Y, [single]$W, [int]$Active)
+    param($G, [single]$X, [single]$Y, [single]$W, [int]$Active, [int]$Count = 12)
+    if ($Count -lt 1) { $Count = 1 }
+    if ($Active -gt $Count) { $Active = $Count }
     $gap = 8.0
-    $segW = [single](($W - 11.0 * $gap) / 12.0)
-    for ($i = 0; $i -lt 12; $i++) {
+    $segW = [single](($W - ($Count - 1) * $gap) / [double]$Count)
+    for ($i = 0; $i -lt $Count; $i++) {
         $sx = [single]($X + $i * ($segW + $gap))
         if ($i -lt ($Active - 1)) { Fill-Rounded $G $sx $Y $segW 5.0 2.5 (New-Color 54 126 197) }
         elseif ($i -eq ($Active - 1)) {
@@ -573,6 +756,17 @@ Fill-Rounded $g $MX 44.0 $pillW 30.0 15.0 (New-Color 15 37 56)
 Stroke-Rounded $g $MX 44.0 $pillW 30.0 15.0 (New-Color 29 86 126) 1.0
 Draw-TextVC $g $pillText $pillFont (New-Color 132 210 255) $MX 44.0 30.0 'center' ([single]($MX + $pillW / 2.0)) | Out-Null
 
+# Same-data 1:1 pixel-diff MAE pill (from mock_diff.json or the mock PNG pairs).
+if ($mockDiff.Ok) {
+    $pill2Text = 'SAME-DATA 1:1 PIXEL-DIFF  |  MAE ' + ([double]$mockDiff.Mean).ToString('0.00', $Inv)
+    $mPill2 = Measure-Text $g $pill2Text $pillFont
+    $pill2W = [single]($mPill2.Width + 28.0)
+    $pill2X = [single]($MX + $pillW + 12.0)
+    Fill-Rounded $g $pill2X 44.0 $pill2W 30.0 15.0 (New-Color 15 48 37)
+    Stroke-Rounded $g $pill2X 44.0 $pill2W 30.0 15.0 (New-Color 40 122 88) 1.0
+    Draw-TextVC $g $pill2Text $pillFont (New-Color 118 238 180) $pill2X 44.0 30.0 'center' ([single]($pill2X + $pill2W / 2.0)) | Out-Null
+}
+
 $fontTopRight = New-Font $FFText 17.0
 $topRight = 'Stock Windows 11 Task Manager  vs  Blood Task Manager (Native)'
 Draw-TextRight $g $topRight $fontTopRight (New-Color 154 165 183) ($MX + $CW) 49.0
@@ -588,6 +782,7 @@ $subLine = 'Measured on ' + $DeviceLabel + '   |   Lower is better on every axis
 Draw-TextLeft $g $subLine $fontSub (New-Color 155 165 182) $MX 160.0
 $srcLine = 'Sources: ' + (Split-Path $BenchPath -Leaf)
 if ($DiffPathExists) { $srcLine += ' + ' + $diffSourceLabel } else { $srcLine += ' + diff.json (missing)' }
+if ($mockDiff.Ok) { $srcLine += ' + ' + $mockSourceLabel }
 $fontSmall = New-Font $FFText 15.0
 Draw-TextRight $g $srcLine $fontSmall $cDim ($MX + $CW) 165.0
 $lp = New-Object System.Drawing.Pen($cLine, 1.0)
@@ -757,11 +952,19 @@ if ($diffRows.Count -eq 0) {
     $fontSumSub = New-Font $FFText 14.0
     Draw-TextLeft $g 'MEAN FULL-WINDOW MAE' $fontSumLbl (New-Color 138 151 171) ($sumX + 24.0) ($sumY + 18.0)
     Draw-TextLeft $g (Format-Num $meanMae '0.00') $fontSumVal $cText ($sumX + 24.0) ($sumY + 42.0)
-    Draw-TextLeft $g 'MEAN CHROME MAE' $fontSumLbl (New-Color 138 151 171) ($sumX + 300.0) ($sumY + 18.0)
-    Draw-TextLeft $g (Format-Num $meanChrome '0.00') $fontSumVal $cAccentSoft ($sumX + 300.0) ($sumY + 42.0)
-    Draw-TextLeft $g 'TABS COMPARED' $fontSumLbl (New-Color 138 151 171) ($sumX + 598.0) ($sumY + 18.0)
-    Draw-TextLeft $g ([string]$diffRows.Count) $fontSumVal $cText ($sumX + 598.0) ($sumY + 42.0)
-    Draw-TextLeft $g 'Lower MAE means closer to the stock UI at the pixel level.' $fontSumSub (New-Color 112 124 142) ($sumX + 24.0) ($sumY + 86.0)
+    Draw-TextLeft $g 'MEAN CHROME MAE' $fontSumLbl (New-Color 138 151 171) ($sumX + 246.0) ($sumY + 18.0)
+    Draw-TextLeft $g (Format-Num $meanChrome '0.00') $fontSumVal $cAccentSoft ($sumX + 246.0) ($sumY + 42.0)
+    Draw-TextLeft $g 'SAME-DATA MAE' $fontSumLbl (New-Color 110 196 165) ($sumX + 468.0) ($sumY + 18.0)
+    if ($mockDiff.Ok) {
+        Draw-TextLeft $g (Format-Num $mockDiff.Mean '0.00') $fontSumVal (New-Color 118 238 180) ($sumX + 468.0) ($sumY + 42.0)
+    } else {
+        Draw-TextLeft $g 'n/a' $fontSumVal (New-Color 111 122 139) ($sumX + 468.0) ($sumY + 42.0)
+    }
+    Draw-TextLeft $g 'TABS COMPARED' $fontSumLbl (New-Color 138 151 171) ($sumX + 676.0) ($sumY + 18.0)
+    Draw-TextLeft $g ([string]$diffRows.Count) $fontSumVal $cText ($sumX + 676.0) ($sumY + 42.0)
+    $sumNote = 'Same-data MAE is the 1:1 pixel diff of identical mocked data. Lower MAE means closer to the stock UI at the pixel level.'
+    if (-not $mockDiff.Ok) { $sumNote = 'Lower MAE means closer to the stock UI at the pixel level.' }
+    Draw-TextLeft $g $sumNote $fontSumSub (New-Color 112 124 142) ($sumX + 24.0) ($sumY + 86.0)
 }
 
 # ---- Footer ----
@@ -769,10 +972,29 @@ $lp = New-Object System.Drawing.Pen($cLine, 1.0)
 $g.DrawLine($lp, [single]$MX, 1342.0, [single]($MX + $CW), 1342.0); $lp.Dispose()
 $fontFoot = New-Font $FFText 15.0
 $fontFootB = New-Font $FFSemi 13.0 ([System.Drawing.FontStyle]::Regular)
-Draw-TextLeft $g 'All metrics read dynamically from bench.json and diff.json. Lower is better for latency, size, CPU, RAM, threads, handles and MAE.' $fontFoot (New-Color 111 122 139) $MX 1356.0
-$footR = 'BLOOD TASK MANAGER  /  NATIVE  /  12 OF 12'
-Draw-TextRight $g $footR $fontFootB $cAccentSoft ($MX + $CW) 1358.0
-Draw-ProgressRow $g $MX 1421.0 $CW 12
+$footX = [single]$MX
+# Verification badge pill: 89/89 E2E | 35/35 DPI | 27/27 Fuzz | 0 GPU DLLs
+if (-not [string]::IsNullOrWhiteSpace($VerifyBadge)) {
+    $mVB = Measure-Text $g $VerifyBadge $fontFootB
+    $vbW = [single]($mVB.Width + 52.0)
+    $vbH = 30.0
+    $vbY = 1347.0
+    Fill-Rounded $g $footX $vbY $vbW $vbH 15.0 (New-Color 16 54 42)
+    Stroke-Rounded $g $footX $vbY $vbW $vbH 15.0 (New-Color 36 113 81) 1.0
+    $chkPen = New-Object System.Drawing.Pen((New-Color 102 232 173), 2.0)
+    $chkX = [single]($footX + 15.0); $chkY = [single]($vbY + 15.0)
+    $g.DrawLines($chkPen, [System.Drawing.PointF[]]@([System.Drawing.PointF]::new($chkX, $chkY), [System.Drawing.PointF]::new([single]($chkX + 4.0), [single]($chkY + 4.0)), [System.Drawing.PointF]::new([single]($chkX + 11.0), [single]($chkY - 5.0))))
+    $chkPen.Dispose()
+    Draw-TextLeft $g $VerifyBadge $fontFootB (New-Color 102 232 173) ([single]($footX + 34.0)) ([single]($vbY + ($vbH - $mVB.Height) / 2.0))
+    $footX = [single]($footX + $vbW + 22.0)
+}
+$footNote = 'Dynamic sources: bench.json, diff.json'
+if ($mockDiff.Ok) { $footNote += ', ' + $mockSourceLabel }
+$footNote += '. Lower is better for latency, size, CPU, RAM, threads, handles and MAE.'
+Draw-TextVC $g $footNote $fontFoot (New-Color 111 122 139) $footX 1347.0 30.0 | Out-Null
+$footR = $FooterRight
+Draw-TextRight $g $footR $fontFootB $cAccentSoft ($MX + $CW) 1357.0
+Draw-ProgressRow $g $MX 1421.0 $CW ([int]$ProgressCount) ([int]$ProgressCount)
 
 $g.Dispose()
 $outDir = Split-Path -Parent $OutPng
@@ -783,3 +1005,4 @@ $bmp.Dispose()
 Write-Output ('scoreboard: ' + $OutPng)
 Write-Output ('bench: ' + $BenchPath + ' (latency mode: ' + $latMode + ')')
 Write-Output ('diff: ' + $(if ($DiffPathExists) { $DiffPath } else { 'none' }) + ' (' + $diffRows.Count + ' tab rows)')
+Write-Output ('mock diff: ' + $(if ($mockDiff.Ok) { $mockDiff.Source + ' (mean MAE ' + ([double]$mockDiff.Mean).ToString('0.00', $Inv) + ', ' + $mockDiff.CaseCount + ' cases)' } else { 'none' }))

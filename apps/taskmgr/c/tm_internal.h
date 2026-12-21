@@ -29,6 +29,7 @@ uint64_t tm_win_host(void);
 void     tm_win_wake(void);
 void     tm_win_update_tray(double cpu_pct);
 void     tm_win_set_last_msg(const char *msg);
+void     tm_win_set_last_msg_ex(const char *msg, int is_err);
 void     tm_win_get_last_msg(char *out, size_t cap);
 void     tm_win_set_browse_result(const char *path);
 void     tm_win_get_browse_result(char *out, size_t cap);
@@ -37,6 +38,9 @@ void     tm_win_get_browse_result(char *out, size_t cap);
 void     tm_meta_init(void);
 void     tm_meta_stop(void);
 void     tm_meta_request(uint32_t pid, const wchar_t *exe_name);
+bool     tm_meta_try_request(uint32_t pid, const wchar_t *exe_name);
+uint32_t tm_meta_icon_for_aumid(const wchar_t *aumid);
+void     tm_meta_get_cmd_w(uint32_t pid, wchar_t *out, size_t cap);
 uint32_t tm_meta_get_info(uint32_t pid, char *desc_out, size_t desc_cap,
                           char *pub_out, size_t pub_cap,
                           char *path_out, size_t path_cap,
@@ -60,6 +64,13 @@ bool     tm_sys_get_startup_entry(uint32_t orig_idx, bool *enabled, uint32_t *so
                                   wchar_t *cmd, size_t cmd_cap);
 void     tm_sys_refresh_startup_and_services(void);
 void     tm_sys_delete_history(void);
+void     tm_sys_mark_eff_dirty(void);
+bool     tm_sys_is_pid_explorer(uint32_t pid);
+bool     tm_sys_get_startup_entry_ex(uint32_t orig_idx, bool *enabled, uint32_t *source,
+                                     bool *is_hklm,
+                                     wchar_t *reg_name, size_t rn_cap,
+                                     wchar_t *reg_path, size_t rp_cap,
+                                     wchar_t *cmd, size_t cmd_cap);
 
 // Provided by tm_actions.c
 int64_t  tm_action_sys(uint32_t act, uint64_t a, uint64_t b, const uint8_t *text, uint64_t len);

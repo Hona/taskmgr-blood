@@ -4,19 +4,36 @@ namespace taskmgr
 // tables.blood — the 5 remaining Windows 11 25H2 Task Manager table tabs:
 //   App history  ·  Startup apps  ·  Users  ·  Details  ·  Services
 //
-// Shared table language (verified against blade factory-default REF shots):
-//   • 36 pt column header (#191919); sorted boxed columns (App history /
-//     Startup / Users) use #272727 with a crisp white focus border; classic
-//     ListView headers (Details / Services) keep #191919 with #636363 column
-//     dividers and no bottom rule.
-//   • Top-centred 10.5 pt sort chevron, 11.5 pt bottom-left / bottom-right
-//     label.
-//   • 1 px vertical column dividers (#2D2D2D rows); no horizontal row rules.
-//   • 20 pt right-hand scrollbar gutter (#171717 track, #959595 3.3 pt thumb).
-//   • Row hover / selection highlights; #1D1F21 heat tint (+ #27292B when
-//     selected) on App history + Users numeric columns; #162430 accent
-//     selection on Details / Services.
+// Measured at 1.5x DPI against blade factory-default REF captures (1804×1352):
+//   • Card seam: tables start at (364, 80) px; inner card height = win_h - TITLEBAR_H - 2.667 pt.
+//   • Command bar divider: 2 px #2C2C2C (y=153..154).
+//   • Boxed headers (App history / Startup / Users): 36 pt (54 px) cells,
+//     2 px rgba-white-9% dividers, sorted cell #272727 + 1 px #FFFFFF focus
+//     box inset 1 px from the top; 2 px #2D2D2D rule under the header.
+//   • Classic ListView headers (Details / Services): #191919, 1 px #636363
+//     dividers, no bottom rule; Details header 21.333 pt (32 px), Services
+//     header 23.333 pt (35 px).
+//   • Rows: 28 pt (42 px) boxed tabs, 19.333 pt (29 px) Details,
+//     21.333 pt (32 px) Services.
+//   • Classic scrollbar gutter 17.333 pt (26 px) with 3.333 pt (5 px) thumb.
 // ════════════════════════════════════════════════════════════════════════════
+
+// ── Measured layout constants (logical pt at 1.5x DPI) ─────────────────────
+priv const TBL_SEAM: f32        = 1.333  // 2 px card border (left/top/right/bottom)
+priv const TBL_CARD_BORD: f32   = 2.667  // 4 px total horizontal/vertical card border
+priv const TBL_AH_SUB_H: f32    = 59.333 // 89 px App history subtitle block
+priv const TBL_ST_SUB_H: f32    = 48.667 // 73 px Startup BIOS block
+priv const TBL_HDR_RULE: f32    = 1.333  // 2 px #2D2D2D rule under boxed header
+priv const TBL_USERS_HDR_H: f32 = 51.6667 // Users two-line header cell (matches focus-box bottom)
+priv const TBL_DET_HDR_H: f32   = 21.3334 // 32 px Details classic header
+priv const TBL_SVC_HDR_H: f32   = 23.333 // 35 px Services classic header
+priv const TBL_DET_ROW_H: f32   = 19.3334 // 29 px Details row (mirror in main.blood!)
+priv const TBL_SVC_ROW_H: f32   = 21.333 // 32 px Services row (mirror in main.blood!)
+priv const TBL_SCROLL_W: f32    = 17.4 // scrollbar gutter width
+priv const TBL_VL_2PX: f32      = 1.333  // 2 px boxed column divider
+priv const TBL_VL_1PX: f32      = 0.667  // 1 px classic divider / white focus box
+priv const TBL_SB_PAD: f32      = 18.0   // 27 px boxed-tab scrollbar top/bottom track inset (REF y=310/326)
+priv const TBL_SB_PAD_CLS: f32  = 18.0   // 27 px classic scrollbar top/bottom track inset
 
 // ── Shared private helpers (tbl_ prefix) ───────────────────────────────────
 
@@ -25,11 +42,17 @@ priv fn tbl_clamp(x: f32, lo: f32, hi: f32) -> f32 {
 }
 
 priv fn tbl_hover(s: App, y0: f32, y1: f32) -> bool {
-    s.mouse_x > rail_w(s) && s.mouse_x < s.win_w && s.mouse_y >= y0 && s.mouse_y < y1
+    if !(s.menu_kind is MenuKind.None) || !(s.modal is ModalKind.None) { return false }
+    s.mouse_x > rail_w(s) + TBL_SEAM && s.mouse_x < s.win_w - 19.3333 && s.mouse_y >= y0 && s.mouse_y < y1
+}
+
+priv fn tbl_card_inner_h(s: App) -> f32 {
+    let h: f32 = card_h(s) - TBL_CARD_BORD
+    if h > 0.0 { h } else { 0.0 }
 }
 
 priv fn tbl_body_h(s: App, top_local: f32) -> f32 {
-    let h: f32 = card_h(s) - top_local
+    let h: f32 = tbl_card_inner_h(s) - top_local
     if h > 0.0 { h } else { 0.0 }
 }
 
@@ -41,7 +64,11 @@ priv fn tbl_heat_sel() -> ui.Color        { rgb(0x27292Bu32) }
 priv fn tbl_track_bg() -> ui.Color        { rgb(0x171717u32) }
 priv fn tbl_thumb_bg() -> ui.Color        { rgb(0x959595u32) }
 priv fn tbl_vline_row() -> ui.Color       { rgb(0x2D2D2Du32) }
-priv fn tbl_hdr_vline() -> ui.Color       { rgb(0x636363u32) }
+priv fn tbl_vline_row_sel() -> ui.Color   { rgb(0x3A3A3Au32) }
+priv fn tbl_vline_heat() -> ui.Color      { rgb(0x2F3030u32) }
+priv fn tbl_vline_heat_sel() -> ui.Color  { rgb(0x3A3B3Bu32) }
+priv fn tbl_hdr_vline_sel() -> ui.Color   { rgb(0x3A3A3Au32) }
+priv fn tbl_hdr_vline() -> ui.Color        { rgb(0x636363u32) }
 priv fn tbl_hdr_ink() -> ui.Color         { rgb(0xCDCDCDu32) }
 priv fn tbl_focus_bdr() -> ui.Color       { rgb(0xFFFFFFu32) }
 
@@ -50,53 +77,148 @@ priv fn tbl_heat_bg(level: i64, selected: bool, hovered: bool) -> ui.Color {
     c_heat(level, false, hovered)
 }
 
+priv fn tbl_row_vline(selected: bool, hovered: bool) -> ui.Color {
+    if selected || hovered { tbl_vline_row_sel() } else { tbl_vline_row() }
+}
+
+priv fn tbl_heat_vline(selected: bool, hovered: bool) -> ui.Color {
+    if selected || hovered { tbl_vline_heat_sel() } else { tbl_vline_heat() }
+}
+
 priv fn tbl_f_bios() -> ui.Font {
     ui.Font.sized(12.5, ui.FACE_REGULAR)
 }
 
-// Thin Windows 11 overlay scrollbar: 20 pt #171717 gutter + 3.3 pt #959595 thumb.
-priv fn tbl_scrollbar<Msg>(mut v: ui.View<Msg>, key: str, first: u32, total: u32, body_h: f32, row_h: f32) {
-    if total == 0u32 || body_h <= 0.0 || row_h <= 0.0 { return }
-    let vis_n: u32 = (body_h / row_h).to_u32()
-    if total <= vis_n { return }
-    let track_h: f32 = body_h - 8.0
-    if track_h < 1.0 { return }
+priv fn tbl_f_svc() -> ui.Font { ui.Font.sized(13.333, ui.FACE_REGULAR) }
+
+priv fn tbl_col_dragged(s: App, tab_id: i64, col: u32) -> bool {
+    s.col_drag_tab == tab_id && s.col_drag_mode == 1i64 && s.col_drag_moved && s.col_drag_col == col
+}
+
+priv fn tbl_drag_active(s: App, tab_id: i64) -> bool {
+    s.col_drag_tab == tab_id && s.col_drag_mode == 1i64 && s.col_drag_moved
+}
+
+// Visible columns for a tab in current order, respecting the column mask and
+// horizontal scroll (col 0 stays pinned on the left while scrolling).
+priv fn tbl_visible_cols(s: App, tab_id: i64) -> Vec<u32> {
+    let n: u32 = col_count_for(tab_id)
+    let mask: u32 = col_mask_for(s, tab_id)
+    let div: f32 = col_div_w(tab_id)
+    let out: Vec<u32> = Vec.new<u32>()
+    if s.hscroll > 0.0 && (mask & 1u32) != 0u32 {
+        out.push(0u32)
+    }
+    let sx: f32 = 0.0
+    let p: u32 = 0u32
+    while p < n {
+        let col: u32 = col_order_at(s, tab_id, p)
+        if col < n && ((mask >> col) & 1u32) != 0u32 {
+            if !(s.hscroll > 0.0 && col == 0u32) {
+                let skip: bool = s.hscroll > 0.0 && sx < s.hscroll
+                if !skip {
+                    out.push(col)
+                }
+                if s.hscroll > 0.0 {
+                    sx += col_width_for(s, tab_id, col) + div
+                }
+            }
+        }
+        p += 1u32
+    }
+    out
+}
+
+// Crisp 2 pt drop insertion bar overlaid on the header row while reordering.
+priv fn tbl_drop_indicator(mut v: ui.View<Msg>, x: f32) {
+    let xp: f32 = if x < 0.0 { 0.0 } else { x }
+    v.row("drop_r", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: xp, top: 0.0, right: 0.0, bottom: 0.0 } }, |mut v| {
+        v.row("drop_b", ui.Box { w: .Fixed { pt: 2.0 }, h: .Fill, bg: c_col_drop() }, |mut v| {})
+    })
+}
+
+// Exact 2 px horizontal header rule (1.333 pt at 1.5x DPI).
+priv fn tbl_hline<Msg>(mut v: ui.View<Msg>, key: str, col: ui.Color) {
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: TBL_HDR_RULE }, bg: col }, |mut v| {})
+}
+
+priv fn tbl_need_sb(total: u32, body_h: f32, row_h: f32) -> bool {
+    if total == 0u32 || body_h <= 0.0 || row_h <= 0.0 { return false }
+    total.to_f32() > body_h / row_h
+}
+
+// Full-height classic scrollbar gutter column (18 pt track, 3.5 pt = 5 px thumb,
+// click maps to Msg.ScrollToFrac).
+priv fn tbl_scroll_col(mut v: ui.View<Msg>, key: str, tab_id: i64, mouse_y: f32, track_top_y: f32, total: u32, first: u32, track_h: f32, body_h: f32, row_h: f32) {
+    if total == 0u32 || track_h <= 0.0 || body_h <= 0.0 || row_h <= 0.0 { return }
+    let vis_f: f32 = body_h / row_h
     let total_f: f32 = total.to_f32()
-    let vis_f: f32 = vis_n.to_f32()
-    let thumb_h: f32 = tbl_clamp(track_h * vis_f / total_f, 24.0, track_h)
+    if total_f <= vis_f { return }
+    let usable: f32 = track_h - 2.0 * TBL_SB_PAD_CLS
+    if usable < 1.0 { return }
+    let thumb_h: f32 = tbl_clamp(usable * vis_f / total_f, 24.0, usable)
     let max_scroll: f32 = if total_f - vis_f > 1.0 { total_f - vis_f } else { 1.0 }
     let frac: f32 = tbl_clamp(first.to_f32() / max_scroll, 0.0, 1.0)
-    let thumb_top: f32 = 4.0 + frac * (track_h - thumb_h)
-    let tbg: ui.Color = tbl_track_bg()
-    let hbg: ui.Color = tbl_thumb_bg()
+    let thumb_top: f32 = frac * (usable - thumb_h)
+    let click_frac: f32 = tbl_clamp((mouse_y - track_top_y - TBL_SB_PAD_CLS) / usable, 0.0, 1.0)
+    v.stack(key, ui.Box { w: .Fixed { pt: TBL_SCROLL_W }, h: .Fill, bg: tbl_track_bg(), clip: true }, |mut v| {
+        v.col("track", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 7.3333, top: TBL_SB_PAD_CLS, right: 6.6667, bottom: TBL_SB_PAD_CLS } }, |mut v| {
+            v.spacer("top", .Fixed { pt: 1.0 }, .Fixed { pt: thumb_top })
+            v.row("thumb", ui.Box { w: .Fixed { pt: 3.3333 }, h: .Fixed { pt: thumb_h }, radius: 1.333, bg: tbl_thumb_bg() }, |mut v| {})
+            v.spacer("bot", .Fixed { pt: 1.0 }, .Fill)
+        })
+        draw_hit_overlay(mut v, "hit", Msg.ScrollToFrac { tab_id: tab_id, frac: click_frac })
+    })
+}
+
+// Overlay scrollbar for the boxed tabs (gutter starts below the header rule).
+priv fn tbl_scrollbar(mut v: ui.View<Msg>, key: str, tab_id: i64, mouse_y: f32, track_top_y: f32, first: u32, total: u32, body_h: f32, row_h: f32) {
+    if !tbl_need_sb(total, body_h, row_h) { return }
+    if body_h <= 0.0 { return }
+    let vis_f: f32 = body_h / row_h
+    let total_f: f32 = total.to_f32()
+    let usable: f32 = body_h - 2.0 * TBL_SB_PAD
+    if usable < 1.0 { return }
+    let thumb_h: f32 = tbl_clamp(usable * vis_f / total_f, 24.0, usable)
+    let max_scroll: f32 = if total_f - vis_f > 1.0 { total_f - vis_f } else { 1.0 }
+    let frac: f32 = tbl_clamp(first.to_f32() / max_scroll, 0.0, 1.0)
+    let thumb_top: f32 = frac * (usable - thumb_h)
+    let click_frac: f32 = tbl_clamp((mouse_y - track_top_y - TBL_SB_PAD) / usable, 0.0, 1.0)
     v.row(key, ui.Box { w: .Fill, h: .Fill, align: .Start }, |mut v| {
         v.spacer("l", .Fill, .Fixed { pt: 1.0 })
-        v.col("track", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fill, bg: tbg, pad: ui.Insets { left: 0.0, top: 0.0, right: 2.7, bottom: 0.0 } }, |mut v| {
-            v.spacer("top", .Fixed { pt: 1.0 }, .Fixed { pt: thumb_top })
-            v.row("thumb_r", ui.Box { w: .Fill, h: .Fixed { pt: thumb_h } }, |mut v| {
-                v.spacer("tl", .Fill, .Fixed { pt: 1.0 })
-                v.row("thumb", ui.Box { w: .Fixed { pt: 3.3 }, h: .Fill, radius: 1.6, bg: hbg }, |mut v| {})
+        v.stack("trk", ui.Box { w: .Fixed { pt: TBL_SCROLL_W }, h: .Fill, bg: tbl_track_bg(), clip: true }, |mut v| {
+            v.col("track", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 7.3333, top: TBL_SB_PAD, right: 6.6667, bottom: TBL_SB_PAD } }, |mut v| {
+                v.spacer("top", .Fixed { pt: 1.0 }, .Fixed { pt: thumb_top })
+                v.row("thumb", ui.Box { w: .Fixed { pt: 3.3333 }, h: .Fixed { pt: thumb_h }, radius: 1.333, bg: tbl_thumb_bg() }, |mut v| {})
+                v.spacer("bot", .Fixed { pt: 1.0 }, .Fill)
             })
-            v.spacer("bot", .Fixed { pt: 1.0 }, .Fill)
+            draw_hit_overlay(mut v, "hit", Msg.ScrollToFrac { tab_id: tab_id, frac: click_frac })
         })
     })
 }
 
-// Single-line sortable column header cell (36 pt header).
-//   boxed = true  → App history / Startup / Users: sorted cell #272727 with
-//                   white focus border, #2D2D2D divider, chevron shifted 5.5 pt
-//                   left, 16 pt label padding on the sorted first column.
+// ── Header cells ───────────────────────────────────────────────────────────
+
+// Single-line sortable column header cell.
+//   boxed = true  → App history / Startup / Users: 54 px cell, #272727 sorted
+//                   bg, 2 px divider, 1 px white inset focus box.
 //   boxed = false → Details / Services classic ListView header: #191919,
-//                   #636363 divider, no focus border, centred chevron.
-priv fn tbl_hdr_cell<Msg>(mut v: ui.View<Msg>, key: str, label: str, w: f32, right: bool, sorted: bool, asc: bool, boxed: bool, pad_l: f32, move msg: Msg) {
-    let hbg: ui.Color = if sorted && boxed { tbl_sorted_bg() } else { c_card_bg() }
+//                   1 px #636363 divider, bottom-aligned label, top chevron.
+//                   Services headers use the 13.333 pt label size and a 1 px
+//                   lower baseline (svc_font = true).
+priv fn tbl_hdr_cell<Msg>(mut v: ui.View<Msg>, key: str, label: str, w: f32, wfill: bool, right: bool, sorted: bool, asc: bool, boxed: bool, pad_l: f32, svc_font: bool, dragged: bool, move msg: Msg) {
+    let hbg: ui.Color = if dragged { c_col_drag_bg() } else if sorted && boxed { tbl_sorted_bg() } else { c_card_bg() }
     let chev: str = if asc { IC_CHEV_UP } else { IC_CHEV_DOWN }
-    let vlc: ui.Color = if boxed { tbl_vline_row() } else { tbl_hdr_vline() }
+    let vlc: ui.Color = if boxed && sorted { tbl_hdr_vline_sel() } else if boxed { tbl_vline_row() } else { tbl_hdr_vline() }
     let lb_pad_l: f32 = if boxed && sorted { 16.0 } else { pad_l }
-    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fill, bg: hbg, clip: true }, |mut v| {
+    let ws: ui.Sizing = if wfill { ui.Sizing.Fill } else { ui.Sizing.Fixed { pt: w } }
+    let tr_bottom: f32 = if svc_font { 0.6667 } else { 1.333 }
+    let lab_r: ui.Font = if svc_font { ui.Font.aligned(13.333, ui.FACE_REGULAR, ui.TextAlign.Right) } else { f_hdr_sub_r() }
+    let lab_l: ui.Font = if svc_font { tbl_f_svc() } else { f_hdr_sub_l() }
+    v.stack(key, ui.Box { w: ws, h: .Fill, bg: hbg, clip: true }, |mut v| {
         v.row("in", ui.Box { w: .Fill, h: .Fill }, |mut v| {
             if boxed {
-                v.col("c", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: lb_pad_l, top: 4.0, right: 8.0, bottom: 6.0 } }, |mut v| {
+                v.col("c", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: lb_pad_l, top: 4.0, right: 6.0, bottom: 6.0 } }, |mut v| {
                     v.row("cs", ui.Box { w: .Fill, h: .Fixed { pt: 12.0 }, align: .Center }, |mut v| {
                         if sorted {
                             v.spacer("a", .Fill, .Fixed { pt: 1.0 })
@@ -107,53 +229,61 @@ priv fn tbl_hdr_cell<Msg>(mut v: ui.View<Msg>, key: str, label: str, w: f32, rig
                     })
                     v.row("tr", ui.Box { w: .Fill, h: .Fill, align: .End }, |mut v| {
                         if right {
-                            draw_txt_fill(mut v, "lb", label, f_hdr_sub_r(), tbl_hdr_ink())
+                            draw_txt_fill(mut v, "lb", label, lab_r, tbl_hdr_ink())
                         } else {
-                            draw_txt_fill(mut v, "lb", label, f_hdr_sub_l(), tbl_hdr_ink())
+                            draw_txt_fill(mut v, "lb", label, lab_l, tbl_hdr_ink())
                         }
                     })
                 })
+                v.row("vl", ui.Box { w: .Fixed { pt: TBL_VL_2PX }, h: .Fill, bg: vlc }, |mut v| {})
+                if sorted {
+                    // 1 px spacer: sorted focus border covers this edge, keeping 2 px divider visible.
+                    v.spacer("vls", .Fixed { pt: TBL_VL_1PX }, .Fill)
+                }
             } else {
                 v.stack("c", ui.Box { w: .Fill, h: .Fill, clip: true }, |mut v| {
                     if sorted {
-                        v.row("cs", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 0.0, top: 0.5, right: 0.0, bottom: 0.0 }, align: .Start }, |mut v| {
+                        v.row("cs", ui.Box { w: .Fill, h: .Fill, align: .Start }, |mut v| {
                             v.spacer("a", .Fill, .Fixed { pt: 1.0 })
-                            draw_glyph(mut v, "g", chev, 12.0, 10.5, tbl_hdr_ink())
+                            draw_glyph(mut v, "g", chev, 9.0, 9.5, tbl_hdr_ink())
                             v.spacer("b", .Fill, .Fixed { pt: 1.0 })
                         })
                     }
-                    v.row("tr", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: lb_pad_l, top: 5.7, right: 8.0, bottom: 0.0 }, align: .Start }, |mut v| {
+                    v.row("tr", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: lb_pad_l, top: 0.0, right: if right { 2.3333 } else { 1.0 }, bottom: tr_bottom }, align: .End }, |mut v| {
                         if right {
-                            draw_txt_fill(mut v, "lb", label, f_hdr_sub_r(), tbl_hdr_ink())
+                            draw_txt_fill(mut v, "lb", label, lab_r, c_text())
                         } else {
-                            draw_txt_fill(mut v, "lb", label, f_hdr_sub_l(), tbl_hdr_ink())
+                            draw_txt_fill(mut v, "lb", label, lab_l, c_text())
                         }
                     })
                 })
+                v.row("vl", ui.Box { w: .Fixed { pt: TBL_VL_1PX }, h: .Fill, bg: vlc }, |mut v| {})
             }
-            draw_vline_fill(mut v, "vl", vlc)
         })
         if sorted && boxed {
-            v.row("bd", ui.Box { w: .Fill, h: .Fill, border_w: 1.0, border_color: tbl_focus_bdr() }, |mut v| {})
+            v.row("bdw", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 0.0, top: TBL_VL_1PX, right: 0.0, bottom: 0.0 } }, |mut v| {
+                v.row("bd", ui.Box { w: .Fill, h: .Fill, border_w: TBL_VL_1PX, border_color: tbl_focus_bdr() }, |mut v| {})
+            })
         }
         v.button_box("hit", "", .Fill, .Fill, f_small(), move msg)
         v.style(ui.Style { fill_color: .Some(ui.Color.clear()), border_w: 0.0, border_color: .Some(ui.Color.clear()) })
     })
 }
 
-// Two-line Users column header cell (PROC_HDR_H = 53 pt): top line = right-
-// aligned live total (numeric columns) + top-centred sort chevron; bottom
-// line = 11.5 pt label. Sorted cell uses #272727 + white focus border.
-priv fn tbl_users_hdr_cell<Msg>(mut v: ui.View<Msg>, key: str, label: str, total: str, w: f32, metric: bool, sorted: bool, asc: bool, move msg: Msg) {
-    let hbg: ui.Color = if sorted { tbl_sorted_bg() } else { c_card_bg() }
+// Two-line Users column header cell (77 px cell): top line = right-aligned
+// live total (metric columns) + top-centred sort chevron; bottom line = 11.5 pt
+// label. Sorted cell uses #272727 + 1 px inset white focus border.
+priv fn tbl_users_hdr_cell<Msg>(mut v: ui.View<Msg>, key: str, label: str, total: str, w: f32, metric: bool, sorted: bool, asc: bool, dragged: bool, move msg: Msg) {
+    let hbg: ui.Color = if dragged { c_col_drag_bg() } else if sorted { tbl_sorted_bg() } else { c_card_bg() }
     let chev: str = if asc { IC_CHEV_UP } else { IC_CHEV_DOWN }
-    let lb_pad_l: f32 = if sorted && !metric { 16.0 } else { 8.0 }
+    let lb_pad_l: f32 = if sorted && !metric { 16.0 } else { 6.0 }
+    let vlc: ui.Color = if sorted { tbl_hdr_vline_sel() } else { tbl_vline_row() }
     v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fill, bg: hbg, clip: true }, |mut v| {
         v.row("in", ui.Box { w: .Fill, h: .Fill }, |mut v| {
-            v.col("c", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: lb_pad_l, top: 8.0, right: 8.0, bottom: 4.0 } }, |mut v| {
+            v.col("c", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: lb_pad_l, top: 4.0, right: 6.0, bottom: 4.0 } }, |mut v| {
                 v.stack("top", ui.Box { w: .Fill, h: .Fill }, |mut v| {
                     if metric {
-                        v.row("totr", ui.Box { w: .Fill, h: .Fill, align: .Start }, |mut v| {
+                        v.row("totr", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 }, align: .Start }, |mut v| {
                             draw_txt_fill(mut v, "v", total, f_hdr_big(), c_text())
                         })
                     }
@@ -174,64 +304,144 @@ priv fn tbl_users_hdr_cell<Msg>(mut v: ui.View<Msg>, key: str, label: str, total
                     }
                 })
             })
-            draw_vline_fill(mut v, "vl", tbl_vline_row())
+            v.row("vl", ui.Box { w: .Fixed { pt: TBL_VL_2PX }, h: .Fill, bg: vlc }, |mut v| {})
+            if sorted {
+                v.spacer("vls", .Fixed { pt: TBL_VL_1PX }, .Fill)
+            }
         })
         if sorted {
-            v.row("bd", ui.Box { w: .Fill, h: .Fill, border_w: 1.0, border_color: tbl_focus_bdr() }, |mut v| {})
+            v.row("bdw", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 0.0, top: TBL_VL_1PX, right: 0.0, bottom: 0.0 } }, |mut v| {
+                v.row("bd", ui.Box { w: .Fill, h: .Fill, border_w: TBL_VL_1PX, border_color: tbl_focus_bdr() }, |mut v| {})
+            })
         }
         v.button_box("hit", "", .Fill, .Fill, f_small(), move msg)
         v.style(ui.Style { fill_color: .Some(ui.Color.clear()), border_w: 0.0, border_color: .Some(ui.Color.clear()) })
     })
 }
 
-// Flat text cell with right-hand 1 px column divider.
-priv fn tbl_cell<Msg>(mut v: ui.View<Msg>, key: str, text: str, w: f32, right: bool, pad: f32, col: ui.Color) {
-    v.row(key, ui.Box { w: .Fixed { pt: w }, h: .Fill, clip: true }, |mut v| {
-        v.row("c", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: pad, top: 0.0, right: pad, bottom: 0.0 }, align: .Center, clip: true }, |mut v| {
+// ── Body cells ─────────────────────────────────────────────────────────────
+
+// Flat text cell with right-hand 1 px classic column divider (#636363).
+// Used by Details and Services rows.
+priv fn tbl_cls_vline<Msg>(mut v: ui.View<Msg>, selected: bool) {
+    let c0: ui.Color = if selected { rgb(0x35434Fu32) } else { rgb(0x3B3B3Bu32) }
+    let c1: ui.Color = if selected { rgb(0x152B40u32) } else { rgb(0x17202Au32) }
+    v.row("vl0", ui.Box { w: .Fixed { pt: TBL_VL_1PX }, h: .Fill, bg: c0 }, |mut v| {})
+    v.row("vl", ui.Box { w: .Fixed { pt: TBL_VL_1PX }, h: .Fill, bg: c1 }, |mut v| {})
+}
+
+priv fn tbl_cell<Msg>(mut v: ui.View<Msg>, key: str, text: str, w: f32, wfill: bool, right: bool, pad: f32, col: ui.Color, sel: bool) {
+    let ws: ui.Sizing = if wfill { ui.Sizing.Fill } else { ui.Sizing.Fixed { pt: w } }
+    v.row(key, ui.Box { w: ws, h: .Fill, clip: true }, |mut v| {
+        let rp: f32 = if right && pad > TBL_VL_1PX { pad - TBL_VL_1PX } else { pad }
+        v.row("c", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: pad, top: 2.6667, right: rp, bottom: 0.0 }, align: .Center, clip: true }, |mut v| {
             if right {
                 draw_txt_fill(mut v, "t", text, f_cell_r(), col)
             } else {
                 draw_txt_fill(mut v, "t", text, f_cell(), col)
             }
         })
-        draw_vline_fill(mut v, "vl", tbl_vline_row())
+        tbl_cls_vline(mut v, sel)
     })
 }
 
-// Right-aligned numeric heat-tinted cell with right-hand 1 px column divider.
-priv fn tbl_heat_cell<Msg>(mut v: ui.View<Msg>, key: str, text: str, w: f32, bg: ui.Color, col: ui.Color) {
+// Flat text cell with right-hand 2 px boxed column divider.
+priv fn tbl_text_cell<Msg>(mut v: ui.View<Msg>, key: str, text: str, w: f32, right: bool, pad_l: f32, pad_r: f32, col: ui.Color, vlc: ui.Color) {
     v.row(key, ui.Box { w: .Fixed { pt: w }, h: .Fill, clip: true }, |mut v| {
-        v.row("c", ui.Box { w: .Fill, h: .Fill, bg: bg, pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 0.0 }, align: .Center, clip: true }, |mut v| {
+        v.row("c", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: pad_l, top: 0.0, right: pad_r, bottom: 0.0 }, align: .Center, clip: true }, |mut v| {
+            if right {
+                draw_txt_fill(mut v, "t", text, f_cell_r(), col)
+            } else {
+                draw_txt_fill(mut v, "t", text, f_cell(), col)
+            }
+        })
+        v.row("vl", ui.Box { w: .Fixed { pt: TBL_VL_2PX }, h: .Fill, bg: vlc }, |mut v| {})
+    })
+}
+
+// Right-aligned numeric heat-tinted cell with right-hand 2 px divider.
+priv fn tbl_heat_cell<Msg>(mut v: ui.View<Msg>, key: str, text: str, w: f32, bg: ui.Color, col: ui.Color, vlc: ui.Color) {
+    v.row(key, ui.Box { w: .Fixed { pt: w }, h: .Fill, clip: true }, |mut v| {
+        v.row("c", ui.Box { w: .Fill, h: .Fill, bg: bg, pad: ui.Insets { left: 6.0, top: 0.0, right: 6.0, bottom: 0.0 }, align: .Center, clip: true }, |mut v| {
             draw_txt_fill(mut v, "t", text, f_cell_r(), col)
         })
-        draw_vline_fill(mut v, "vl", tbl_vline_row())
+        v.row("vl", ui.Box { w: .Fixed { pt: TBL_VL_2PX }, h: .Fill, bg: vlc }, |mut v| {})
     })
 }
 
-// Name cell: extracted icon + single-line name, with right-hand divider.
-priv fn tbl_icon_cell<Msg>(mut v: ui.View<Msg>, key: str, icons: Vec<ui.ImageId>, slot: i64, text: str, w: f32, pad_l: f32, gap: f32, icon_pt: f32, pad_r: f32, col: ui.Color) {
+// Name cell (classic ListView): 1 px #636363 divider.
+priv fn tbl_icon_cell_cls<Msg>(mut v: ui.View<Msg>, key: str, icons: Vec<ui.ImageId>, slot: i64, text: str, w: f32, wfill: bool, pad_l: f32, gap: f32, icon_pt: f32, pad_r: f32, col: ui.Color, sel: bool) {
+    let ws: ui.Sizing = if wfill { ui.Sizing.Fill } else { ui.Sizing.Fixed { pt: w } }
+    v.row(key, ui.Box { w: ws, h: .Fill, clip: true }, |mut v| {
+        v.row("c", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: pad_l, top: 0.0, right: pad_r, bottom: 0.0 }, gap: gap, align: .Center, clip: true }, |mut v| {
+            draw_icon_img(mut v, "ic", slot, icon_pt, icons)
+            v.row("nmw", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 0.0, top: 2.6667, right: 0.0, bottom: 0.0 }, align: .Center, clip: true }, |mut v| {
+                draw_txt_fill(mut v, "nm", text, f_cell(), col)
+            })
+        })
+        tbl_cls_vline(mut v, sel)
+    })
+}
+
+// Name cell (boxed tabs): extracted icon + single-line name, 2 px divider.
+priv fn tbl_icon_cell<Msg>(mut v: ui.View<Msg>, key: str, icons: Vec<ui.ImageId>, slot: i64, text: str, w: f32, pad_l: f32, gap: f32, icon_pt: f32, pad_r: f32, col: ui.Color, vlc: ui.Color) {
     v.row(key, ui.Box { w: .Fixed { pt: w }, h: .Fill, clip: true }, |mut v| {
         v.row("c", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: pad_l, top: 0.0, right: pad_r, bottom: 0.0 }, gap: gap, align: .Center, clip: true }, |mut v| {
             draw_icon_img(mut v, "ic", slot, icon_pt, icons)
             draw_txt_fill(mut v, "nm", text, f_cell(), col)
         })
-        draw_vline_fill(mut v, "vl", tbl_vline_row())
+        v.row("vl", ui.Box { w: .Fixed { pt: TBL_VL_2PX }, h: .Fill, bg: vlc }, |mut v| {})
     })
 }
 
 // ── App history ─────────────────────────────────────────────────────────────
+
+priv fn tbl_hist_hdr_cells(s: App, mut v: ui.View<Msg>, sc: u32, sa: bool) {
+    let vis: Vec<u32> = tbl_visible_cols(s, 2i64)
+    let n: u64 = vis.len()
+    let k: u64 = 0u64
+    while k < n {
+        let col: u32 = vis[k]
+        let label: str = col_label_for(2i64, col)
+        let w: f32 = col_width_for(s, 2i64, col)
+        let right: bool = col != 0u32
+        let dragged: bool = tbl_col_dragged(s, 2i64, col)
+        tbl_hdr_cell(mut v, "hc_${col}", label, w, false, right, sc == col, sa, true, 6.0, false, dragged, Msg.HistSort { col: col })
+        k += 1u64
+    }
+    v.row("tail", ui.Box { w: .Fill, h: .Fill, bg: c_card_bg() }, |mut v| {})
+}
 
 priv fn tbl_hist_row(s: App, mut v: ui.View<Msg>, i: u64, abs_u32: u32, row: HistRow, selected: bool, hovered: bool) {
     let base_bg: ui.Color = if selected { tbl_row_sel_plain() } else if hovered { c_row_hover() } else { c_card_bg() }
     let cpu_bg: ui.Color = tbl_heat_bg(row.cpu_heat, selected, hovered)
     let net_bg: ui.Color = tbl_heat_bg(row.net_heat, selected, hovered)
     let ntf_bg: ui.Color = tbl_heat_bg(0i64, selected, hovered)
+    let vl: ui.Color = tbl_row_vline(selected, hovered)
+    let hvl: ui.Color = tbl_heat_vline(selected, hovered)
+    let vis: Vec<u32> = tbl_visible_cols(s, 2i64)
+    let n: u64 = vis.len()
     v.stack("r_${i}", ui.Box { w: .Fill, h: .Fixed { pt: PROC_ROW_H }, bg: base_bg, clip: true }, |mut v| {
         v.row("cells", ui.Box { w: .Fill, h: .Fill, align: .Center }, |mut v| {
-            tbl_icon_cell(mut v, "c0", s.icons, row.icon_slot, row.name, 197.7, 36.5, 6.0, 16.0, 8.0, c_text())
-            tbl_heat_cell(mut v, "c1", row.cpu_time, 106.67, cpu_bg, c_text())
-            tbl_heat_cell(mut v, "c2", row.net, 106.67, net_bg, c_text())
-            tbl_heat_cell(mut v, "c3", row.notifications, 106.67, ntf_bg, c_text())
+            let k: u64 = 0u64
+            while k < n {
+                let col: u32 = vis[k]
+                let w: f32 = col_width_for(s, 2i64, col)
+                if col == 0u32 {
+                    tbl_icon_cell(mut v, "dc_${col}", s.icons, row.icon_slot, row.name, w, 36.5, 5.3333, 16.0, 6.0, c_text(), vl)
+                } else if col == 1u32 {
+                    tbl_heat_cell(mut v, "dc_${col}", row.cpu_time, w, cpu_bg, c_text(), hvl)
+                } else if col == 2u32 {
+                    tbl_heat_cell(mut v, "dc_${col}", row.net, w, net_bg, c_text(), hvl)
+                } else if col == 3u32 {
+                    tbl_heat_cell(mut v, "dc_${col}", row.notifications, w, ntf_bg, c_text(), hvl)
+                } else if col == 4u32 {
+                    tbl_heat_cell(mut v, "dc_${col}", row.tile, w, ntf_bg, c_text(), hvl)
+                } else {
+                    tbl_heat_cell(mut v, "dc_${col}", row.downloads, w, ntf_bg, c_text(), hvl)
+                }
+                k += 1u64
+            }
             v.row("tail", ui.Box { w: .Fill, h: .Fill }, |mut v| {})
         })
         draw_hit_overlay(mut v, "hit", Msg.HistSelect { idx: abs_u32 })
@@ -239,9 +449,9 @@ priv fn tbl_hist_row(s: App, mut v: ui.View<Msg>, i: u64, abs_u32: u32, row: His
 }
 
 pub fn draw_app_history(s: App, mut v: ui.View<Msg>) {
-    let sub_h: f32 = 44.0
-    let top_local: f32 = CMDBAR_H + 1.0 + sub_h + TBL_HDR_H
-    let y0: f32 = TITLEBAR_H + top_local
+    let hdr_total: f32 = TBL_HDR_H + TBL_HDR_RULE + 0.3334
+    let top_local: f32 = CMDBAR_H + TBL_SEAM + TBL_AH_SUB_H + hdr_total
+    let y0: f32 = TITLEBAR_H + TBL_SEAM + top_local
     let body_h: f32 = tbl_body_h(s, top_local)
     let total: u32 = s.snap.hist_total
     let first: u32 = s.snap.hist_first
@@ -252,14 +462,18 @@ pub fn draw_app_history(s: App, mut v: ui.View<Msg>) {
     let since: str = s.snap.hist_since
     let line1: str = if since.len > 0u64 { since } else { "Resource usage for current user and system accounts." }
     let mx_menu: f32 = s.win_w - 220.0
+    let drag_on: bool = tbl_drag_active(s, 2i64)
 
     v.col("ah_root", ui.Box { w: .Fill, h: .Fill, bg: c_card_bg(), clip: true }, |mut v| {
         draw_cmd_bar(mut v, "ah_cmd", "App history", |mut v| {
             draw_cmd_btn(mut v, "run", IC_RUN_TASK, "Run new task", true, Msg.OpenModal { kind: ModalKind.RunNewTask, pid: 0u64, title: "Create new task" })
-            draw_cmd_btn(mut v, "more", IC_MORE, "", true, Msg.OpenMenu { kind: MenuKind.HistoryMore, x: mx_menu, y: TITLEBAR_H + CMDBAR_H - 4.0, pid: 0u64, idx: 0u32, text: "" })
+            draw_cmd_sep(mut v, "sep")
+            draw_cmd_more(mut v, "more", Msg.OpenMenu { kind: MenuKind.HistoryMore, x: mx_menu, y: TITLEBAR_H + CMDBAR_H - 4.0, pid: 0u64, idx: 0u32, text: "" })
         })
-        v.col("ah_sub", ui.Box { w: .Fill, h: .Fixed { pt: sub_h }, pad: ui.Insets { left: 16.0, top: 12.0, right: 16.0, bottom: 2.0 }, gap: 1.0 }, |mut v| {
-            draw_txt_fill(mut v, "l1", line1, f_cell(), c_text())
+        v.col("ah_sub", ui.Box { w: .Fill, h: .Fixed { pt: TBL_AH_SUB_H }, pad: ui.Insets { left: 15.3333, top: 14.0, right: 16.0, bottom: 0.0 }, gap: 2.667 }, |mut v| {
+            v.row("l1r", ui.Box { w: .Fill, h: .Fixed { pt: 16.0 }, align: .Center }, |mut v| {
+                draw_txt_fill(mut v, "l1", line1, f_cell(), c_text())
+            })
             v.stack("lnk", ui.Box { w: .Fill, h: .Fixed { pt: 16.0 }, clip: true }, |mut v| {
                 v.row("lr", ui.Box { w: .Fill, h: .Fill, align: .Center }, |mut v| {
                     draw_txt(mut v, "lt", "Delete usage history", f_cell(), c_link())
@@ -268,15 +482,22 @@ pub fn draw_app_history(s: App, mut v: ui.View<Msg>) {
                 v.style(ui.Style { fill_color: .Some(ui.Color.clear()), border_w: 0.0, border_color: .Some(ui.Color.clear()) })
             })
         })
-        v.col("ah_hdr", ui.Box { w: .Fill, h: .Fixed { pt: TBL_HDR_H }, bg: c_card_bg(), clip: true }, |mut v| {
-            v.row("ah_hdr_r", ui.Box { w: .Fill, h: .Fill, clip: true }, |mut v| {
-                tbl_hdr_cell(mut v, "h0", "Name", 197.7, false, sc == 0u32, sa, true, 8.0, Msg.HistSort { col: 0u32 })
-                tbl_hdr_cell(mut v, "h1", "CPU time", 106.67, true, sc == 1u32, sa, true, 8.0, Msg.HistSort { col: 1u32 })
-                tbl_hdr_cell(mut v, "h2", "Network", 106.67, true, sc == 2u32, sa, true, 8.0, Msg.HistSort { col: 2u32 })
-                tbl_hdr_cell(mut v, "h3", "Notifications", 106.67, true, sc == 3u32, sa, true, 8.0, Msg.HistSort { col: 3u32 })
-                v.row("tail", ui.Box { w: .Fill, h: .Fill, bg: c_card_bg() }, |mut v| {})
-            })
-            draw_hline(mut v, "ah_hdiv", tbl_vline_row())
+        v.col("ah_hdr", ui.Box { w: .Fill, h: .Fixed { pt: hdr_total }, bg: c_card_bg(), clip: true }, |mut v| {
+            if drag_on {
+                v.stack("ah_hdr_stk", ui.Box { w: .Fill, h: .Fixed { pt: 36.3333 }, clip: true }, |mut v| {
+                    v.row("ah_hdr_r", ui.Box { w: .Fill, h: .Fill, clip: true }, |mut v| {
+                        tbl_hist_hdr_cells(s, mut v, sc, sa)
+                    })
+                    if s.col_drag_drop >= 1i64 {
+                        tbl_drop_indicator(mut v, col_vis_x(s, 2i64, s.col_drag_drop.to_u32()))
+                    }
+                })
+            } else {
+                v.row("ah_hdr_r", ui.Box { w: .Fill, h: .Fixed { pt: 36.3333 }, clip: true }, |mut v| {
+                    tbl_hist_hdr_cells(s, mut v, sc, sa)
+                })
+            }
+            tbl_hline(mut v, "ah_hdiv", tbl_vline_row())
         })
         v.stack("ah_body", ui.Box { w: .Fill, h: .Fill, bg: c_card_bg(), clip: true }, |mut v| {
             v.col("ah_rows", ui.Box { w: .Fill, h: .Fill }, |mut v| {
@@ -284,14 +505,14 @@ pub fn draw_app_history(s: App, mut v: ui.View<Msg>) {
                 for i in 0u64..nrows {
                     let row: HistRow = s.snap.hists[i]
                     let abs_u32: u32 = first + i.to_u32()
-                    let selected: bool = sel_idx != 0xFFFFFFFFu32 && abs_u32 == sel_idx
+                    let selected: bool = (s.hist_sel_name.len > 0u64 && row.name == s.hist_sel_name) || (s.hist_sel_name.len == 0u64 && sel_idx != 0xFFFFFFFFu32 && abs_u32 == sel_idx)
                     let ry: f32 = y0 + i.to_f32() * PROC_ROW_H
                     let hovered: bool = tbl_hover(s, ry, ry + PROC_ROW_H)
                     tbl_hist_row(s, mut v, i, abs_u32, row, selected, hovered)
                 }
             })
             if total > 0u32 {
-                tbl_scrollbar(mut v, "sb", first, total, body_h, PROC_ROW_H)
+                tbl_scrollbar(mut v, "sb", 2i64, s.mouse_y, y0, first, total, body_h, PROC_ROW_H)
             }
         })
     })
@@ -300,19 +521,52 @@ pub fn draw_app_history(s: App, mut v: ui.View<Msg>) {
 // ── Startup apps ────────────────────────────────────────────────────────────
 
 priv fn tbl_startup_impact_color(impact: i64) -> ui.Color {
-    if impact >= 2i64 { c_text() } else if impact == 1i64 { c_text_soft() } else { c_text_muted() }
+    if impact >= 0i64 { c_text() } else { c_text() }
+}
+
+priv fn tbl_startup_hdr_cells(s: App, mut v: ui.View<Msg>, sc: u32, sa: bool) {
+    let vis: Vec<u32> = tbl_visible_cols(s, 3i64)
+    let n: u64 = vis.len()
+    let k: u64 = 0u64
+    while k < n {
+        let col: u32 = vis[k]
+        let label: str = col_label_for(3i64, col)
+        let w: f32 = col_width_for(s, 3i64, col)
+        let dragged: bool = tbl_col_dragged(s, 3i64, col)
+        tbl_hdr_cell(mut v, "hc_${col}", label, w, false, false, sc == col, sa, true, 6.0, false, dragged, Msg.StartupSort { col: col })
+        k += 1u64
+    }
+    v.row("tail", ui.Box { w: .Fill, h: .Fill, bg: c_card_bg() }, |mut v| {})
 }
 
 priv fn tbl_startup_row(s: App, mut v: ui.View<Msg>, i: u64, abs_u32: u32, row: StartupRow, selected: bool, hovered: bool) {
     let base_bg: ui.Color = if selected { tbl_row_sel_plain() } else if hovered { c_row_hover() } else { c_card_bg() }
-    let st_col: ui.Color = if row.enabled { c_text() } else { c_text_soft() }
+    let st_col: ui.Color = if row.enabled { c_text() } else { c_text() }
     let imp_col: ui.Color = tbl_startup_impact_color(row.impact)
+    let vl: ui.Color = tbl_row_vline(selected, hovered)
+    let vis: Vec<u32> = tbl_visible_cols(s, 3i64)
+    let n: u64 = vis.len()
     v.stack("r_${i}", ui.Box { w: .Fill, h: .Fixed { pt: PROC_ROW_H }, bg: base_bg, clip: true }, |mut v| {
         v.row("cells", ui.Box { w: .Fill, h: .Fill, align: .Center }, |mut v| {
-            tbl_icon_cell(mut v, "c0", s.icons, row.icon_slot, row.name, 215.0, 36.5, 6.0, 16.0, 8.0, c_text())
-            tbl_cell(mut v, "c1", row.publisher, 150.0, false, 8.0, c_text())
-            tbl_cell(mut v, "c2", row.status, 100.0, false, 8.0, st_col)
-            tbl_cell(mut v, "c3", row.impact_s, 100.0, false, 8.0, imp_col)
+            let k: u64 = 0u64
+            while k < n {
+                let col: u32 = vis[k]
+                let w: f32 = col_width_for(s, 3i64, col)
+                if col == 0u32 {
+                    tbl_icon_cell(mut v, "dc_${col}", s.icons, row.icon_slot, row.name, w, 36.5, 5.3333, 16.0, 6.0, c_text(), vl)
+                } else if col == 1u32 {
+                    tbl_text_cell(mut v, "dc_${col}", row.publisher, w, false, 6.0, 6.0, c_text(), vl)
+                } else if col == 2u32 {
+                    tbl_text_cell(mut v, "dc_${col}", row.status, w, false, 6.0, 6.0, st_col, vl)
+                } else if col == 3u32 {
+                    tbl_text_cell(mut v, "dc_${col}", row.impact_s, w, false, 6.0, 6.0, imp_col, vl)
+                } else if col == 4u32 {
+                    tbl_text_cell(mut v, "dc_${col}", row.kind_s, w, false, 6.0, 6.0, c_text(), vl)
+                } else {
+                    tbl_text_cell(mut v, "dc_${col}", row.cmdline, w, false, 6.0, 6.0, c_text(), vl)
+                }
+                k += 1u64
+            }
             v.row("tail", ui.Box { w: .Fill, h: .Fill }, |mut v| {})
         })
         draw_hit_overlay(mut v, "hit", Msg.StartupSelect { idx: abs_u32, orig_idx: row.orig_idx })
@@ -320,9 +574,9 @@ priv fn tbl_startup_row(s: App, mut v: ui.View<Msg>, i: u64, abs_u32: u32, row: 
 }
 
 pub fn draw_startup(s: App, mut v: ui.View<Msg>) {
-    let sub_h: f32 = 50.0
-    let top_local: f32 = CMDBAR_H + 1.0 + sub_h + TBL_HDR_H
-    let y0: f32 = TITLEBAR_H + top_local
+    let hdr_total: f32 = TBL_HDR_H + TBL_HDR_RULE
+    let top_local: f32 = CMDBAR_H + TBL_SEAM + TBL_ST_SUB_H + hdr_total
+    let y0: f32 = TITLEBAR_H + TBL_SEAM + top_local
     let body_h: f32 = tbl_body_h(s, top_local)
     let total: u32 = s.snap.startup_total
     let first: u32 = s.snap.startup_first
@@ -334,31 +588,40 @@ pub fn draw_startup(s: App, mut v: ui.View<Msg>) {
     let sel_en: bool = s.startup_sel_enabled
     let bios: str = s.snap.bios_time
     let mx_menu: f32 = s.win_w - 220.0
+    let narrow: bool = card_w(s) < 520.0
+    let drag_on: bool = tbl_drag_active(s, 3i64)
 
     v.col("st_root", ui.Box { w: .Fill, h: .Fill, bg: c_card_bg(), clip: true }, |mut v| {
         draw_cmd_bar(mut v, "st_cmd", "Startup apps", |mut v| {
             draw_cmd_btn(mut v, "run", IC_RUN_TASK, "Run new task", true, Msg.OpenModal { kind: ModalKind.RunNewTask, pid: 0u64, title: "Create new task" })
-            draw_vline(mut v, "sep", 18.0, c_divider())
-            draw_cmd_btn(mut v, "en", IC_ENABLE, "Enable", has_sel && !sel_en, Msg.StartupToggle { orig_idx: sel_idx })
-            draw_cmd_btn(mut v, "dis", IC_DISABLE, "Disable", has_sel && sel_en, Msg.StartupToggle { orig_idx: sel_idx })
-            draw_cmd_btn(mut v, "prop", IC_INFO, "Properties", has_sel, Msg.StartupOpenLoc { orig_idx: sel_idx })
-            draw_cmd_btn(mut v, "more", IC_MORE, "", true, Msg.OpenMenu { kind: MenuKind.StartupMore, x: mx_menu, y: TITLEBAR_H + CMDBAR_H - 4.0, pid: 0u64, idx: 0u32, text: "" })
+            draw_cmd_sep(mut v, "sep")
+            draw_cmd_btn(mut v, "en", IC_ENABLE, if narrow { "" } else { "Enable" }, has_sel && !sel_en, Msg.StartupToggle { orig_idx: sel_idx })
+            draw_cmd_btn(mut v, "dis", IC_DISABLE, if narrow { "" } else { "Disable" }, has_sel && sel_en, Msg.StartupToggle { orig_idx: sel_idx })
+            draw_cmd_btn(mut v, "prop", IC_PROPERTIES, if narrow { "" } else { "Properties" }, has_sel, Msg.StartupProperties { orig_idx: sel_idx })
+            draw_cmd_more(mut v, "more", Msg.OpenMenu { kind: MenuKind.StartupMore, x: mx_menu, y: TITLEBAR_H + CMDBAR_H - 4.0, pid: 0u64, idx: 0u32, text: "" })
         })
-        v.row("st_sub", ui.Box { w: .Fill, h: .Fixed { pt: sub_h }, pad: ui.Insets { left: 16.0, top: 0.0, right: 20.0, bottom: 1.0 }, align: .End }, |mut v| {
+        v.row("st_sub", ui.Box { w: .Fill, h: .Fixed { pt: TBL_ST_SUB_H }, pad: ui.Insets { left: 16.0, top: 0.0, right: 18.0, bottom: 0.0 }, align: .Center }, |mut v| {
             v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
             if bios.len > 0u64 {
                 draw_txt(mut v, "bios", "Last BIOS time: ${bios}", tbl_f_bios(), c_text_soft())
             }
         })
-        v.col("st_hdr", ui.Box { w: .Fill, h: .Fixed { pt: TBL_HDR_H }, bg: c_card_bg(), clip: true }, |mut v| {
-            v.row("st_hdr_r", ui.Box { w: .Fill, h: .Fill, clip: true }, |mut v| {
-                tbl_hdr_cell(mut v, "h0", "Name", 215.0, false, sc == 0u32, sa, true, 8.0, Msg.StartupSort { col: 0u32 })
-                tbl_hdr_cell(mut v, "h1", "Publisher", 150.0, false, sc == 1u32, sa, true, 8.0, Msg.StartupSort { col: 1u32 })
-                tbl_hdr_cell(mut v, "h2", "Status", 100.0, false, sc == 2u32, sa, true, 8.0, Msg.StartupSort { col: 2u32 })
-                tbl_hdr_cell(mut v, "h3", "Startup impact", 100.0, false, sc == 3u32, sa, true, 8.0, Msg.StartupSort { col: 3u32 })
-                v.row("tail", ui.Box { w: .Fill, h: .Fill, bg: c_card_bg() }, |mut v| {})
-            })
-            draw_hline(mut v, "st_hdiv", tbl_vline_row())
+        v.col("st_hdr", ui.Box { w: .Fill, h: .Fixed { pt: hdr_total }, bg: c_card_bg(), clip: true }, |mut v| {
+            if drag_on {
+                v.stack("st_hdr_stk", ui.Box { w: .Fill, h: .Fill, clip: true }, |mut v| {
+                    v.row("st_hdr_r", ui.Box { w: .Fill, h: .Fill, clip: true }, |mut v| {
+                        tbl_startup_hdr_cells(s, mut v, sc, sa)
+                    })
+                    if s.col_drag_drop >= 1i64 {
+                        tbl_drop_indicator(mut v, col_vis_x(s, 3i64, s.col_drag_drop.to_u32()))
+                    }
+                })
+            } else {
+                v.row("st_hdr_r", ui.Box { w: .Fill, h: .Fill, clip: true }, |mut v| {
+                    tbl_startup_hdr_cells(s, mut v, sc, sa)
+                })
+            }
+            tbl_hline(mut v, "st_hdiv", tbl_vline_row())
         })
         v.stack("st_body", ui.Box { w: .Fill, h: .Fill, bg: c_card_bg(), clip: true }, |mut v| {
             v.col("st_rows", ui.Box { w: .Fill, h: .Fill }, |mut v| {
@@ -373,7 +636,7 @@ pub fn draw_startup(s: App, mut v: ui.View<Msg>) {
                 }
             })
             if total > 0u32 {
-                tbl_scrollbar(mut v, "sb", first, total, body_h, PROC_ROW_H)
+                tbl_scrollbar(mut v, "sb", 3i64, s.mouse_y, y0, first, total, body_h, PROC_ROW_H)
             }
         })
     })
@@ -381,49 +644,106 @@ pub fn draw_startup(s: App, mut v: ui.View<Msg>) {
 
 // ── Users ───────────────────────────────────────────────────────────────────
 
+priv fn tbl_users_hdr_cells(s: App, mut v: ui.View<Msg>, sc: u32, sa: bool) {
+    let vis: Vec<u32> = tbl_visible_cols(s, 4i64)
+    let n: u64 = vis.len()
+    let h_cpu: str = if s.snap.hdr_cpu.len > 0u64 { s.snap.hdr_cpu } else { "CPU" }
+    let h_mem: str = if s.snap.hdr_mem.len > 0u64 { s.snap.hdr_mem } else { "Memory" }
+    let h_disk: str = if s.snap.hdr_disk.len > 0u64 { s.snap.hdr_disk } else { "Disk" }
+    let h_net: str = if s.snap.hdr_net.len > 0u64 { s.snap.hdr_net } else { "Network" }
+    let h_gpu: str = if s.snap.hdr_gpu.len > 0u64 { s.snap.hdr_gpu } else { "GPU" }
+    let k: u64 = 0u64
+    while k < n {
+        let col: u32 = vis[k]
+        let label: str = col_label_for(4i64, col)
+        let w: f32 = col_width_for(s, 4i64, col)
+        let metric: bool = col >= 2u32 && col <= 6u32
+        let total: str = match col {
+            2u32 => h_cpu.clone()
+            3u32 => h_mem.clone()
+            4u32 => h_disk.clone()
+            5u32 => h_net.clone()
+            6u32 => h_gpu.clone()
+            _ => ""
+        }
+        let dragged: bool = tbl_col_dragged(s, 4i64, col)
+        tbl_users_hdr_cell(mut v, "hc_${col}", label, total, w, metric, sc == col, sa, dragged, Msg.UserSort { col: col })
+        k += 1u64
+    }
+    v.row("tail", ui.Box { w: .Fill, h: .Fill, bg: c_card_bg() }, |mut v| {})
+}
+
 priv fn tbl_user_row(s: App, mut v: ui.View<Msg>, i: u64, abs_u32: u32, row: UserRow, selected: bool, hovered: bool) {
     let base_bg: ui.Color = if selected { tbl_row_sel_plain() } else if hovered { c_row_hover() } else { c_card_bg() }
     let cpu_bg: ui.Color = tbl_heat_bg(0i64, selected, hovered)
     let mem_bg: ui.Color = tbl_heat_bg(1i64, selected, hovered)
     let disk_bg: ui.Color = tbl_heat_bg(0i64, selected, hovered)
     let net_bg: ui.Color = tbl_heat_bg(0i64, selected, hovered)
+    let gpu_bg: ui.Color = tbl_heat_bg(0i64, selected, hovered)
     let is_user: bool = row.kind == 0i64
     let kind: i64 = row.kind
     let id: u64 = row.id
     let chev: str = if row.expanded { IC_CHEV_DOWN } else { IC_CHEV_RIGHT }
+    let vl: ui.Color = tbl_row_vline(selected, hovered)
+    let hvl: ui.Color = tbl_heat_vline(selected, hovered)
+    let vis: Vec<u32> = tbl_visible_cols(s, 4i64)
+    let n: u64 = vis.len()
     v.stack("r_${i}", ui.Box { w: .Fill, h: .Fixed { pt: PROC_ROW_H }, bg: base_bg, clip: true }, |mut v| {
         v.row("cells", ui.Box { w: .Fill, h: .Fill, align: .Center }, |mut v| {
-            if is_user {
-                v.row("c0", ui.Box { w: .Fixed { pt: 214.67 }, h: .Fill, pad: ui.Insets { left: 11.0, top: 0.0, right: 8.0, bottom: 0.0 }, gap: 7.5, align: .Center, clip: true }, |mut v| {
-                    draw_glyph(mut v, "ch", chev, 18.0, 10.5, c_text_muted())
-                    v.row("ui", ui.Box { w: .Hug, h: .Fill, gap: 6.5, align: .Center, clip: true }, |mut v| {
-                        if row.icon_slot >= 0 && row.icon_slot.to_u64() < s.icons.len() {
-                            draw_icon_img(mut v, "ug", row.icon_slot, 16.0, s.icons)
-                        } else {
-                            draw_glyph(mut v, "ug", IC_USER, 16.0, 15.0, c_text())
-                        }
-                        draw_txt_fill(mut v, "nm", row.name, f_cell(), c_text())
-                    })
-                })
-            } else {
-                v.row("c0", ui.Box { w: .Fixed { pt: 214.67 }, h: .Fill, pad: ui.Insets { left: 36.5, top: 0.0, right: 8.0, bottom: 0.0 }, gap: 6.0, align: .Center, clip: true }, |mut v| {
-                    draw_icon_img(mut v, "ic", row.icon_slot, 16.0, s.icons)
-                    draw_txt_fill(mut v, "nm", row.name, f_cell(), c_text())
-                })
+            let k: u64 = 0u64
+            while k < n {
+                let col: u32 = vis[k]
+                let w: f32 = col_width_for(s, 4i64, col)
+                if col == 0u32 {
+                    if is_user {
+                        v.row("dc_${col}", ui.Box { w: .Fixed { pt: w - TBL_VL_2PX }, h: .Fill, pad: ui.Insets { left: 12.667, top: 0.0, right: 6.0, bottom: 0.0 }, gap: 5.333, align: .Center, clip: true }, |mut v| {
+                            draw_glyph(mut v, "ch", chev, 18.0, 10.5, rgb(0xE8E8E8u32))
+                            v.row("ui", ui.Box { w: .Hug, h: .Fill, gap: 6.5, align: .Center, clip: true }, |mut v| {
+                                if row.icon_slot == 0i64 {
+                                    v.row("ug", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, radius: 8.0, bg: c_avatar_bg(), pad: ui.Insets.xy(2.0, 0.0), align: .Center }, |mut v| {
+                                        draw_glyph(mut v, "av", IC_USERS, 12.0, 10.0, c_text_soft())
+                                    })
+                                } else if row.icon_slot > 0i64 {
+                                    draw_icon_img(mut v, "ug", row.icon_slot, 16.0, s.icons)
+                                } else {
+                                    draw_glyph(mut v, "ug", IC_USER, 16.0, 15.0, c_text())
+                                }
+                                draw_txt_fill(mut v, "nm", row.name, f_cell(), c_text())
+                            })
+                        })
+                    } else {
+                        v.row("dc_${col}", ui.Box { w: .Fixed { pt: w - TBL_VL_2PX }, h: .Fill, pad: ui.Insets { left: 36.5, top: 0.0, right: 6.0, bottom: 0.0 }, gap: 6.0, align: .Center, clip: true }, |mut v| {
+                            draw_icon_img(mut v, "ic", row.icon_slot, 16.0, s.icons)
+                            draw_txt_fill(mut v, "nm", row.name, f_cell(), c_text())
+                        })
+                    }
+                    v.row("d0", ui.Box { w: .Fixed { pt: TBL_VL_2PX }, h: .Fill, bg: vl }, |mut v| {})
+                } else if col == 1u32 {
+                    tbl_text_cell(mut v, "dc_${col}", row.status, w, false, 6.0, 6.0, c_text_soft(), vl)
+                } else if col == 2u32 {
+                    tbl_heat_cell(mut v, "dc_${col}", row.cpu, w, cpu_bg, c_text(), hvl)
+                } else if col == 3u32 {
+                    tbl_heat_cell(mut v, "dc_${col}", row.mem, w, mem_bg, c_text(), hvl)
+                } else if col == 4u32 {
+                    tbl_heat_cell(mut v, "dc_${col}", row.disk, w, disk_bg, c_text(), hvl)
+                } else if col == 5u32 {
+                    tbl_heat_cell(mut v, "dc_${col}", row.net, w, net_bg, c_text(), hvl)
+                } else if col == 6u32 {
+                    tbl_heat_cell(mut v, "dc_${col}", row.gpu, w, gpu_bg, c_text(), hvl)
+                } else if col == 7u32 {
+                    tbl_text_cell(mut v, "dc_${col}", row.session_s, w, false, 6.0, 6.0, c_text(), vl)
+                } else {
+                    tbl_text_cell(mut v, "dc_${col}", row.client, w, false, 6.0, 6.0, c_text(), vl)
+                }
+                k += 1u64
             }
-            draw_vline_fill(mut v, "d0", tbl_vline_row())
-            tbl_cell(mut v, "c1", row.status, 119.66, false, 8.0, c_text_soft())
-            tbl_heat_cell(mut v, "c2", row.cpu, 72.67, cpu_bg, c_text())
-            tbl_heat_cell(mut v, "c3", row.mem, 72.67, mem_bg, c_text())
-            tbl_heat_cell(mut v, "c4", row.disk, 72.67, disk_bg, c_text())
-            tbl_heat_cell(mut v, "c5", row.net, 72.67, net_bg, c_text())
             v.row("tail", ui.Box { w: .Fill, h: .Fill }, |mut v| {})
         })
         draw_hit_overlay(mut v, "hit", Msg.UserSelect { idx: abs_u32, kind: kind, id: id })
         // Chevron hot zone sits in front of the row-select hit box.
         if is_user {
-            v.row("ov", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 8.0, top: 0.0, right: 0.0, bottom: 0.0 } }, |mut v| {
-                v.stack("cs", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fill }, |mut v| {
+            v.row("ov", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 10.0, top: 0.0, right: 0.0, bottom: 0.0 } }, |mut v| {
+                v.stack("cs", ui.Box { w: .Fixed { pt: 22.0 }, h: .Fill }, |mut v| {
                     v.button_box("chit", "", .Fill, .Fill, f_small(), Msg.UserToggle { session_id: id })
                     v.style(ui.Style { fill_color: .Some(ui.Color.clear()), border_w: 0.0, border_color: .Some(ui.Color.clear()) })
                 })
@@ -433,8 +753,9 @@ priv fn tbl_user_row(s: App, mut v: ui.View<Msg>, i: u64, abs_u32: u32, row: Use
 }
 
 pub fn draw_users(s: App, mut v: ui.View<Msg>) {
-    let top_local: f32 = CMDBAR_H + 1.0 + PROC_HDR_H
-    let y0: f32 = TITLEBAR_H + top_local
+    let hdr_total: f32 = TBL_USERS_HDR_H + TBL_HDR_RULE
+    let top_local: f32 = CMDBAR_H + TBL_SEAM + hdr_total
+    let y0: f32 = TITLEBAR_H + TBL_SEAM + top_local
     let body_h: f32 = tbl_body_h(s, top_local)
     let total: u32 = s.snap.user_total
     let first: u32 = s.snap.user_first
@@ -444,31 +765,49 @@ pub fn draw_users(s: App, mut v: ui.View<Msg>) {
     let sel_id: u64 = s.user_sel_id
     let sel_kind: i64 = s.user_sel_kind
     let has_user: bool = sel_kind == 0i64 && sel_id != 0xFFFFFFFFu64
-    let h_cpu: str = if s.snap.hdr_cpu.len > 0u64 { s.snap.hdr_cpu } else { "CPU" }
-    let h_mem: str = if s.snap.hdr_mem.len > 0u64 { s.snap.hdr_mem } else { "Memory" }
-    let h_disk: str = if s.snap.hdr_disk.len > 0u64 { s.snap.hdr_disk } else { "Disk" }
-    let h_net: str = if s.snap.hdr_net.len > 0u64 { s.snap.hdr_net } else { "Network" }
+    let has_proc: bool = sel_kind == 1i64 && sel_id != 0xFFFFFFFFu64
+    let sel_name: str = ""
+    let ui_i: u64 = 0u64
+    while ui_i < nrows {
+        let ur: UserRow = s.snap.users[ui_i]
+        if sel_id != 0xFFFFFFFFu64 && ur.kind == sel_kind && ur.id == sel_id {
+            sel_name = ur.name
+            break
+        }
+        ui_i += 1u64
+    }
     let mx_menu: f32 = s.win_w - 220.0
+    let narrow: bool = card_w(s) < 520.0
+    let drag_on: bool = tbl_drag_active(s, 4i64)
 
     v.col("usr_root", ui.Box { w: .Fill, h: .Fill, bg: c_card_bg(), clip: true }, |mut v| {
         draw_cmd_bar(mut v, "usr_cmd", "Users", |mut v| {
             draw_cmd_btn(mut v, "run", IC_RUN_TASK, "Run new task", true, Msg.OpenModal { kind: ModalKind.RunNewTask, pid: 0u64, title: "Create new task" })
-            draw_vline(mut v, "sep", 18.0, c_divider())
-            draw_cmd_btn(mut v, "disc", IC_DISCONNECT, "Disconnect", has_user, Msg.UserDisconnect { session_id: sel_id })
-            draw_cmd_btn(mut v, "manage", IC_MANAGE_USR, "Manage user accounts", true, Msg.OpenModal { kind: ModalKind.About, pid: 0u64, title: "Manage user accounts" })
-            draw_cmd_btn(mut v, "more", IC_MORE, "", true, Msg.OpenMenu { kind: MenuKind.UserMore, x: mx_menu, y: TITLEBAR_H + CMDBAR_H - 4.0, pid: 0u64, idx: 0u32, text: "" })
+            draw_cmd_sep(mut v, "sep")
+            draw_cmd_btn(mut v, "disc", IC_DISCONNECT, if narrow { "" } else { "Disconnect" }, has_user, Msg.UserConfirmOpen { action: 0i64, session_id: sel_id, name: sel_name.clone() })
+            if has_proc {
+                draw_cmd_btn(mut v, "end", IC_END_TASK, if narrow { "" } else { "End task" }, true, Msg.EndTaskNow { pid: sel_id })
+            }
+            draw_cmd_btn(mut v, "manage", IC_MANAGE_USR, if narrow { "" } else { "Manage user accounts" }, true, Msg.ManageUsers)
+            draw_cmd_sep(mut v, "sep2")
+            draw_cmd_more(mut v, "more", Msg.OpenMenu { kind: MenuKind.UserMore, x: mx_menu, y: TITLEBAR_H + CMDBAR_H - 4.0, pid: 0u64, idx: 0u32, text: "" })
         })
-        v.col("usr_hdr", ui.Box { w: .Fill, h: .Fixed { pt: PROC_HDR_H }, bg: c_card_bg(), clip: true }, |mut v| {
-            v.row("usr_hdr_r", ui.Box { w: .Fill, h: .Fill, clip: true }, |mut v| {
-                tbl_users_hdr_cell(mut v, "h0", "User", "", 214.67, false, sc == 0u32, sa, Msg.UserSort { col: 0u32 })
-                tbl_users_hdr_cell(mut v, "h1", "Status", "", 119.66, false, sc == 1u32, sa, Msg.UserSort { col: 1u32 })
-                tbl_users_hdr_cell(mut v, "h2", "CPU", h_cpu, 72.67, true, sc == 2u32, sa, Msg.UserSort { col: 2u32 })
-                tbl_users_hdr_cell(mut v, "h3", "Memory", h_mem, 72.67, true, sc == 3u32, sa, Msg.UserSort { col: 3u32 })
-                tbl_users_hdr_cell(mut v, "h4", "Disk", h_disk, 72.67, true, sc == 4u32, sa, Msg.UserSort { col: 4u32 })
-                tbl_users_hdr_cell(mut v, "h5", "Network", h_net, 72.67, true, sc == 5u32, sa, Msg.UserSort { col: 5u32 })
-                v.row("tail", ui.Box { w: .Fill, h: .Fill, bg: c_card_bg() }, |mut v| {})
-            })
-            draw_hline(mut v, "usr_hdiv", tbl_vline_row())
+        v.col("usr_hdr", ui.Box { w: .Fill, h: .Fixed { pt: hdr_total }, bg: c_card_bg(), clip: true }, |mut v| {
+            if drag_on {
+                v.stack("usr_hdr_stk", ui.Box { w: .Fill, h: .Fill, clip: true }, |mut v| {
+                    v.row("usr_hdr_r", ui.Box { w: .Fill, h: .Fill, clip: true }, |mut v| {
+                        tbl_users_hdr_cells(s, mut v, sc, sa)
+                    })
+                    if s.col_drag_drop >= 1i64 {
+                        tbl_drop_indicator(mut v, col_vis_x(s, 4i64, s.col_drag_drop.to_u32()))
+                    }
+                })
+            } else {
+                v.row("usr_hdr_r", ui.Box { w: .Fill, h: .Fill, clip: true }, |mut v| {
+                    tbl_users_hdr_cells(s, mut v, sc, sa)
+                })
+            }
+            tbl_hline(mut v, "usr_hdiv", tbl_vline_row())
         })
         v.stack("usr_body", ui.Box { w: .Fill, h: .Fill, bg: c_card_bg(), clip: true }, |mut v| {
             v.col("usr_rows", ui.Box { w: .Fill, h: .Fill }, |mut v| {
@@ -483,7 +822,7 @@ pub fn draw_users(s: App, mut v: ui.View<Msg>) {
                 }
             })
             if total > 0u32 {
-                tbl_scrollbar(mut v, "sb", first, total, body_h, PROC_ROW_H)
+                tbl_scrollbar(mut v, "sb", 4i64, s.mouse_y, y0, first, total, body_h, PROC_ROW_H)
             }
         })
     })
@@ -504,33 +843,20 @@ priv fn tbl_detail_label(col: u32) -> str {
         8u32 => "Base priority"
         9u32 => "Threads"
         10u32 => "Handles"
-        _ => "Command line"
+        11u32 => "Command line"
+        12u32 => "I/O reads"
+        13u32 => "I/O writes"
+        14u32 => "Session ID"
+        15u32 => "CPU time"
+        16u32 => "Commit size"
+        17u32 => "Paged pool"
+        18u32 => "NP pool"
+        _ => "Image path name"
     }
 }
 
 priv fn tbl_detail_right(col: u32) -> bool {
-    col == 4u32 || col == 5u32 || col == 9u32 || col == 10u32
-}
-
-priv fn tbl_detail_base_w(col: u32) -> f32 {
-    match col {
-        0u32 => 144.0
-        1u32 => 50.0
-        2u32 => 100.0
-        3u32 => 80.0
-        4u32 => 40.0
-        5u32 => 80.0
-        6u32 => 60.0
-        7u32 => 260.0
-        8u32 => 88.0
-        9u32 => 64.0
-        10u32 => 68.0
-        _ => 260.0
-    }
-}
-
-priv fn tbl_detail_w(col: u32, desc_w: f32) -> f32 {
-    if col == 7u32 { desc_w } else { tbl_detail_base_w(col) }
+    col == 4u32 || col == 5u32 || col == 9u32 || col == 10u32 || (col >= 12u32 && col <= 18u32)
 }
 
 priv fn tbl_detail_text(row: DetailRow, col: u32) -> str {
@@ -545,90 +871,118 @@ priv fn tbl_detail_text(row: DetailRow, col: u32) -> str {
         8u32 => row.priority.clone()
         9u32 => row.threads.clone()
         10u32 => row.handles.clone()
+        11u32 => row.cmdline.clone()
+        12u32 => row.io_reads.clone()
+        13u32 => row.io_writes.clone()
+        14u32 => row.session_s.clone()
+        15u32 => row.cpu_time.clone()
+        16u32 => row.commit.clone()
+        17u32 => row.paged_pool.clone()
+        18u32 => row.np_pool.clone()
+        19u32 => row.path.clone()
         _ => row.cmdline.clone()
     }
 }
 
+priv fn tbl_detail_hdr_cells(s: App, mut v: ui.View<Msg>, sc: u32, sa: bool) {
+    let vis: Vec<u32> = tbl_visible_cols(s, 5i64)
+    let n: u64 = vis.len()
+    let cnt_vis: u32 = col_vis_count(s, 5i64)
+    let k: u64 = 0u64
+    while k < n {
+        let col: u32 = vis[k]
+        let w: f32 = col_width_for(s, 5i64, col)
+        let lp: f32 = if col == 0u32 { 6.667 } else { 4.0 }
+        let is_last: bool = (k + 1u64) == n
+        let wfill: bool = is_last && (s.detail_col_w[col.to_u64()] <= 0.0) && cnt_vis <= 9u32
+        let dragged: bool = tbl_col_dragged(s, 5i64, col)
+        tbl_hdr_cell(mut v, "hc_${col}", tbl_detail_label(col), w, wfill, tbl_detail_right(col), sc == col, sa, false, lp, false, dragged, Msg.DetailSort { col: col })
+        k += 1u64
+    }
+}
+
+priv fn tbl_detail_row(s: App, mut v: ui.View<Msg>, i: u64, abs_u32: u32, row: DetailRow, selected: bool, hovered: bool) {
+    let base_bg: ui.Color = if selected { tbl_row_sel_accent() } else if hovered { c_row_hover() } else { c_card_bg() }
+    let vis: Vec<u32> = tbl_visible_cols(s, 5i64)
+    let n: u64 = vis.len()
+    let cnt_vis: u32 = col_vis_count(s, 5i64)
+    v.stack("r_${i}", ui.Box { w: .Fill, h: .Fixed { pt: TBL_DET_ROW_H }, bg: base_bg, clip: true }, |mut v| {
+        v.row("cells", ui.Box { w: .Fill, h: .Fill, align: .Center }, |mut v| {
+            let k: u64 = 0u64
+            while k < n {
+                let col: u32 = vis[k]
+                let w: f32 = col_width_for(s, 5i64, col)
+                let is_last: bool = (k + 1u64) == n
+                let wfill: bool = is_last && (s.detail_col_w[col.to_u64()] <= 0.0) && cnt_vis <= 9u32
+                if col == 0u32 {
+                    tbl_icon_cell_cls(mut v, "dc_${col}", s.icons, row.icon_slot, row.name, w, wfill, 5.3333, 4.0, 10.667, 1.3333, c_text(), selected)
+                } else {
+                    let cpad: f32 = if col == 4u32 { 8.0 } else if col == 5u32 { 4.6667 } else { 4.0 }
+                    tbl_cell(mut v, "dc_${col}", tbl_detail_text(row, col), w, wfill, tbl_detail_right(col), cpad, c_text(), selected)
+                }
+                k += 1u64
+            }
+        })
+        draw_hit_overlay(mut v, "hit", Msg.DetailSelect { idx: abs_u32, pid: row.pid })
+    })
+}
+
 pub fn draw_details(s: App, mut v: ui.View<Msg>) {
-    let top_local: f32 = CMDBAR_H + 1.0 + COMPACT_HDR_H
-    let y0: f32 = TITLEBAR_H + top_local
-    let body_h: f32 = tbl_body_h(s, top_local)
+    let top_local: f32 = CMDBAR_H + TBL_SEAM + TBL_DET_HDR_H
+    let y0: f32 = TITLEBAR_H + TBL_SEAM + top_local
     let total: u32 = s.snap.detail_total
     let first: u32 = s.snap.detail_first
     let nrows: u64 = s.snap.details.len()
-    let mask: u32 = s.detail_col_mask
     let sc: u32 = s.detail_sort_col
     let sa: bool = s.detail_sort_asc
     let sel_pid: u64 = s.detail_sel_pid
     let has_sel: bool = sel_pid != 0u64
-    let cw: f32 = card_w(s)
     let mx_menu: f32 = s.win_w - 220.0
-
-    // Description column flexes to fill the remaining width (minus the 20 pt
-    // scrollbar gutter) when it is the last visible column.
-    let other_w: f32 = 0.0
-    for c in 0u64..12u64 {
-        let col: u32 = c.to_u32()
-        if col != 7u32 && ((mask >> col) & 1u32) != 0u32 {
-            other_w += tbl_detail_base_w(col)
-        }
-    }
-    let has_after: bool = (mask & 0xF00u32) != 0u32
-    let desc_w: f32 = 260.0
-    if ((mask >> 7u32) & 1u32) != 0u32 && !has_after {
-        let rem: f32 = cw - 20.0 - other_w
-        desc_w = if rem < 120.0 { 120.0 } else { rem }
-    }
+    let narrow: bool = card_w(s) < 520.0
+    let track_h: f32 = tbl_card_inner_h(s) - (CMDBAR_H + TBL_SEAM)
+    let body_h: f32 = track_h - TBL_DET_HDR_H
+    let show_sb: bool = tbl_need_sb(total, body_h, TBL_DET_ROW_H)
+    let drag_on: bool = tbl_drag_active(s, 5i64)
 
     v.col("det_root", ui.Box { w: .Fill, h: .Fill, bg: c_card_bg(), clip: true }, |mut v| {
         draw_cmd_bar(mut v, "det_cmd", "Details", |mut v| {
             draw_cmd_btn(mut v, "run", IC_RUN_TASK, "Run new task", true, Msg.OpenModal { kind: ModalKind.RunNewTask, pid: 0u64, title: "Create new task" })
-            draw_vline(mut v, "sep", 18.0, c_divider())
-            draw_cmd_btn(mut v, "end", IC_END_TASK, "End task", has_sel, Msg.EndTask { pid: sel_pid })
-            draw_cmd_btn(mut v, "more", IC_MORE, "", true, Msg.OpenModal { kind: ModalKind.SelectColumns, pid: 0u64, title: "Select columns" })
+            draw_cmd_sep(mut v, "sep")
+            draw_cmd_btn(mut v, "end", IC_END_TASK, if narrow { "" } else { "End task" }, has_sel && s.detail_sel_active, Msg.EndTask { pid: sel_pid })
+            draw_cmd_more(mut v, "more", Msg.OpenMenu { kind: MenuKind.DetailMore, x: mx_menu, y: TITLEBAR_H + CMDBAR_H - 4.0, pid: 0u64, idx: 0u32, text: "" })
         })
-        v.row("det_hdr", ui.Box { w: .Fill, h: .Fixed { pt: COMPACT_HDR_H }, bg: c_card_bg(), clip: true }, |mut v| {
-            for c in 0u64..12u64 {
-                let col: u32 = c.to_u32()
-                if ((mask >> col) & 1u32) != 0u32 {
-                    let w: f32 = tbl_detail_w(col, desc_w)
-                    let lp: f32 = if col == 0u32 { 8.0 } else { 6.0 }
-                    tbl_hdr_cell(mut v, "hc_${c}", tbl_detail_label(col), w, tbl_detail_right(col), sc == col, sa, false, lp, Msg.DetailSort { col: col })
-                }
-            }
-            v.row("tail", ui.Box { w: .Fill, h: .Fill, bg: c_card_bg() }, |mut v| {})
-        })
-        v.stack("det_body", ui.Box { w: .Fill, h: .Fill, bg: c_card_bg(), clip: true }, |mut v| {
-            v.col("det_rows", ui.Box { w: .Fill, h: .Fill }, |mut v| {
-                if nrows == 0u64 && s.search.value.len > 0 { draw_empty_state(mut v, "det_emp", "No matching details") }
-                for i in 0u64..nrows {
-                    let row: DetailRow = s.snap.details[i]
-                    let abs_u32: u32 = first + i.to_u32()
-                    let selected: bool = sel_pid != 0u64 && row.pid == sel_pid
-                    let ry: f32 = y0 + i.to_f32() * COMPACT_ROW_H
-                    let hovered: bool = tbl_hover(s, ry, ry + COMPACT_ROW_H)
-                    let base_bg: ui.Color = if selected { tbl_row_sel_accent() } else if hovered { c_row_hover() } else { c_card_bg() }
-                    v.stack("r_${i}", ui.Box { w: .Fill, h: .Fixed { pt: COMPACT_ROW_H }, bg: base_bg, clip: true }, |mut v| {
-                        v.row("cells", ui.Box { w: .Fill, h: .Fill, align: .Center }, |mut v| {
-                            for c in 0u64..12u64 {
-                                let col: u32 = c.to_u32()
-                                if ((mask >> col) & 1u32) != 0u32 {
-                                    let w: f32 = tbl_detail_w(col, desc_w)
-                                    if col == 0u32 {
-                                        tbl_icon_cell(mut v, "dc_${c}", s.icons, row.icon_slot, row.name, w, 6.0, 4.0, 10.67, 6.0, c_text())
-                                    } else {
-                                        tbl_cell(mut v, "dc_${c}", tbl_detail_text(row, col), w, tbl_detail_right(col), 6.0, c_text())
-                                    }
-                                }
-                            }
-                            v.row("tail", ui.Box { w: .Fill, h: .Fill }, |mut v| {})
+        v.row("det_main", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+            v.col("det_left", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+                if drag_on {
+                    v.stack("det_hdr", ui.Box { w: .Fill, h: .Fixed { pt: TBL_DET_HDR_H }, bg: c_card_bg(), clip: true }, |mut v| {
+                        v.row("det_hdr_r", ui.Box { w: .Fill, h: .Fill, clip: true }, |mut v| {
+                            tbl_detail_hdr_cells(s, mut v, sc, sa)
                         })
-                        draw_hit_overlay(mut v, "hit", Msg.DetailSelect { idx: abs_u32, pid: row.pid })
+                        if s.col_drag_drop >= 1i64 {
+                            tbl_drop_indicator(mut v, col_vis_x(s, 5i64, s.col_drag_drop.to_u32()))
+                        }
+                    })
+                } else {
+                    v.row("det_hdr", ui.Box { w: .Fill, h: .Fixed { pt: TBL_DET_HDR_H }, bg: c_card_bg(), clip: true }, |mut v| {
+                        tbl_detail_hdr_cells(s, mut v, sc, sa)
                     })
                 }
+                v.stack("det_body", ui.Box { w: .Fill, h: .Fill, bg: c_card_bg(), clip: true }, |mut v| {
+                    v.col("det_rows", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+                        if nrows == 0u64 && s.search.value.len > 0 { draw_empty_state(mut v, "det_emp", "No matching details") }
+                        for i in 0u64..nrows {
+                            let row: DetailRow = s.snap.details[i]
+                            let abs_u32: u32 = first + i.to_u32()
+                            let selected: bool = sel_pid != 0u64 && row.pid == sel_pid
+                            let ry: f32 = y0 + i.to_f32() * TBL_DET_ROW_H
+                            let hovered: bool = tbl_hover(s, ry, ry + TBL_DET_ROW_H)
+                            tbl_detail_row(s, mut v, i, abs_u32, row, selected, hovered)
+                        }
+                    })
+                })
             })
-            if total > 0u32 {
-                tbl_scrollbar(mut v, "sb", first, total, body_h, COMPACT_ROW_H)
+            if show_sb {
+                tbl_scroll_col(mut v, "sb", 5i64, s.mouse_y, y0 - TBL_DET_HDR_H, total, first, track_h, body_h, TBL_DET_ROW_H)
             }
         })
     })
@@ -636,37 +990,91 @@ pub fn draw_details(s: App, mut v: ui.View<Msg>) {
 
 // ── Services ────────────────────────────────────────────────────────────────
 
-priv fn tbl_svc_name_cell<Msg>(mut v: ui.View<Msg>, text: str, w: f32) {
-    v.row("c0", ui.Box { w: .Fixed { pt: w }, h: .Fill, clip: true }, |mut v| {
-        v.row("c", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 6.0, top: 0.0, right: 6.0, bottom: 0.0 }, gap: 4.0, align: .Center, clip: true }, |mut v| {
-            draw_glyph(mut v, "ic", IC_SERVICES, 11.0, 11.0, c_text_muted())
-            draw_txt_fill(mut v, "nm", text, f_cell(), c_text())
+priv fn tbl_svc_cell<Msg>(mut v: ui.View<Msg>, key: str, text: str, w: f32, wfill: bool, pad: f32, col: ui.Color, sel: bool) {
+    let ws: ui.Sizing = if wfill { ui.Sizing.Fill } else { ui.Sizing.Fixed { pt: w } }
+    v.row(key, ui.Box { w: ws, h: .Fill, clip: true }, |mut v| {
+        v.row("c", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: pad, top: 3.3333, right: pad, bottom: 0.0 }, align: .Center, clip: true }, |mut v| {
+            draw_txt_fill(mut v, "t", text, tbl_f_svc(), col)
         })
-        draw_vline_fill(mut v, "vl", tbl_vline_row())
+        tbl_cls_vline(mut v, sel)
     })
 }
 
-priv fn tbl_svc_row(mut v: ui.View<Msg>, i: u64, abs_u32: u32, row: SvcRow, selected: bool, hovered: bool, desc_w: f32) {
+priv fn tbl_svc_name_cell<Msg>(mut v: ui.View<Msg>, key: str, icons: Vec<ui.ImageId>, text: str, w: f32, wfill: bool, sel: bool) {
+    let ws: ui.Sizing = if wfill { ui.Sizing.Fill } else { ui.Sizing.Fixed { pt: w } }
+    v.row(key, ui.Box { w: ws, h: .Fill, clip: true }, |mut v| {
+        v.row("c", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 5.3333, top: 0.0, right: 4.0, bottom: 0.0 }, gap: 4.0, align: .Center, clip: true }, |mut v| {
+            draw_icon_img(mut v, "ic", 199i64, 10.667, icons)
+            v.row("nmw", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 0.0, top: 3.3333, right: 0.0, bottom: 0.0 }, align: .Center, clip: true }, |mut v| {
+                draw_txt_fill(mut v, "nm", text, tbl_f_svc(), c_text())
+            })
+        })
+        tbl_cls_vline(mut v, sel)
+    })
+}
+
+priv fn tbl_svc_hdr_cells(s: App, mut v: ui.View<Msg>, sc: u32, sa: bool) {
+    let vis: Vec<u32> = tbl_visible_cols(s, 6i64)
+    let n: u64 = vis.len()
+    let has_fill: bool = false
+    let k: u64 = 0u64
+    while k < n {
+        let col: u32 = vis[k]
+        let w: f32 = col_width_for(s, 6i64, col)
+        let wfill: bool = col == 2u32 && s.svc_col_w[2u64] <= 0.0
+        if wfill { has_fill = true }
+        let dragged: bool = tbl_col_dragged(s, 6i64, col)
+        tbl_hdr_cell(mut v, "hc_${col}", col_label_for(6i64, col), w, wfill, false, sc == col, sa, false, 4.0, true, dragged, Msg.SvcSort { col: col })
+        k += 1u64
+    }
+    if !has_fill {
+        v.row("tail", ui.Box { w: .Fill, h: .Fill, bg: c_card_bg() }, |mut v| {})
+    }
+}
+
+priv fn tbl_svc_row(s: App, mut v: ui.View<Msg>, i: u64, abs_u32: u32, row: SvcRow, selected: bool, hovered: bool) {
     let base_bg: ui.Color = if selected { tbl_row_sel_accent() } else if hovered { c_row_hover() } else { c_card_bg() }
     let pid_col: ui.Color = if row.pid_s.len > 0u64 { c_text() } else { c_text_muted() }
     let grp_col: ui.Color = if row.group.len > 0u64 { c_text() } else { c_text_muted() }
-    v.stack("r_${i}", ui.Box { w: .Fill, h: .Fixed { pt: COMPACT_ROW_H }, bg: base_bg, clip: true }, |mut v| {
+    let vis: Vec<u32> = tbl_visible_cols(s, 6i64)
+    let n: u64 = vis.len()
+    let cw2: bool = s.svc_col_w[2u64] <= 0.0
+    let has_fill: bool = false
+    let ck: u64 = 0u64
+    while ck < n {
+        if vis[ck] == 2u32 && cw2 { has_fill = true }
+        ck += 1u64
+    }
+    v.stack("r_${i}", ui.Box { w: .Fill, h: .Fixed { pt: TBL_SVC_ROW_H }, bg: base_bg, clip: true }, |mut v| {
         v.row("cells", ui.Box { w: .Fill, h: .Fill, align: .Center }, |mut v| {
-            tbl_svc_name_cell(mut v, row.name, 179.67)
-            tbl_cell(mut v, "c1", row.pid_s, 50.0, false, 6.0, pid_col)
-            tbl_cell(mut v, "c2", row.desc, desc_w, false, 6.0, c_text())
-            tbl_cell(mut v, "c3", row.status, 100.0, false, 6.0, c_text())
-            tbl_cell(mut v, "c4", row.group, 100.0, false, 6.0, grp_col)
-            v.row("tail", ui.Box { w: .Fill, h: .Fill }, |mut v| {})
+            let k: u64 = 0u64
+            while k < n {
+                let col: u32 = vis[k]
+                let w: f32 = col_width_for(s, 6i64, col)
+                if col == 0u32 {
+                    tbl_svc_name_cell(mut v, "dc_${col}", s.icons, row.name, w, false, selected)
+                } else if col == 1u32 {
+                    tbl_svc_cell(mut v, "dc_${col}", row.pid_s, w, false, 4.0, pid_col, selected)
+                } else if col == 2u32 {
+                    tbl_svc_cell(mut v, "dc_${col}", row.desc, w, cw2, 4.0, c_text(), selected)
+                } else if col == 3u32 {
+                    tbl_svc_cell(mut v, "dc_${col}", row.status, w, false, 4.0, c_text(), selected)
+                } else {
+                    tbl_svc_cell(mut v, "dc_${col}", row.group, w, false, 4.0, grp_col, selected)
+                }
+                k += 1u64
+            }
+            if !has_fill {
+                v.row("tail", ui.Box { w: .Fill, h: .Fill }, |mut v| {})
+            }
         })
         draw_hit_overlay(mut v, "hit", Msg.SvcSelect { idx: abs_u32, name: row.name.clone() })
     })
 }
 
 pub fn draw_services(s: App, mut v: ui.View<Msg>) {
-    let top_local: f32 = CMDBAR_H + 1.0 + COMPACT_HDR_H
-    let y0: f32 = TITLEBAR_H + top_local
-    let body_h: f32 = tbl_body_h(s, top_local)
+    let top_local: f32 = CMDBAR_H + TBL_SEAM + TBL_SVC_HDR_H
+    let y0: f32 = TITLEBAR_H + TBL_SEAM + top_local
     let total: u32 = s.snap.svc_total
     let first: u32 = s.snap.svc_first
     let nrows: u64 = s.snap.svcs.len()
@@ -675,45 +1083,64 @@ pub fn draw_services(s: App, mut v: ui.View<Msg>) {
     let sel_name: str = s.svc_sel_name
     let has_sel: bool = sel_name.len > 0u64
     let running: i64 = s.svc_sel_running
-    let can_start: bool = has_sel && running == 0i64
-    let can_stop: bool = has_sel && running == 1i64
-    let can_restart: bool = has_sel && running == 1i64
+    let svc_act: bool = has_sel && s.svc_sel_active
+    let can_start: bool = svc_act && running == 0i64
+    let can_stop: bool = svc_act && (running == 1i64 || running == 2i64)
+    let can_restart: bool = svc_act && (running == 1i64 || running == 2i64)
     let mx_menu: f32 = s.win_w - 220.0
-    let cw: f32 = card_w(s)
-    let desc_w: f32 = if cw - 20.0 - 429.67 < 140.0 { 140.0 } else { cw - 20.0 - 429.67 }
+    let narrow: bool = card_w(s) < 520.0
+    let track_h: f32 = tbl_card_inner_h(s) - (CMDBAR_H + TBL_SEAM)
+    let body_h: f32 = track_h - TBL_SVC_HDR_H
+    let show_sb: bool = tbl_need_sb(total, body_h, TBL_SVC_ROW_H)
+    let drag_on: bool = tbl_drag_active(s, 6i64)
 
     v.col("svc_root", ui.Box { w: .Fill, h: .Fill, bg: c_card_bg(), clip: true }, |mut v| {
         draw_cmd_bar(mut v, "svc_cmd", "Services", |mut v| {
             draw_cmd_btn(mut v, "run", IC_RUN_TASK, "Run new task", true, Msg.OpenModal { kind: ModalKind.RunNewTask, pid: 0u64, title: "Create new task" })
-            draw_vline(mut v, "sep", 18.0, c_divider())
-            draw_cmd_btn(mut v, "start", IC_PLAY, "Start", can_start, Msg.SvcStart { name: sel_name.clone() })
-            draw_cmd_btn(mut v, "stop", IC_STOP, "Stop", can_stop, Msg.SvcStop { name: sel_name.clone() })
-            draw_cmd_btn(mut v, "restart", IC_REFRESH, "Restart", can_restart, Msg.SvcRestart { name: sel_name.clone() })
-            draw_cmd_btn(mut v, "open_ext", IC_OPEN_EXT, "Open Services", true, Msg.OpenServicesMsc)
-            draw_cmd_btn(mut v, "more", IC_MORE, "", true, Msg.OpenMenu { kind: MenuKind.SvcMore, x: mx_menu, y: TITLEBAR_H + CMDBAR_H - 4.0, pid: 0u64, idx: 0u32, text: "" })
+            draw_cmd_sep(mut v, "sep")
+            if running == 2i64 {
+                draw_cmd_btn(mut v, "start", IC_PLAY, if narrow { "" } else { "Resume" }, svc_act, Msg.SvcResume { name: sel_name.clone() })
+            } else {
+                draw_cmd_btn(mut v, "start", IC_PLAY, if narrow { "" } else { "Start" }, can_start, Msg.SvcStart { name: sel_name.clone() })
+            }
+            draw_cmd_btn(mut v, "stop", IC_STOP, if narrow { "" } else { "Stop" }, can_stop, Msg.SvcStop { name: sel_name.clone() })
+            draw_cmd_btn(mut v, "restart", IC_REFRESH, if narrow { "" } else { "Restart" }, can_restart, Msg.SvcRestart { name: sel_name.clone() })
+            draw_cmd_sep(mut v, "sep2")
+            draw_cmd_btn(mut v, "open_ext", IC_OPEN_EXT, if narrow { "" } else { "Open Services" }, true, Msg.OpenServicesMsc)
+            draw_cmd_more(mut v, "more", Msg.OpenMenu { kind: MenuKind.SvcMore, x: mx_menu, y: TITLEBAR_H + CMDBAR_H - 4.0, pid: 0u64, idx: 0u32, text: "" })
         })
-        v.row("svc_hdr", ui.Box { w: .Fill, h: .Fixed { pt: COMPACT_HDR_H }, bg: c_card_bg(), clip: true }, |mut v| {
-            tbl_hdr_cell(mut v, "h0", "Name", 179.67, false, sc == 0u32, sa, false, 6.0, Msg.SvcSort { col: 0u32 })
-            tbl_hdr_cell(mut v, "h1", "PID", 50.0, false, sc == 1u32, sa, false, 6.0, Msg.SvcSort { col: 1u32 })
-            tbl_hdr_cell(mut v, "h2", "Description", desc_w, false, sc == 2u32, sa, false, 6.0, Msg.SvcSort { col: 2u32 })
-            tbl_hdr_cell(mut v, "h3", "Status", 100.0, false, sc == 3u32, sa, false, 6.0, Msg.SvcSort { col: 3u32 })
-            tbl_hdr_cell(mut v, "h4", "Group", 100.0, false, sc == 4u32, sa, false, 6.0, Msg.SvcSort { col: 4u32 })
-            v.row("tail", ui.Box { w: .Fill, h: .Fill, bg: c_card_bg() }, |mut v| {})
-        })
-        v.stack("svc_body", ui.Box { w: .Fill, h: .Fill, bg: c_card_bg(), clip: true }, |mut v| {
-            v.col("svc_rows", ui.Box { w: .Fill, h: .Fill }, |mut v| {
-                if nrows == 0u64 && s.search.value.len > 0 { draw_empty_state(mut v, "svc_emp", "No matching services") }
-                for i in 0u64..nrows {
-                    let row: SvcRow = s.snap.svcs[i]
-                    let abs_u32: u32 = first + i.to_u32()
-                    let selected: bool = has_sel && row.name == sel_name
-                    let ry: f32 = y0 + i.to_f32() * COMPACT_ROW_H
-                    let hovered: bool = tbl_hover(s, ry, ry + COMPACT_ROW_H)
-                    tbl_svc_row(mut v, i, abs_u32, row, selected, hovered, desc_w)
+        v.row("svc_main", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+            v.col("svc_left", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+                if drag_on {
+                    v.stack("svc_hdr", ui.Box { w: .Fill, h: .Fixed { pt: TBL_SVC_HDR_H }, bg: c_card_bg(), clip: true }, |mut v| {
+                        v.row("svc_hdr_r", ui.Box { w: .Fill, h: .Fill, clip: true }, |mut v| {
+                            tbl_svc_hdr_cells(s, mut v, sc, sa)
+                        })
+                        if s.col_drag_drop >= 1i64 {
+                            tbl_drop_indicator(mut v, col_vis_x(s, 6i64, s.col_drag_drop.to_u32()))
+                        }
+                    })
+                } else {
+                    v.row("svc_hdr", ui.Box { w: .Fill, h: .Fixed { pt: TBL_SVC_HDR_H }, bg: c_card_bg(), clip: true }, |mut v| {
+                        tbl_svc_hdr_cells(s, mut v, sc, sa)
+                    })
                 }
+                v.stack("svc_body", ui.Box { w: .Fill, h: .Fill, bg: c_card_bg(), clip: true }, |mut v| {
+                    v.col("svc_rows", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+                        if nrows == 0u64 && s.search.value.len > 0 { draw_empty_state(mut v, "svc_emp", "No matching services") }
+                        for i in 0u64..nrows {
+                            let row: SvcRow = s.snap.svcs[i]
+                            let abs_u32: u32 = first + i.to_u32()
+                            let selected: bool = (has_sel && row.name == sel_name) || (s.svc_highlight_pid != 0u64 && row.pid == s.svc_highlight_pid)
+                            let ry: f32 = y0 + i.to_f32() * TBL_SVC_ROW_H
+                            let hovered: bool = tbl_hover(s, ry, ry + TBL_SVC_ROW_H)
+                            tbl_svc_row(s, mut v, i, abs_u32, row, selected, hovered)
+                        }
+                    })
+                })
             })
-            if total > 0u32 {
-                tbl_scrollbar(mut v, "sb", first, total, body_h, COMPACT_ROW_H)
+            if show_sb {
+                tbl_scroll_col(mut v, "sb", 6i64, s.mouse_y, y0 - TBL_SVC_HDR_H, total, first, track_h, body_h, TBL_SVC_ROW_H)
             }
         })
     })

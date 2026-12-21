@@ -7,16 +7,24 @@ namespace taskmgr
 //   Two-line header: Name | Status | 0% CPU | 0% Memory | 0% Disk | 0% Network
 //   Virtualized rows: section headers (Apps / Background processes) + group/child
 //   rows with heat-mapped metric columns and a thin overlay scrollbar.
+//
+// Every metric below is exact at 1.5x DPI (1 physical px = 0.6667 pt):
+//   command bar 73 px + 2 px divider, 1 px gap, header box 76 px (1 + 74 + 1),
+//   2 px divider, 58 px section headers, 42 px rows, 26 px scrollbar gutter.
 // ════════════════════════════════════════════════════════════════════════════
 
-// Layout column widths (compensated for the 1 pt vertical divider children so
-// the visual divider marks land on the exact factory-default pixel positions).
-const PR_C_NAME: f32   = 233.0
-const PR_C_STATUS: f32 = 119.0
-const PR_C_CPU: f32    = 71.67
-const PR_C_MEM: f32    = 71.67
-const PR_C_DISK: f32   = 71.67
-const PR_C_NET: f32    = 71.67
+// Column widths come from col_width_for(s, 0i64, col) (model.blood); these
+// shared metrics keep every visible column + its 2 px divider on an exact
+// physical pixel boundary at 1.5x DPI.
+const PR_VLINE: f32      = 1.3333
+const PR_CRISP: f32      = 0.6667
+const PR_SEC_H: f32      = 38.6667
+const PR_HDR_GAP: f32    = 0.6667
+const PR_HDR_CELL_H: f32 = 50.6667
+const PR_HDR_H: f32      = 51.3334
+// Global logical-pt anchors for the card content starting at physical (364, 80).
+const PR_CONTENT_TOP: f32 = 53.3333
+const PR_BODY_TOP: f32    = 156.0
 
 priv fn pr_max(a: f32, b: f32) -> f32 {
     if a > b { a } else { b }
@@ -26,51 +34,129 @@ priv fn pr_clamp(x: f32, lo: f32, hi: f32) -> f32 {
     if x < lo { lo } else if x > hi { hi } else { x }
 }
 
-// Top centered sort chevron slot for a header cell.
-priv fn pr_hdr_chev<Msg>(mut v: ui.View<Msg>, slot_h: f32, sorted: bool, sort_asc: bool) {
-    v.row("chev", ui.Box { w: .Fill, h: .Fixed { pt: slot_h }, align: .Center }, |mut v| {
-        if sorted {
-            let ch: str = if sort_asc { IC_CHEV_UP } else { IC_CHEV_DOWN }
-            v.spacer("c0", .Fill, .Fixed { pt: 1.0 })
-            draw_glyph(mut v, "ci", ch, slot_h, 10.0, c_text_muted())
-            v.spacer("c1", .Fill, .Fixed { pt: 1.0 })
-        }
-    })
+// Crisp 2 px column divider (fills parent height).
+priv fn pr_vline_fill<Msg>(mut v: ui.View<Msg>, key: str, col: ui.Color) {
+    v.row(key, ui.Box { w: .Fixed { pt: PR_VLINE }, h: .Fill, bg: col }, |mut v| {})
 }
 
-// Left-aligned single-line column header (Name, Status).
-priv fn draw_proc_text_hdr(mut v: ui.View<Msg>, key: str, label: str, col_idx: u32, w: f32, sort_col: u32, sort_asc: bool, pad_l: f32) {
+// Crisp 2 px vertical divider with fixed height (command bar separator).
+priv fn pr_vline_fixed<Msg>(mut v: ui.View<Msg>, key: str, h: f32, col: ui.Color) {
+    v.row(key, ui.Box { w: .Fixed { pt: PR_VLINE }, h: .Fixed { pt: h }, bg: col }, |mut v| {})
+}
+
+// Crisp 2 px full-width horizontal divider.
+priv fn pr_hline<Msg>(mut v: ui.View<Msg>, key: str, col: ui.Color) {
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: PR_VLINE }, bg: col }, |mut v| {})
+}
+
+// Row divider colors: hovered/selected rows lift the divider with the row bg.
+priv fn pr_vline_soft(selected: bool, hovered: bool) -> ui.Color {
+    if selected { rgb(0x3E3E3Eu32) } else if hovered { rgb(0x3A3A3Au32) } else { rgb(0x2D2D2Du32) }
+}
+
+priv fn pr_vline_hard(selected: bool, hovered: bool) -> ui.Color {
+    if selected { rgb(0x3E3F3Fu32) } else if hovered { rgb(0x3A3B3Bu32) } else { rgb(0x2F3030u32) }
+}
+
+// Left padding of the 24 px sort-chevron box: centered 8.5 px left of column center.
+// Default widths keep their exact legacy physical-px anchors; resized and extra
+// columns derive the anchor from the live column width.
+priv fn pr_col_chev_l(col: u32, cw: f32) -> f32 {
+    let wpx: f32 = if col == 0u32 && cw == 232.6667 { 349.0 }
+        else if col == 1u32 && cw == 118.6667 { 178.0 }
+        else if col >= 2u32 && col <= 6u32 && cw == 71.3333 { 107.0 }
+        else { cw * 1.5 }
+    ((wpx - 17.0) * 0.5 - 12.0) / 1.5
+}
+
+// Left-aligned column header (Name, Status): bottom-anchored label + sort chevron.
+priv fn pr_hdr_text(mut v: ui.View<Msg>, key: str, label: str, col_idx: u32, w: f32, sort_col: u32, sort_asc: bool, pad_l: f32, chev_l: f32, drag_on: bool) {
     let sorted: bool = sort_col == col_idx
-    let bg: ui.Color = if sorted { c_hdr_sorted() } else { c_card_bg() }
+    let bg: ui.Color = if drag_on { c_col_drag_bg() } else if sorted { c_hdr_sorted() } else { c_card_bg() }
     v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fill, bg: bg }, |mut v| {
-        v.col("in", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: pad_l, top: 4.0, right: 8.0, bottom: 4.5 } }, |mut v| {
-            pr_hdr_chev(mut v, 12.0, sorted, sort_asc)
+        v.col("in", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: pad_l, top: 1.3333, right: 8.0, bottom: 3.8333 } }, |mut v| {
             v.spacer("sp", .Fixed { pt: 1.0 }, .Fill)
             draw_txt(mut v, "lb", label, f_hdr_sub_l(), c_text_soft())
         })
         if sorted {
-            v.row("bd", ui.Box { w: .Fill, h: .Fill, border_w: 1.0, border_color: c_hdr_focus_bdr() }, |mut v| {})
+            let ch: str = if sort_asc { IC_CHEV_UP } else { IC_CHEV_DOWN }
+            let chev_w: f32 = chev_l + 16.0
+            v.row("chevw", ui.Box { w: .Fixed { pt: chev_w }, h: .Fixed { pt: 17.3333 }, pad: ui.Insets { left: chev_l, top: 1.3333, right: 0.0, bottom: 0.0 } }, |mut v| {
+                draw_glyph(mut v, "ci", ch, 16.0, 13.0, c_text_soft())
+            })
         }
         draw_hit_overlay(mut v, "hit", Msg.ProcSort { col: col_idx })
     })
 }
 
-// Right-aligned two-line metric column header (big total % over column name).
-priv fn draw_proc_metric_hdr(mut v: ui.View<Msg>, key: str, big_val: str, label: str, col_idx: u32, w: f32, sort_col: u32, sort_asc: bool) {
+// Right-aligned two-line metric header: big total % over right-aligned label.
+priv fn pr_hdr_metric(mut v: ui.View<Msg>, key: str, big_val: str, label: str, col_idx: u32, w: f32, sort_col: u32, sort_asc: bool, chev_l: f32, drag_on: bool) {
     let sorted: bool = sort_col == col_idx
-    let bg: ui.Color = if sorted { c_hdr_sorted() } else { c_card_bg() }
+    let bg: ui.Color = if drag_on { c_col_drag_bg() } else if sorted { c_hdr_sorted() } else { c_card_bg() }
+    let top_slot: f32 = if sorted { 10.0 } else { 5.0 }
     v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fill, bg: bg }, |mut v| {
-        v.col("in", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 6.0, top: 2.0, right: 6.5, bottom: 4.5 } }, |mut v| {
-            pr_hdr_chev(mut v, 9.0, sorted, sort_asc)
+        v.col("in", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 6.0, top: 1.3333, right: 6.6667, bottom: 4.5 } }, |mut v| {
+            v.spacer("ts", .Fixed { pt: 1.0 }, .Fixed { pt: top_slot })
             draw_txt_fill(mut v, "big", big_val, f_hdr_big(), c_text())
             v.spacer("sp", .Fixed { pt: 1.0 }, .Fill)
-            draw_txt_fill(mut v, "lb", label, f_hdr_sub_r(), c_text_muted())
+            draw_txt_fill(mut v, "lb", label, f_hdr_sub_r(), c_text_soft())
         })
         if sorted {
-            v.row("bd", ui.Box { w: .Fill, h: .Fill, border_w: 1.0, border_color: c_hdr_focus_bdr() }, |mut v| {})
+            let ch: str = if sort_asc { IC_CHEV_UP } else { IC_CHEV_DOWN }
+            let chev_w: f32 = chev_l + 16.0
+            v.row("chevw", ui.Box { w: .Fixed { pt: chev_w }, h: .Fixed { pt: 17.3333 }, pad: ui.Insets { left: chev_l, top: 1.3333, right: 0.0, bottom: 0.0 } }, |mut v| {
+                draw_glyph(mut v, "ci", ch, 16.0, 13.0, c_text_soft())
+            })
         }
         draw_hit_overlay(mut v, "hit", Msg.ProcSort { col: col_idx })
     })
+}
+
+// Command bar with pixel-exact alignment: 73 px bar + 2 px #2C2C2C divider.
+priv fn pr_cmd_bar(s: App, mut v: ui.View<Msg>, key: str, title: str, sel_pid: u64, sel_grp: u64, has_sel: bool, sel_multi_grp: bool, sel_eff: bool) {
+    let win_w: f32 = s.win_w
+    let mx: f32 = s.mouse_x
+    let my: f32 = s.mouse_y
+    let narrow: bool = card_w(s) < 520.0
+    let end_lb: str = if narrow { "" } else { "End task" }
+    let eff_lb: str = if narrow { "" } else { "Efficiency mode" }
+    // Hover hit rects mirror the right-aligned row geometry (pad 16 / 15.3333, gap 4, 32 pt icon-only buttons).
+    let hov_on: bool = (s.menu_kind is MenuKind.None) && (s.modal is ModalKind.None)
+    let btop: f32 = PR_CONTENT_TOP + (CMDBAR_H - 32.0) * 0.5
+    let bbot: f32 = btop + 32.0
+    let xr: f32 = win_w - 16.6666
+    let w_run: f32 = 116.2
+    let w_end: f32 = if narrow { 36.0 } else { 89.3 }
+    let w_eff: f32 = if narrow { 36.0 } else { 129.8 }
+    let more_l: f32 = xr - 32.0
+    let eff_r: f32 = more_l - 4.0
+    let eff_l: f32 = eff_r - w_eff
+    let end_r: f32 = eff_l - 4.0
+    let end_l: f32 = end_r - w_end
+    let sep_r: f32 = end_l - 4.0
+    let sep_l: f32 = sep_r - 1.3333
+    let run_r: f32 = sep_l - 4.0
+    let run_l: f32 = run_r - w_run
+    let y_ok: bool = hov_on && my >= btop && my < bbot
+    let hov_run: bool = y_ok && mx >= run_l && mx < run_r
+    let hov_end: bool = y_ok && mx >= end_l && mx < end_r
+    let hov_eff: bool = y_ok && mx >= eff_l && mx < eff_r
+    let hov_more: bool = y_ok && mx >= more_l && mx < xr
+    let more_bg: ui.Color = if hov_more { c_cmd_hover() } else { ui.Color.clear() }
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: CMDBAR_H }, pad: ui.Insets { left: 16.0, top: 0.0, right: 15.3333, bottom: 0.0 }, align: .Center, gap: 4.0 }, |mut v| {
+        v.row("tw", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 }, align: .Center }, |mut v| {
+            draw_txt(mut v, "title", title, f_page_title(), c_text())
+        })
+        v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+        draw_cmd_btn_hov(mut v, "run", IC_RUN_TASK, "Run new task", true, hov_run, 16.0, Msg.OpenModal { kind: ModalKind.RunNewTask, pid: 0u64, title: "Create new task" })
+        pr_vline_fixed(mut v, "sep1", 31.3333, c_divider())
+        let end_msg: Msg = if sel_multi_grp { Msg.EndGroup { group_id: sel_grp } } else { Msg.EndTask { pid: sel_pid } }
+        let eff_msg: Msg = if sel_multi_grp { Msg.ToggleEfficiencyGroup { group_id: sel_grp } } else { Msg.ToggleEfficiency { pid: sel_pid, on: !sel_eff } }
+        draw_cmd_btn_hov(mut v, "end", IC_END_TASK, end_lb, has_sel, hov_end, 16.0, end_msg)
+        draw_cmd_btn_hov(mut v, "eff", IC_LEAF, eff_lb, has_sel, hov_eff, 16.0, eff_msg)
+        draw_cmd_more_hov(mut v, "more", hov_more, Msg.OpenMenu { kind: MenuKind.ProcMore, x: win_w - 220.0, y: TITLEBAR_H + CMDBAR_H - 4.0, pid: sel_pid, idx: 0u32, text: "" })
+    })
+    pr_hline(mut v, "${key}_div", c_divider())
 }
 
 pub fn draw_processes(s: App, mut v: ui.View<Msg>) {
@@ -78,8 +164,8 @@ pub fn draw_processes(s: App, mut v: ui.View<Msg>) {
     let sel_pid: u64 = s.proc_sel_pid
     let sel_eff: bool = s.proc_sel_eff
     let sel_grp: u64 = s.proc_sel_grp
-    let sel_group_cc: i64 = proc_selected_group_count(s)
-    let sel_multi_grp: bool = sel_group_cc > 1i64
+    // Keep multi-group actions sticky while a selected group is scrolled out of the visible slice.
+    let sel_multi_grp: bool = s.proc_sel_child_count > 1i64 || proc_selected_group_count(s) > 1i64
     let win_w: f32 = s.win_w
     let win_h: f32 = s.win_h
     let sc: u32 = s.proc_sort_col
@@ -88,144 +174,275 @@ pub fn draw_processes(s: App, mut v: ui.View<Msg>) {
     let hdr_mem: str = s.snap.hdr_mem
     let hdr_disk: str = s.snap.hdr_disk
     let hdr_net: str = s.snap.hdr_net
-    let list_top: f32 = TITLEBAR_H + CMDBAR_H + PROC_HDR_H + 2.0
-    let list_h: f32 = win_h - list_top
+    let hdr_gpu: str = s.snap.hdr_gpu
+    let list_h: f32 = win_h - PR_BODY_TOP
     let total_rows: u32 = s.snap.proc_total_rows
     let first_row: u32 = s.snap.proc_first
     let nrows: u64 = s.snap.procs.len()
-    // Matches main.blood refresh_procs: visible_rows_for(win_h - TITLEBAR_H - CMDBAR_H - PROC_HDR_H, PROC_ROW_H)
+    // Matches main.blood refresh_procs visible row slice.
     let vis_rows: u32 = visible_rows_for(list_h + 2.0, PROC_ROW_H)
     let card_x: f32 = rail_w(s)
     let mx: f32 = s.mouse_x
     let my: f32 = s.mouse_y
+    let chrome_ok: bool = (s.menu_kind is MenuKind.None) && (s.modal is ModalKind.None)
 
     v.col("proc_root", ui.Box { w: .Fill, h: .Fill }, |mut v| {
         // ── Command bar ──────────────────────────────────────────────────────
-        draw_cmd_bar(mut v, "proc_cmd", "Processes", |mut v| {
-            draw_cmd_btn(mut v, "run", IC_RUN_TASK, "Run new task", true, Msg.OpenModal { kind: ModalKind.RunNewTask, pid: 0u64, title: "Create new task" })
-            draw_vline(mut v, "sep1", 31.0, c_divider())
-            let end_msg: Msg = if sel_multi_grp { Msg.EndGroup { group_id: sel_grp } } else { Msg.EndTask { pid: sel_pid } }
-            let eff_msg: Msg = if sel_multi_grp { Msg.ToggleEfficiencyGroup { group_id: sel_grp } } else { Msg.ToggleEfficiency { pid: sel_pid, on: !sel_eff } }
-            draw_cmd_btn(mut v, "end", IC_END_TASK, "End task", has_sel, end_msg)
-            draw_cmd_btn(mut v, "eff", IC_LEAF, "Efficiency mode", has_sel, eff_msg)
-            draw_cmd_btn_pt(mut v, "more", IC_MORE, "", true, 19.5, Msg.OpenMenu { kind: MenuKind.ProcMore, x: win_w - 220.0, y: TITLEBAR_H + CMDBAR_H - 4.0, pid: sel_pid, idx: 0u32, text: "" })
+        pr_cmd_bar(s, mut v, "proc_cmd", "Processes", sel_pid, sel_grp, has_sel, sel_multi_grp, sel_eff)
+        // ── Two-line column header + sorted focus box overlay ────────────────
+        v.stack("proc_hdr", ui.Box { w: .Fill, h: .Fixed { pt: PR_HDR_H } }, |mut v| {
+            // Sorted-column focus geometry follows visible order, custom width and hscroll.
+            let sc_vis: bool = false
+            let fx: f32 = 0.0
+            let fw: f32 = 0.0
+            let sx_all: f32 = 0.0
+            let rx: f32 = 0.0
+            let gvis: u32 = 0u32
+            for slot_g in 0u64..12u64 {
+                let cg: u32 = s.proc_col_order[slot_g]
+                if cg < 12u32 && ((s.proc_col_mask >> cg) & 1u32) != 0u32 {
+                    let cwg: f32 = col_width_for(s, 0i64, cg)
+                    let x_end: f32 = sx_all + cwg
+                    let show: bool = cg == 0u32 || s.hscroll <= 0.0 || gvis == 0u32 || x_end > s.hscroll
+                    if show {
+                        if cg == sc && !sc_vis {
+                            sc_vis = true
+                            fx = rx
+                            fw = cwg + PR_VLINE
+                        }
+                        rx += cwg + PR_VLINE
+                    }
+                    sx_all += cwg + PR_VLINE
+                    gvis += 1u32
+                }
+            }
+            let drag_reorder: bool = s.col_drag_tab == 0i64 && s.col_drag_mode == 1i64 && s.col_drag_moved
+            v.col("hdr_col", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+                // 1 px gap strip between the command bar divider and the header box.
+                v.row("hdr_gap", ui.Box { w: .Fill, h: .Fixed { pt: PR_HDR_GAP }, bg: c_card_bg() }, |mut v| {})
+                v.row("hdr_cells", ui.Box { w: .Fill, h: .Fixed { pt: PR_HDR_CELL_H } }, |mut v| {
+                    let cur_x: f32 = 0.0
+                    let hvis: u32 = 0u32
+                    for slot_u64 in 0u64..12u64 {
+                        let col: u32 = s.proc_col_order[slot_u64]
+                        if col < 12u32 && ((s.proc_col_mask >> col) & 1u32) != 0u32 {
+                            let cw: f32 = col_width_for(s, 0i64, col)
+                            let x_end: f32 = cur_x + cw
+                            let show: bool = col == 0u32 || s.hscroll <= 0.0 || hvis == 0u32 || x_end > s.hscroll
+                            if show {
+                                let drag_on: bool = drag_reorder && s.col_drag_col == col
+                                if col == 0u32 {
+                                    pr_hdr_text(mut v, "hc_${col}", col_label_for(0i64, col), col, cw, sc, sa, 16.0, pr_col_chev_l(col, cw), drag_on)
+                                } else if col == 1u32 {
+                                    pr_hdr_text(mut v, "hc_${col}", col_label_for(0i64, col), col, cw, sc, sa, 6.0, pr_col_chev_l(col, cw), drag_on)
+                                } else if col >= 2u32 && col <= 6u32 {
+                                    let hbig: str = if col == 2u32 { hdr_cpu }
+                                        else if col == 3u32 { hdr_mem }
+                                        else if col == 4u32 { hdr_disk }
+                                        else if col == 5u32 { hdr_net }
+                                        else { hdr_gpu }
+                                    pr_hdr_metric(mut v, "hc_${col}", hbig, col_label_for(0i64, col), col, cw, sc, sa, pr_col_chev_l(col, cw), drag_on)
+                                } else {
+                                    pr_hdr_text(mut v, "hc_${col}", col_label_for(0i64, col), col, cw, sc, sa, 6.0, pr_col_chev_l(col, cw), drag_on)
+                                }
+                                pr_vline_fill(mut v, "hv_${col}", rgb(0x2D2D2Du32))
+                            }
+                            cur_x += cw + PR_VLINE
+                            hvis += 1u32
+                        }
+                    }
+                    v.row("h_tail", ui.Box { w: .Fill, h: .Fill, bg: c_card_bg() }, |mut v| {})
+                })
+            })
+            // Sorted focus box (1 px crisp white on all 4 sides) + 2 px #3A3A3A
+            // divider, overlaid above the header cell + its #2D2D2D divider.
+            if sc_vis {
+                let sdiv_w: f32 = fw - PR_CRISP
+                v.row("fbox_wrap", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 0.0, top: PR_HDR_GAP, right: 0.0, bottom: 0.0 } }, |mut v| {
+                    v.spacer("fx", .Fixed { pt: fx }, .Fixed { pt: 1.0 })
+                    v.stack("fbox", ui.Box { w: .Fixed { pt: fw }, h: .Fixed { pt: PR_HDR_CELL_H } }, |mut v| {
+                        v.row("sdivw", ui.Box { w: .Fixed { pt: sdiv_w }, h: .Fill, pad: ui.Insets { left: 0.0, top: PR_CRISP, right: 0.0, bottom: PR_CRISP } }, |mut v| {
+                            v.spacer("sf", .Fill, .Fixed { pt: 1.0 })
+                            v.row("sdiv", ui.Box { w: .Fixed { pt: PR_VLINE }, h: .Fill, bg: rgb(0x3A3A3Au32) }, |mut v| {})
+                        })
+                        let gf = v.open_row("bd", ui.Box { w: .Fixed { pt: fw }, h: .Fill })
+                        v.style(ui.Style { fill_color: .Some(ui.Color.clear()), border_w: PR_CRISP, border_color: .Some(rgb(0xFFFFFFu32)) })
+                        v.end(move gf)
+                    })
+                })
+            }
+            // Drag-to-reorder drop indicator: crisp 2 pt vertical bar at the drop slot.
+            if drag_reorder && s.col_drag_drop >= 1i64 {
+                let drop_slot: u32 = s.col_drag_drop.to_u32()
+                let dx_raw: f32 = col_vis_x(s, 0i64, drop_slot) - s.hscroll
+                let dx: f32 = if dx_raw < 0.0 { 0.0 } else { dx_raw }
+                v.row("drop_wrap", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+                    v.spacer("dsp", .Fixed { pt: dx }, .Fixed { pt: 1.0 })
+                    v.row("drop_bar", ui.Box { w: .Fixed { pt: 2.0 }, h: .Fill, bg: c_col_drop() }, |mut v| {})
+                })
+            }
         })
-        // ── Two-line column header ───────────────────────────────────────────
-        v.row("proc_hdr", ui.Box { w: .Fill, h: .Fixed { pt: PROC_HDR_H }, bg: c_card_bg() }, |mut v| {
-            draw_proc_text_hdr(mut v, "h_name", "Name", 0u32, PR_C_NAME, sc, sa, 18.0)
-            draw_vline_fill(mut v, "hv1", c_col_vline_soft())
-            draw_proc_text_hdr(mut v, "h_status", "Status", 1u32, PR_C_STATUS, sc, sa, 3.5)
-            draw_vline_fill(mut v, "hv2", c_col_vline_soft())
-            draw_proc_metric_hdr(mut v, "h_cpu", hdr_cpu, "CPU", 2u32, PR_C_CPU, sc, sa)
-            draw_vline_fill(mut v, "hv3", c_col_vline())
-            draw_proc_metric_hdr(mut v, "h_mem", hdr_mem, "Memory", 3u32, PR_C_MEM, sc, sa)
-            draw_vline_fill(mut v, "hv4", c_col_vline())
-            draw_proc_metric_hdr(mut v, "h_disk", hdr_disk, "Disk", 4u32, PR_C_DISK, sc, sa)
-            draw_vline_fill(mut v, "hv5", c_col_vline())
-            draw_proc_metric_hdr(mut v, "h_net", hdr_net, "Network", 5u32, PR_C_NET, sc, sa)
-            draw_vline_fill(mut v, "hv6", c_col_vline())
-            v.row("h_tail", ui.Box { w: .Fill, h: .Fill, bg: c_card_bg() }, |mut v| {})
-        })
-        draw_hline(mut v, "proc_hdr_div", c_divider())
+        pr_hline(mut v, "proc_hdr_div", rgb(0x2D2D2Du32))
         // ── Virtualized rows + thin overlay scrollbar gutter ─────────────────
         v.stack("proc_body", ui.Box { w: .Fill, h: .Fill, clip: true }, |mut v| {
             v.row("proc_body_row", ui.Box { w: .Fill, h: .Fill }, |mut v| {
                 v.col("proc_rows", ui.Box { w: .Fill, h: .Fill, clip: true }, |mut v| {
-                    let y: f32 = list_top
+                    // Body-local logical-pt y (content origin is PR_CONTENT_TOP).
+                    let y: f32 = 102.6667
                     for i in 0u64..nrows {
                         let row: ProcRow = s.snap.procs[i].clone()
-                        let ry: f32 = y
+                        let ry: f32 = PR_CONTENT_TOP + y
                         if row.kind == 0i64 {
                             // Section header ("Apps (2)", "Background processes (66)"):
                             // column divider lines run continuously through the row.
-                            v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: PROC_SEC_H }, bg: c_card_bg(), align: .Center }, |mut v| {
-                                v.row("c_name", ui.Box { w: .Fixed { pt: PR_C_NAME }, h: .Fill, bg: c_card_bg(), pad: ui.Insets { left: 18.0, top: 8.0, right: 6.0, bottom: 0.0 }, align: .Center, clip: true }, |mut v| {
-                                    draw_txt_fill(mut v, "st", row.sec_title, f_section(), c_text())
-                                })
-                                draw_vline_fill(mut v, "sv1", c_col_vline_soft())
-                                v.row("c_st", ui.Box { w: .Fixed { pt: PR_C_STATUS }, h: .Fill, bg: c_card_bg() }, |mut v| {})
-                                draw_vline_fill(mut v, "sv2", c_col_vline_soft())
-                                v.row("c_cpu", ui.Box { w: .Fixed { pt: PR_C_CPU }, h: .Fill, bg: c_card_bg() }, |mut v| {})
-                                draw_vline_fill(mut v, "sv3", c_col_vline())
-                                v.row("c_mem", ui.Box { w: .Fixed { pt: PR_C_MEM }, h: .Fill, bg: c_card_bg() }, |mut v| {})
-                                draw_vline_fill(mut v, "sv4", c_col_vline())
-                                v.row("c_dsk", ui.Box { w: .Fixed { pt: PR_C_DISK }, h: .Fill, bg: c_card_bg() }, |mut v| {})
-                                draw_vline_fill(mut v, "sv5", c_col_vline())
-                                v.row("c_net", ui.Box { w: .Fixed { pt: PR_C_NET }, h: .Fill, bg: c_card_bg() }, |mut v| {})
-                                draw_vline_fill(mut v, "sv6", c_col_vline())
+                            v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: PR_SEC_H }, bg: c_card_bg() }, |mut v| {
+                                let scx: f32 = 0.0
+                                let svis: u32 = 0u32
+                                for slot_u64 in 0u64..12u64 {
+                                    let col: u32 = s.proc_col_order[slot_u64]
+                                    if col < 12u32 && ((s.proc_col_mask >> col) & 1u32) != 0u32 {
+                                        let cw: f32 = col_width_for(s, 0i64, col)
+                                        let x_end: f32 = scx + cw
+                                        let show: bool = col == 0u32 || s.hscroll <= 0.0 || svis == 0u32 || x_end > s.hscroll
+                                        if show {
+                                            if col == 0u32 {
+                                                v.row("sc_${col}", ui.Box { w: .Fixed { pt: cw }, h: .Fill, bg: c_card_bg(), pad: ui.Insets { left: 17.0, top: 11.3333, right: 6.0, bottom: 0.0 }, align: .Start, clip: true }, |mut v| {
+                                                    draw_txt_fill(mut v, "st", row.sec_title, f_section(), c_text())
+                                                })
+                                            } else {
+                                                v.row("sc_${col}", ui.Box { w: .Fixed { pt: cw }, h: .Fill, bg: c_card_bg() }, |mut v| {})
+                                            }
+                                            pr_vline_fill(mut v, "sv_${col}", rgb(0x2D2D2Du32))
+                                        }
+                                        scx += cw + PR_VLINE
+                                        svis += 1u32
+                                    }
+                                }
                                 v.row("c_tail", ui.Box { w: .Fill, h: .Fill, bg: c_card_bg() }, |mut v| {})
                             })
-                            y = y + PROC_SEC_H
+                            y = y + PR_SEC_H
                         } else {
                             let abs_idx: u32 = first_row + i.to_u32()
                             let selected: bool = row.pid != 0u64 && row.pid == sel_pid
-                            let hovered: bool = mx >= card_x && mx < win_w && my >= ry && my < ry + PROC_ROW_H
+                            let hovered: bool = chrome_ok && mx >= card_x + 1.3333 && mx < win_w - 19.3333 && my >= ry && my < ry + PROC_ROW_H
                             let base_bg: ui.Color = if selected { c_row_sel() } else if hovered { c_row_hover() } else { c_card_bg() }
-                            let indent: f32 = if row.kind == 2i64 { 52.0 } else { 16.0 }
-                            let cpu_bg: ui.Color = c_heat(row.cpu_heat, selected, hovered)
-                            let mem_bg: ui.Color = c_heat(row.mem_heat, selected, hovered)
-                            let dsk_bg: ui.Color = c_heat(row.disk_heat, selected, hovered)
-                            let net_bg: ui.Color = c_heat(row.net_heat, selected, hovered)
-                            let is_grp: bool = row.kind == 1i64 && row.child_count > 1i64
+                            let is_grp: bool = row.kind == 1i64 && row.child_count >= 1i64
                             let cc: u64 = if row.child_count > 0i64 { row.child_count.to_u64() } else { 0u64 }
+                            let indent: f32 = if row.kind == 2i64 { 52.0 } else if is_grp { 13.6667 } else { 16.0 }
+                            let vsoft: ui.Color = pr_vline_soft(selected, hovered)
+                            let vhard: ui.Color = pr_vline_hard(selected, hovered)
+                            let label: str = if row.kind == 1i64 && row.child_count > 1i64 { "${row.name} (${cc})" } else { "${row.name}" }
                             v.stack("pr_${i}", ui.Box { w: .Fill, h: .Fixed { pt: PROC_ROW_H } }, |mut v| {
                                 v.row("cells", ui.Box { w: .Fill, h: .Fill, align: .Center }, |mut v| {
-                                    // Name cell: expand arrow (groups) + app icon + label
-                                    v.row("nmc", ui.Box { w: .Fixed { pt: PR_C_NAME }, h: .Fill, bg: base_bg, pad: ui.Insets { left: indent, top: 0.0, right: 6.0, bottom: 0.0 }, align: .Center, clip: true }, |mut v| {
-                                        if is_grp {
-                                            let ch: str = if row.expanded { IC_CHEV_DOWN } else { IC_CHEV_RIGHT }
-                                            draw_glyph(mut v, "ch", ch, 16.0, 11.0, c_text_muted())
-                                        } else if row.kind == 1i64 {
-                                            v.spacer("chsp", .Fixed { pt: 16.0 }, .Fixed { pt: 1.0 })
+                                    let dcx: f32 = 0.0
+                                    let dvis: u32 = 0u32
+                                    let prev_heat_col: bool = false
+                                    let prev_col_id: u32 = 0xFFFFFFFFu32
+                                    let prev_heat: i64 = 0i64
+                                    for slot_u64 in 0u64..12u64 {
+                                        let col: u32 = s.proc_col_order[slot_u64]
+                                        if col < 12u32 && ((s.proc_col_mask >> col) & 1u32) != 0u32 {
+                                            let cw: f32 = col_width_for(s, 0i64, col)
+                                            let x_end: f32 = dcx + cw
+                                            let show: bool = col == 0u32 || s.hscroll <= 0.0 || dvis == 0u32 || x_end > s.hscroll
+                                            if show {
+                                                if col == 0u32 {
+                                                    // Name cell: expand arrow (groups) + app icon + label
+                                                    v.row("dc_${col}", ui.Box { w: .Fixed { pt: cw }, h: .Fill, bg: base_bg, pad: ui.Insets { left: indent, top: 0.0, right: 6.0, bottom: 0.0 }, align: .Center, clip: true }, |mut v| {
+                                                        if is_grp {
+                                                            let ch: str = if row.expanded { IC_CHEV_DOWN } else { IC_CHEV_RIGHT }
+                                                            v.row("chw", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fill, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 2.6667 }, align: .Center }, |mut v| {
+                                                                draw_glyph(mut v, "ch", ch, 16.0, 13.0, rgb(0xD8D8D8u32))
+                                                            })
+                                                            v.spacer("g1", .Fixed { pt: 6.3333 }, .Fixed { pt: 1.0 })
+                                                        } else if row.kind == 1i64 {
+                                                            v.spacer("chsp", .Fixed { pt: 16.0 }, .Fixed { pt: 1.0 })
+                                                            v.spacer("g1", .Fixed { pt: 4.0 }, .Fixed { pt: 1.0 })
+                                                        }
+                                                        draw_icon_img(mut v, "ic", row.icon_slot, 16.0, s.icons)
+                                                        v.spacer("g2", .Fixed { pt: 6.0 }, .Fixed { pt: 1.0 })
+                                                        draw_txt_fill(mut v, "nm", label, f_cell(), c_text())
+                                                    })
+                                                    pr_vline_fill(mut v, "dv_${col}", vsoft)
+                                                    prev_heat_col = false
+                                                    prev_col_id = col
+                                                    prev_heat = 0i64
+                                                } else if col == 1u32 {
+                                                    // Status cell: text + efficiency leaf / suspended pause glyphs
+                                                    v.row("dc_${col}", ui.Box { w: .Fixed { pt: cw }, h: .Fill, bg: base_bg, pad: ui.Insets { left: 6.0, top: 0.0, right: 10.6667, bottom: 0.0 }, align: .Center, gap: 6.0, clip: true }, |mut v| {
+                                                        if row.status.len > 0u64 {
+                                                            draw_txt_fill(mut v, "ss", row.status, f_small(), c_text_soft())
+                                                        } else if (row.status_flags & 3i64) != 0i64 {
+                                                            v.spacer("ssp", .Fill, .Fixed { pt: 1.0 })
+                                                        }
+                                                        if (row.status_flags & 1i64) != 0i64 {
+                                                            draw_glyph(mut v, "lf", IC_LEAF, 16.0, 16.0, c_eff_leaf())
+                                                        }
+                                                        if (row.status_flags & 2i64) != 0i64 {
+                                                            draw_glyph(mut v, "sp", IC_PAUSE, 16.0, 14.0, c_eff_leaf())
+                                                        }
+                                                    })
+                                                    pr_vline_fill(mut v, "dv_${col}", vsoft)
+                                                    prev_heat_col = false
+                                                    prev_col_id = col
+                                                    prev_heat = 0i64
+                                                } else if col >= 2u32 && col <= 6u32 {
+                                                    let m_heat: i64 = match col {
+                                                        2u32 => row.cpu_heat
+                                                        3u32 => row.mem_heat
+                                                        4u32 => row.disk_heat
+                                                        5u32 => row.net_heat
+                                                        _ => row.gpu_heat
+                                                    }
+                                                    let m_txt: str = match col {
+                                                        2u32 => row.cpu
+                                                        3u32 => row.mem
+                                                        4u32 => row.disk
+                                                        5u32 => row.net
+                                                        _ => row.gpu
+                                                    }
+                                                    let m_bg: ui.Color = c_heat(m_heat, selected, hovered)
+                                                    v.row("dc_${col}", ui.Box { w: .Fixed { pt: cw }, h: .Fill, bg: m_bg, pad: ui.Insets { left: 10.0, top: 0.0, right: 6.0, bottom: 0.0 }, align: .Center }, |mut v| {
+                                                        draw_txt_fill(mut v, "val", m_txt, f_cell_r(), c_text())
+                                                    })
+                                                    let v3c: ui.Color = if !selected && !hovered && prev_heat_col && prev_col_id == 2u32 && col == 3u32 && (prev_heat >= 1i64 || m_heat >= 1i64) { rgb(0x313437u32) } else { vhard }
+                                                    pr_vline_fill(mut v, "dv_${col}", v3c)
+                                                    prev_heat_col = true
+                                                    prev_col_id = col
+                                                    prev_heat = m_heat
+                                                } else {
+                                                    let extra_txt: str = if col == 7u32 { row.gpu_eng }
+                                                        else if col == 8u32 { row.pid_str }
+                                                        else if col == 9u32 { row.publisher }
+                                                        else if col == 10u32 { row.exe_name }
+                                                        else { row.cmdline }
+                                                    if col == 8u32 {
+                                                        v.row("dc_${col}", ui.Box { w: .Fixed { pt: cw }, h: .Fill, bg: base_bg, pad: ui.Insets { left: 10.0, top: 0.0, right: 6.0, bottom: 0.0 }, align: .Center }, |mut v| {
+                                                            draw_txt_fill(mut v, "val", extra_txt, f_cell_r(), c_text())
+                                                        })
+                                                    } else {
+                                                        v.row("dc_${col}", ui.Box { w: .Fixed { pt: cw }, h: .Fill, bg: base_bg, pad: ui.Insets { left: 6.0, top: 0.0, right: 6.0, bottom: 0.0 }, align: .Center, clip: true }, |mut v| {
+                                                            draw_txt_fill(mut v, "val", extra_txt, f_cell(), c_text())
+                                                        })
+                                                    }
+                                                    pr_vline_fill(mut v, "dv_${col}", vsoft)
+                                                    prev_heat_col = false
+                                                    prev_col_id = col
+                                                    prev_heat = 0i64
+                                                }
+                                            }
+                                            dcx += cw + PR_VLINE
+                                            dvis += 1u32
                                         }
-                                        v.spacer("g1", .Fixed { pt: 4.0 }, .Fixed { pt: 1.0 })
-                                        draw_icon_img(mut v, "ic", row.icon_slot, 16.0, s.icons)
-                                        v.spacer("g2", .Fixed { pt: 4.0 }, .Fixed { pt: 1.0 })
-                                        let label: str = if is_grp { "${row.name} (${cc})" } else { "${row.name}" }
-                                        draw_txt_fill(mut v, "nm", label, f_cell(), c_text())
-                                    })
-                                    draw_vline_fill(mut v, "v1", c_col_vline_soft())
-                                    // Status cell: text + efficiency leaf / suspended pause glyphs
-                                    v.row("stc", ui.Box { w: .Fixed { pt: PR_C_STATUS }, h: .Fill, bg: base_bg, pad: ui.Insets.xy(10.0, 0.0), align: .Center, gap: 6.0, clip: true }, |mut v| {
-                                        if row.status.len() > 0u64 {
-                                            draw_txt_fill(mut v, "ss", row.status, f_small(), c_text_soft())
-                                        }
-                                        if (row.status_flags & 1i64) != 0i64 {
-                                            draw_glyph(mut v, "lf", IC_LEAF, 14.0, 12.0, c_eff_leaf())
-                                        }
-                                        if (row.status_flags & 2i64) != 0i64 {
-                                            draw_glyph(mut v, "sp", IC_PAUSE, 12.0, 10.0, c_eff_leaf())
-                                        }
-                                    })
-                                    draw_vline_fill(mut v, "v2", c_col_vline_soft())
-                                    // CPU
-                                    v.row("cpc", ui.Box { w: .Fixed { pt: PR_C_CPU }, h: .Fill, bg: cpu_bg, pad: ui.Insets { left: 10.0, top: 0.0, right: 6.0, bottom: 0.0 }, align: .Center }, |mut v| {
-                                        draw_txt_fill(mut v, "cp", row.cpu, f_cell_r(), c_text())
-                                    })
-                                    draw_vline_fill(mut v, "v3", c_col_vline())
-                                    // Memory
-                                    v.row("mmc", ui.Box { w: .Fixed { pt: PR_C_MEM }, h: .Fill, bg: mem_bg, pad: ui.Insets { left: 10.0, top: 0.0, right: 6.0, bottom: 0.0 }, align: .Center }, |mut v| {
-                                        draw_txt_fill(mut v, "mm", row.mem, f_cell_r(), c_text())
-                                    })
-                                    draw_vline_fill(mut v, "v4", c_col_vline())
-                                    // Disk
-                                    v.row("dkc", ui.Box { w: .Fixed { pt: PR_C_DISK }, h: .Fill, bg: dsk_bg, pad: ui.Insets { left: 10.0, top: 0.0, right: 6.0, bottom: 0.0 }, align: .Center }, |mut v| {
-                                        draw_txt_fill(mut v, "dk", row.disk, f_cell_r(), c_text())
-                                    })
-                                    draw_vline_fill(mut v, "v5", c_col_vline())
-                                    // Network
-                                    v.row("ntc", ui.Box { w: .Fixed { pt: PR_C_NET }, h: .Fill, bg: net_bg, pad: ui.Insets { left: 10.0, top: 0.0, right: 6.0, bottom: 0.0 }, align: .Center }, |mut v| {
-                                        draw_txt_fill(mut v, "nt", row.net, f_cell_r(), c_text())
-                                    })
-                                    draw_vline_fill(mut v, "v6", c_col_vline())
+                                    }
                                     v.row("tail", ui.Box { w: .Fill, h: .Fill, bg: base_bg }, |mut v| {})
                                 })
                                 draw_hit_overlay(mut v, "hit", Msg.ProcClickRow { idx: abs_idx, pid: row.pid, group_id: row.group_id, kind: row.kind })
                                 // Chevron hot zone: clicking the expand arrow toggles the group immediately.
                                 if is_grp {
                                     v.row("expwrap", ui.Box { w: .Fill, h: .Fill }, |mut v| {
-                                        v.spacer("e0", .Fixed { pt: 4.0 }, .Fixed { pt: 1.0 })
-                                        v.button_box("exp", "", .Fixed { pt: 22.0 }, .Fill, f_small(), Msg.ProcToggleGroup { group_id: row.group_id })
+                                        v.spacer("e0", .Fixed { pt: 13.3333 }, .Fixed { pt: 1.0 })
+                                        v.button_box("exp", "", .Fixed { pt: 16.0 }, .Fill, f_small(), Msg.ProcToggleGroup { group_id: row.group_id })
                                         v.style(ui.Style { fill_color: .Some(ui.Color.clear()), border_w: 0.0, border_color: .Some(ui.Color.clear()) })
                                         v.spacer("e1", .Fill, .Fixed { pt: 1.0 })
                                     })
@@ -235,26 +452,32 @@ pub fn draw_processes(s: App, mut v: ui.View<Msg>) {
                         }
                     }
                 })
-                // Thin Windows 11 overlay scrollbar: 17.5 pt #171717 gutter, 3.5 pt #959595 thumb.
+                // Thin Windows 11 overlay scrollbar: 27 px #171717 gutter, 5 px #959595 thumb.
                 if total_rows > vis_rows && total_rows > 0u32 {
                     let total_f: f32 = total_rows.to_f32()
                     let vis_f: f32 = vis_rows.to_f32()
-                    let track_h: f32 = pr_max(list_h - 34.0, 1.0)
+                    let track_h: f32 = pr_max(list_h - 34.6667, 1.0)
                     let raw_thumb: f32 = track_h * vis_f / total_f
                     let thumb_h: f32 = pr_clamp(raw_thumb, 24.0, track_h)
                     let max_scroll: f32 = pr_max(total_f - vis_f, 1.0)
                     let frac: f32 = pr_clamp(s.proc_scroll / max_scroll, 0.0, 1.0)
-                    let thumb_top: f32 = 17.0 + frac * (track_h - thumb_h)
+                    let thumb_top: f32 = 17.3333 + frac * (track_h - thumb_h)
                     let thumb_bg: ui.Color = rgb(0x959595u32)
                     let gutter_bg: ui.Color = rgb(0x171717u32)
-                    v.col("sb_gutter", ui.Box { w: .Fixed { pt: 17.5 }, h: .Fill, bg: gutter_bg }, |mut v| {
-                        v.spacer("sb_top", .Fixed { pt: 1.0 }, .Fixed { pt: thumb_top })
-                        v.row("sb_th", ui.Box { w: .Fill, h: .Fixed { pt: thumb_h }, align: .Center }, |mut v| {
-                            v.spacer("sb_l", .Fill, .Fixed { pt: 1.0 })
-                            v.row("sb_thumb", ui.Box { w: .Fixed { pt: 3.5 }, h: .Fill, radius: 1.8, bg: thumb_bg }, |mut v| {})
-                            v.spacer("sb_r", .Fill, .Fixed { pt: 1.0 })
+                    // Gutter 18 pt (27 px) snaps its left edge to x = 1776 at the 1802 px card edge;
+                    // 10 px inset + 5 px thumb lands the thumb on exact 1787..1791 (0 px vs REF).
+                    v.stack("sb_stack", ui.Box { w: .Fixed { pt: 18.0 }, h: .Fill }, |mut v| {
+                        v.col("sb_gutter", ui.Box { w: .Fill, h: .Fill, bg: gutter_bg }, |mut v| {
+                            v.spacer("sb_top", .Fixed { pt: 1.0 }, .Fixed { pt: thumb_top })
+                            v.row("sb_th", ui.Box { w: .Fill, h: .Fixed { pt: thumb_h } }, |mut v| {
+                                v.spacer("sb_l", .Fixed { pt: 7.6667 }, .Fixed { pt: 1.0 })
+                                v.row("sb_thumb", ui.Box { w: .Fixed { pt: 3.3333 }, h: .Fill, radius: 1.3333, bg: thumb_bg }, |mut v| {})
+                                v.spacer("sb_r", .Fill, .Fixed { pt: 1.0 })
+                            })
+                            v.spacer("sb_bot", .Fixed { pt: 1.0 }, .Fill)
                         })
-                        v.spacer("sb_bot", .Fixed { pt: 1.0 }, .Fill)
+                        let click_frac: f32 = pr_clamp((s.mouse_y - PR_BODY_TOP - 17.3333) / track_h, 0.0, 1.0)
+                        draw_hit_overlay(mut v, "sb_hit", Msg.ScrollToFrac { tab_id: 0i64, frac: click_frac })
                     })
                 }
             })
