@@ -2657,6 +2657,15 @@ static void meta_process_item(TmQueueItem item) {
         } else if (_stricmp(req_name, "conhost.exe") == 0) {
             const wchar_t *cp = L"C:\\Windows\\System32\\conhost.exe";
             if (GetFileAttributesW(cp) != INVALID_FILE_ATTRIBUTES) { wcsncpy(path_w, cp, 1023); path_w[1023] = 0; have_path = true; }
+        } else if (_stricmp(req_name, "WmiPrvSE.exe") == 0) {
+            const wchar_t *wp = L"C:\\Windows\\System32\\wbem\\WmiPrvSE.exe";
+            if (GetFileAttributesW(wp) != INVALID_FILE_ATTRIBUTES) { wcsncpy(path_w, wp, 1023); path_w[1023] = 0; have_path = true; }
+        } else if (_stricmp(req_name, "NVDisplay.Container.exe") == 0) {
+            wchar_t ip[1024] = L""; DWORD ips = sizeof(ip);
+            if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\NVDisplay.ContainerLocalSystem", L"ImagePath", RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ, NULL, ip, &ips) == ERROR_SUCCESS && ip[0]) {
+                wchar_t *s = ip; if (*s == L'"') { s++; wchar_t *q = wcschr(s, L'"'); if (q) *q = 0; } else { wchar_t *sp = wcsstr(s, L".exe"); if (sp) sp[4] = 0; }
+                if (GetFileAttributesW(s) != INVALID_FILE_ATTRIBUTES) { wcsncpy(path_w, s, 1023); path_w[1023] = 0; have_path = true; }
+            }
         }
     }
     if (have_path && !from_icon_fallback) {
@@ -2762,7 +2771,7 @@ static void uwp_ensure_enumerated(void) {
                             w2u(disp, nm, sizeof nm);
                             CoTaskMemFree(disp);
                             if (nm[0] && nm[1]) {
-                                if (wcsstr(parse, L"Microsoft.Getstarted")) { CoTaskMemFree(parse); it->lpVtbl->Release(it); it = NULL; continue; }
+                                if (find_ci_w(parse, L"Microsoft.Getstarted") || find_ci_w(parse, L"MicrosoftWindows.Client.")) { CoTaskMemFree(parse); it->lpVtbl->Release(it); it = NULL; continue; }
                                 const char *use_nm = nm;
                                 if (wcsstr(parse, L"M365Companions")) use_nm = "Microsoft 365 companions";
                                 else if (wcsstr(parse, L"windowscommunicationsapps")) use_nm = "Mail and Calendar";

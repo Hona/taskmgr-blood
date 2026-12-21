@@ -230,6 +230,9 @@ impl ui.App<Msg> for App {
                 close_menu_state(mut s)
             }
             Msg.UserToggle { session_id } => {
+                s.user_sel_id = session_id
+                s.user_sel_kind = 0i64
+                s.opts_dirty = true
                 queue_act(mut s, 11u32, session_id, 0u64)
                 s.want_refresh = true
             }

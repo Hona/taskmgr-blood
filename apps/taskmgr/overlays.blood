@@ -967,7 +967,7 @@ priv fn ov_draw_modal(s: App, mut v: ui.View<Msg>) {
     v.button_box("mv_scrim_hit", "", .Fill, .Fill, f_small(), scrim_msg)
     v.style(ui.Style { fill_color: .Some(ui.Color.clear()), border_w: 0.0, border_color: .Some(ui.Color.clear()) })
     if is_run {
-        v.col("mv_run_pos", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 4.0, top: 0.0, right: 0.0, bottom: 0.0 }, align: .Start }, |mut v| {
+        v.col("mv_run_pos", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 8.0, top: 2.667, right: 0.0, bottom: 0.0 }, align: .Start }, |mut v| {
             ov_modal_run(s, mut v)
         })
         v.end(move g0)
@@ -1014,7 +1014,7 @@ priv fn ov_win32_btn(mut v: ui.View<Msg>, key: str, label: str, primary: bool, m
 }
 
 priv fn ov_modal_run(s: App, mut v: ui.View<Msg>) {
-    let w: f32 = 394.0
+    let w: f32 = 391.333
     let pg = v.open_col("dlg_run", ui.Box {
         w: .Fixed { pt: w }, h: .Hug,
         bg: rgb(0xFFFFFFu32), radius: 6.0, clip: true,
@@ -1028,7 +1028,7 @@ priv fn ov_modal_run(s: App, mut v: ui.View<Msg>) {
         gap: 8.0, align: .Center,
     }, |mut v| {
         draw_icon_img(mut v, "tic", 1i64, 15.0, s.icons)
-        draw_txt_fill(mut v, "ttl", "Create new task", ui.Font.sized(12.0, ui.FACE_REGULAR), rgb(0x202020u32))
+        draw_txt_fill(mut v, "ttl", "Create new task", ui.Font.sized(12.0, ui.FACE_REGULAR), rgb(0x484848u32))
         v.stack("xb", ui.Box { w: .Fixed { pt: 38.0 }, h: .Fixed { pt: 30.0 } }, |mut v| {
             v.col("xi", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0 }, align: .Center }, |mut v| {
                 draw_glyph(mut v, "xg", IC_CLOSE, 38.0, 10.0, rgb(0x202020u32))
@@ -1082,7 +1082,7 @@ priv fn ov_modal_run(s: App, mut v: ui.View<Msg>) {
     })
     // Classic #F0F0F0 button bar
     v.row("foot", ui.Box {
-        w: .Fill, h: .Fixed { pt: 52.0 }, bg: rgb(0xF3F3F3u32),
+        w: .Fill, h: .Fixed { pt: 52.0 }, bg: rgb(0xF0F0F0u32),
         pad: ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: 0.0 },
         gap: 8.0, align: .Center,
     }, |mut v| {

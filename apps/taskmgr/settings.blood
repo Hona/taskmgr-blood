@@ -2,9 +2,10 @@ namespace taskmgr
 
 // ---- Settings (Windows 11 25H2 Fluent 2 SettingsExpander cards) ----
 
-const SET_HDR_BAR_H: f32      = 46.0
+const SET_HDR_BAR_H: f32      = 44.0
 const SET_SCROLL_PAD_TOP: f32 = 8.0
-const SET_SCROLL_PAD_X: f32   = 36.0
+const SET_SCROLL_PAD_X: f32   = 26.667
+const SET_SCROLL_PAD_R: f32   = 26.667
 const SET_SCROLL_PAD_BOT: f32 = 28.0
 const SET_SEC_GAP: f32        = 20.0
 const SET_HDR_H: f32          = 28.0
@@ -14,7 +15,7 @@ const SET_DD_CARD_H: f32      = 68.0
 const SET_EXP_HDR_H: f32      = 68.0
 const SET_CHECK_H: f32        = 48.0
 const SET_DIV_H: f32          = 1.0
-const SET_DD_W: f32           = 136.0
+const SET_DD_W: f32           = 124.0
 const SET_ROW_H: f32          = 32.0
 const SET_ABOUT_H: f32        = 136.0
 
@@ -29,7 +30,8 @@ priv fn set_pad_x(s: App) -> f32 {
 priv fn set_content_w(s: App) -> f32 {
     let cw0: f32 = card_w(s)
     let pad: f32 = set_pad_x(s)
-    let avail: f32 = cw0 - 2.0 * pad
+    let padr: f32 = if cw0 < 680.0 { 16.0 } else { SET_SCROLL_PAD_R }
+    let avail: f32 = cw0 - pad - padr
     let cap: f32 = if cw0 > 1000.0 { 960.0 } else { 820.0 }
     if avail < 200.0 { 200.0 } else if avail > cap { cap } else { avail }
 }
@@ -39,7 +41,7 @@ priv fn set_card_x(s: App) -> f32 {
 }
 
 priv fn set_dd_x(s: App) -> f32 {
-    set_card_x(s) + set_content_w(s) - SET_CARD_PADX - SET_DD_W
+    set_card_x(s) + set_content_w(s) - 40.0 - SET_DD_W
 }
 
 priv fn set_view_top() -> f32 {
@@ -71,11 +73,11 @@ priv fn set_hov_dd(s: App, y: f32) -> bool {
     s.mouse_x >= x0 && s.mouse_x < x0 + SET_DD_W && s.mouse_y >= y && s.mouse_y < y + SET_ROW_H
 }
 
-priv fn set_c_page() -> ui.Color    { rgb(0x202020u32) }
-priv fn set_c_card() -> ui.Color    { rgb(0x2B2B2Bu32) }
-priv fn set_c_subcard() -> ui.Color { rgb(0x272727u32) }
+priv fn set_c_page() -> ui.Color    { rgb(0x222222u32) }
+priv fn set_c_card() -> ui.Color    { rgb(0x2D2D2Du32) }
+priv fn set_c_subcard() -> ui.Color { rgb(0x2B2B2Bu32) }
 priv fn set_c_bdr() -> ui.Color     { rgb(0x1D1D1Du32) }
-priv fn set_c_sub() -> ui.Color     { rgb(0xA6A6A6u32) }
+priv fn set_c_sub() -> ui.Color     { rgb(0xC2C2C2u32) }
 priv fn set_c_chk() -> ui.Color     { rgb(0xB4B4B4u32) }
 
 priv fn set_f_page() -> ui.Font    { ui.Font.sized(20.0, FACE_VAR_SEMI) }
@@ -138,7 +140,7 @@ priv fn set_exp_check(mut v: ui.View<Msg>, key: str, s: App, label: str, checked
     v.stack(key, ui.Box { w: .Fill, h: .Fixed { pt: SET_CHECK_H }, bg: bgc }, |mut v| {
         v.row("in", ui.Box {
             w: .Fill, h: .Fill,
-            pad: ui.Insets { left: 52.0, top: 0.0, right: 16.0, bottom: 0.0 },
+            pad: ui.Insets { left: 58.0, top: 0.0, right: 16.0, bottom: 0.0 },
             gap: 12.0, align: .Center,
         }, |mut v| {
             set_check_visual(mut v, "cb", checked)
@@ -216,7 +218,7 @@ priv fn set_blk_dd(mut v: ui.View<Msg>, key: str, s: App, cw: f32, dd_x: f32, y_
         w: .Fixed { pt: cw }, h: .Fixed { pt: SET_DD_CARD_H },
         bg: set_c_card(), radius: 4.0,
         border_w: 1.0, border_color: set_c_bdr(),
-        pad: ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: 0.0 },
+        pad: ui.Insets { left: 16.0, top: 0.0, right: 40.0, bottom: 0.0 },
         gap: 16.0, align: .Center,
     }, |mut v| {
         draw_glyph(mut v, "ic", icon, 20.0, 18.0, rgb(0xE0E0E0u32))
@@ -236,7 +238,7 @@ priv fn set_blk_win(mut v: ui.View<Msg>, key: str, s: App, cw: f32, y_abs: f32) 
         bg: set_c_subcard(), radius: 4.0, clip: true,
         border_w: 1.0, border_color: set_c_bdr(), gap: 0.0,
     }, |mut v| {
-        set_card_hdr(mut v, "hd", IC_PROCESSES, "Window management", "Specify default Task Manager window behavior", true, IC_CHEV_UP)
+        set_card_hdr(mut v, "hd", "\u{E8A7}", "Window management", "Specify default Task Manager window behavior", true, IC_CHEV_UP)
         set_div(mut v, "d0")
         set_exp_check(mut v, "cb_top", s, "Always on top", s.always_on_top, y0, Msg.ToggleAlwaysOnTop)
         set_div(mut v, "d1")
@@ -254,7 +256,7 @@ priv fn set_blk_other(mut v: ui.View<Msg>, key: str, s: App, cw: f32, y_abs: f32
         bg: set_c_subcard(), radius: 4.0, clip: true,
         border_w: 1.0, border_color: set_c_bdr(), gap: 0.0,
     }, |mut v| {
-        set_card_hdr(mut v, "hd", IC_DETAILS, "Other options", "Show full account name, show history for all processes, confirmation dialog settings", true, IC_CHEV_UP)
+        set_card_hdr(mut v, "hd", "\u{E9D5}", "Other options", "Show full account name, show history for all processes, confirmation dialog settings", true, IC_CHEV_UP)
         set_div(mut v, "d0")
         set_exp_check(mut v, "cb_user", s, "Show full account name", s.show_full_user, y0, Msg.ToggleShowFullUser)
         set_div(mut v, "d1")
@@ -351,7 +353,7 @@ priv fn set_render_block(mut v: ui.View<Msg>, bi: u64, s: App, cw: f32, dd_x: f3
             w: .Fixed { pt: cw }, h: .Fixed { pt: SET_DD_CARD_H },
             bg: set_c_card(), radius: 4.0,
             border_w: 1.0, border_color: set_c_bdr(),
-            pad: ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: 0.0 },
+            pad: ui.Insets { left: 16.0, top: 0.0, right: 40.0, bottom: 0.0 },
             gap: 16.0, align: .Center,
         }, |mut v| {
             draw_glyph(mut v, "ic", "\u{E790}", 20.0, 18.0, rgb(0xE0E0E0u32))
@@ -412,15 +414,15 @@ pub fn draw_settings(s: App, mut v: ui.View<Msg>) {
     let y0: f32 = ya1 + h_dd + 18.0
     let y1: f32 = y0 + SET_HDR_H + 8.0
     let y2: f32 = y1 + h_dd + 8.0
-    let y3: f32 = y2 + h_dd + 8.0
-    let y4: f32 = y3 + h_win + 8.0
+    let y3: f32 = y2 + h_dd + 10.0
+    let y4: f32 = y3 + h_win + 10.0
     let y5: f32 = y4 + h_other + SET_SEC_GAP
     let y6: f32 = y5 + SET_HDR_H + 8.0
     let y7: f32 = y6 + h_dump + 10.0
     let y8: f32 = y7 + h_extra + SET_SEC_GAP
     let blk_y: [f32; 11] = [ya0, ya1, y0, y1, y2, y3, y4, y5, y6, y7, y8]
     let blk_h: [f32; 11] = [SET_HDR_H, h_dd, SET_HDR_H, h_dd, h_dd, h_win, h_other, SET_HDR_H, h_dump, h_extra, h_about]
-    let gap_after: [f32; 11] = [8.0, 18.0, 8.0, 8.0, 8.0, 8.0, SET_SEC_GAP, 8.0, 10.0, SET_SEC_GAP, SET_SCROLL_PAD_BOT]
+    let gap_after: [f32; 11] = [8.0, 18.0, 8.0, 8.0, 10.0, 10.0, SET_SEC_GAP, 8.0, 10.0, SET_SEC_GAP, SET_SCROLL_PAD_BOT]
 
     let total_h: f32 = y8 + h_about + SET_SCROLL_PAD_BOT
     let view_h: f32 = set_view_h(s)

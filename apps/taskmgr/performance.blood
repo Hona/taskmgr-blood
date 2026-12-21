@@ -625,7 +625,7 @@ priv fn draw_perf_cpu<Msg>(mut v: ui.View<Msg>, s: App, avail_w: f32, avail_h: f
     let show_kernel: bool = s.show_kernel_times
     let logical: u32 = s.snap.cpu_logical
     let min_gh: f32 = if avail_h < 420.0 { 76.0 } else if avail_h < 500.0 { 110.0 } else { 180.0 }
-    let gh: f32 = perf_max_f32(avail_h - 293.0, min_gh)
+    let gh: f32 = perf_max_f32(avail_h - 281.67, min_gh)
     let stw: f32 = perf_stats_w(avail_w)
     let spad: f32 = perf_stats_pad_h(avail_h)
     let krg: f32 = perf_kpi_gap_h(avail_h)
@@ -811,9 +811,9 @@ priv fn draw_perf_disk<Msg>(mut v: ui.View<Msg>, s: App, avail_w: f32, avail_h: 
     let h2: [f32; 60] = s.snap.perf_h2
     let h3: [f32; 60] = s.snap.perf_h3
     let grid_off: i64 = s.snap.grid_offset
-    let room: f32 = perf_max_f32(avail_h - 280.0, 120.0)
-    let g1h: f32 = perf_max_f32(room * 0.78, 80.0)
-    let g2h: f32 = perf_max_f32(room * 0.22, 40.0)
+    let room: f32 = perf_max_f32(avail_h - 261.67, 120.0)
+    let g1h: f32 = perf_max_f32(room * 0.865, 80.0)
+    let g2h: f32 = perf_max_f32(room * 0.135, 40.0)
     let stw: f32 = perf_stats_w(avail_w)
     let spad: f32 = perf_stats_pad_h(avail_h)
     let krg: f32 = perf_kpi_gap_h(avail_h)
@@ -873,7 +873,7 @@ priv fn draw_perf_net<Msg>(mut v: ui.View<Msg>, s: App, avail_w: f32, avail_h: f
     let h1: [f32; 60] = s.snap.perf_h1
     let h2: [f32; 60] = s.snap.perf_h2
     let grid_off: i64 = s.snap.grid_offset
-    let gh: f32 = perf_min_f32(perf_max_f32(avail_h - 224.0, 160.0), 480.0)
+    let gh: f32 = perf_max_f32(avail_h - 275.67, 160.0)
     let is_wifi: bool = s.snap.net_is_wifi
     let stw: f32 = perf_stats_w(avail_w)
     let spad: f32 = perf_stats_pad_h(avail_h)
@@ -965,21 +965,21 @@ priv fn draw_perf_gpu<Msg>(mut v: ui.View<Msg>, s: App, avail_w: f32, avail_h: f
     let room_min: f32 = if short_h { 60.0 } else { 160.0 }
     let has_ded: bool = v11.len > 0u64 && v11 != "0.0 GB" && v11 != "0.1 GB" && v11 != "0 GB"
     let room: f32 = perf_max_f32(avail_h - 312.0, room_min)
-    let eng_h: f32 = if has_ded { perf_min_f32(perf_max_f32(room * 0.28, min_eng), 148.0) } else { perf_min_f32(perf_max_f32(room * 0.46, min_eng), 240.0) }
-    let mem_h: f32 = perf_min_f32(perf_max_f32(room * 0.16, min_mem), 74.0)
-    let half_w: f32 = perf_max_f32((avail_w - 10.0) * 0.5, 80.0)
+    let eng_h: f32 = if has_ded { perf_min_f32(perf_max_f32(room * 0.34, min_eng), 155.3) } else { perf_min_f32(perf_max_f32(room * 0.50, min_eng), 226.0) }
+    let mem_h: f32 = if has_ded { perf_min_f32(perf_max_f32(room * 0.13, min_mem), 58.0) } else { perf_min_f32(perf_max_f32(room * 0.14, min_mem), 64.0) }
+    let half_w: f32 = perf_max_f32((avail_w - 22.0) * 0.5, 80.0)
     let stw: f32 = perf_stats_w(avail_w)
     let spad: f32 = perf_stats_pad_h(avail_h)
     let krg: f32 = perf_kpi_gap_h(avail_h)
 
     perf_hdr_row(mut v, "gpu_hdr", "GPU", v1)
-    v.row("gpu_er0", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 2.0, top: 10.0, right: 0.0, bottom: 0.0 }, gap: 10.0, align: .Start }, |mut v| {
+    v.row("gpu_er0", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 6.0, top: 2.0, right: 6.0, bottom: 0.0 }, gap: 10.0, align: .Start }, |mut v| {
         draw_gpu_eng(mut v, "e0", e0, half_w, eng_h, h1, grid_off, s.dpi_scale)
         draw_gpu_eng(mut v, "e1", e1, half_w, eng_h, h2, grid_off, s.dpi_scale)
     })
     v.row("gpu_er1", ui.Box {
         w: .Fill, h: .Hug, gap: 10.0, align: .Start,
-        pad: ui.Insets { left: 2.0, top: 10.0, right: 0.0, bottom: 0.0 },
+        pad: ui.Insets { left: 6.0, top: 8.0, right: 6.0, bottom: 0.0 },
     }, |mut v| {
         draw_gpu_eng(mut v, "e2", e2, half_w, eng_h, h3, grid_off, s.dpi_scale)
         draw_gpu_eng(mut v, "e3", e3, half_w, eng_h, h4, grid_off, s.dpi_scale)
@@ -992,12 +992,13 @@ priv fn draw_perf_gpu<Msg>(mut v: ui.View<Msg>, s: App, avail_w: f32, avail_h: f
     draw_graph_row_col(mut v, "gpu_shr_gw", avail_w, mem_h, h6, h6, false, grid_off, s.dpi_scale, 0xD966ECu32, 0x351B3Au32)
     let _gsr = open_stats_row(mut v, "gpu_stats", stw, spad)
     let _gsk = open_stats_kpis(mut v)
+        let gkrg: f32 = if has_ded { 22.0 } else { 42.0 }
         if has_ded {
-            v.row("r1", ui.Box { w: .Hug, h: .Hug, gap: krg, align: .Start }, |mut v| {
+            v.row("r1", ui.Box { w: .Hug, h: .Hug, gap: gkrg, align: .Start }, |mut v| {
                 draw_kpi(mut v, "k0", "Utilization", v2)
                 draw_kpi(mut v, "k1", "Dedicated GPU memory", v3)
             })
-            v.row("r2", ui.Box { w: .Hug, h: .Hug, gap: krg, align: .Start }, |mut v| {
+            v.row("r2", ui.Box { w: .Hug, h: .Hug, gap: gkrg, align: .Start }, |mut v| {
                 draw_kpi(mut v, "k3", "GPU Memory", v5)
                 draw_kpi(mut v, "k2", "Shared GPU memory", v4)
             })
@@ -1008,11 +1009,11 @@ priv fn draw_perf_gpu<Msg>(mut v: ui.View<Msg>, s: App, avail_w: f32, avail_h: f
             }
         } else {
             let tstr: str = if v6.len > 0u64 { v6 } else { "N/A" }
-            v.row("r1", ui.Box { w: .Hug, h: .Hug, gap: krg, align: .Start }, |mut v| {
+            v.row("r1", ui.Box { w: .Hug, h: .Hug, gap: gkrg, align: .Start }, |mut v| {
                 draw_kpi(mut v, "k0", "Utilization", v2)
                 draw_kpi(mut v, "k2", "Shared GPU memory", v4)
             })
-            v.row("r2", ui.Box { w: .Hug, h: .Hug, gap: krg, align: .Start }, |mut v| {
+            v.row("r2", ui.Box { w: .Hug, h: .Hug, gap: gkrg, align: .Start }, |mut v| {
                 draw_kpi(mut v, "k3", "GPU Memory", v4)
                 draw_kpi(mut v, "k4", "Temperature", tstr)
             })

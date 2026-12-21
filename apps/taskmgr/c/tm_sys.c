@@ -846,8 +846,9 @@ static bool is_core_windows_name_lower(const char *ln) {
     static const char *names[] = {
         "system", "registry", "smss.exe", "csrss.exe", "wininit.exe", "services.exe",
         "lsass.exe", "winlogon.exe", "dwm.exe", "memory compression",
-        "memcompression", "system interrupts", "secure system", "lsaiso.exe",
+        "memcompression", "system interrupts", "secure system",
         "system idle process", "conhost.exe",
+        "aggregatorhost.exe", "defenderaiplatformhost.exe", "defendersessionhelper.exe",
         "sihost.exe", "taskhostw.exe", "spoolsv.exe",
         "openconsole.exe", "searchindexer.exe", "svchost.exe", "explorer.exe"
     };
@@ -879,11 +880,12 @@ static bool is_keep_separate_exe(const char *lower_name) {
            strcmp(lower_name, "cmd.exe") == 0 || strcmp(lower_name, "mesh.exe") == 0 ||
            strcmp(lower_name, "ffmpeg.exe") == 0 || strcmp(lower_name, "cua-driver.exe") == 0 ||
            strcmp(lower_name, "rustc.exe") == 0 || strcmp(lower_name, "cargo.exe") == 0 ||
-           strcmp(lower_name, "rust-lld.exe") == 0;
+           strcmp(lower_name, "rust-lld.exe") == 0 || strcmp(lower_name, "wmiprvse.exe") == 0;
 }
 
 static void friendly_group_title(const TmProc *p, char *out, size_t cap) {
     if (p->pkg_desc[0]) { scopy(out, cap, p->pkg_desc); return; }
+    if (_stricmp(p->name, "msedgewebview2.exe") == 0 || _stricmp(p->desc, "Microsoft Edge WebView2") == 0) { scopy(out, cap, "WebView2 Manager"); return; }
     if (p->is_app) {
         if (p->desc[0]) {
             if (_stricmp(p->desc, "Steam Client WebHelper") == 0) { scopy(out, cap, "Steam"); return; }
@@ -1478,7 +1480,7 @@ static void rebuild_user_view(TmSnap *s, const TmOpt *o) {
         const TmProc *p = &s->procs[i];
         if (p->pid <= 4) continue;
         for (uint32_t u = 0; u < s->user_total; u++) {
-            if (proc_belongs_to_user(p, &s->users[u])) {
+            if (proc_belongs_to_user(p, &s->users[u]) || (p->session_id == s->users[u].session_id && _stricmp(p->name, "dwm.exe") == 0)) {
                 s->users[u].cpu_pct += p->cpu_pct;
                 s->users[u].mem_bytes += p->mem_private;
                 s->users[u].disk_bps += p->disk_bps;
@@ -2186,7 +2188,7 @@ static uint64_t get_str_locked(const TmSnap *s, uint32_t cat, uint32_t a, uint32
                 case 6: {
                     char st[64];
                     exe_stem(p->name, st, sizeof(st));
-                    if (p->desc[0] && _stricmp(p->desc, st) != 0) return out_copy(p->desc, out, cap);
+                    if (p->desc[0] && (_stricmp(p->desc, st) != 0 || (p->desc[0] >= 'A' && p->desc[0] <= 'Z'))) return out_copy(p->desc, out, cap);
                     return out_copy(p->name, out, cap);
                 }
                 case 7: {
@@ -2497,7 +2499,7 @@ static uint64_t get_str_locked(const TmSnap *s, uint32_t cat, uint32_t a, uint32
                 case 7: snprintf(buf, sizeof(buf), "%u of %u", s->mem_slots_used, s->mem_slots_total); return out_copy(buf, out, cap);
                 case 8: return out_copy(s->mem_form_factor, out, cap);
                 case 9: {
-                    uint64_t mb = s->mem_hw_reserved / (1024u * 1024u);
+                    uint64_t mb = (s->mem_hw_reserved + 524288u) / (1024u * 1024u);
                     fmt_u64_commas(mb, nb, sizeof(nb));
                     snprintf(buf, sizeof(buf), "%s MB", nb);
                     return out_copy(buf, out, cap);
@@ -2516,7 +2518,7 @@ static uint64_t get_str_locked(const TmSnap *s, uint32_t cat, uint32_t a, uint32
                 case 0: fmt_disk_title(d, buf, sizeof(buf)); return out_copy(buf, out, cap);
                 case 1: return out_copy(d->model, out, cap);
                 case 2: fmt_pct_int(d->active_pct, buf, sizeof(buf)); return out_copy(buf, out, cap);
-                case 3: fmt_f1s(d->avg_resp_ms, " ms", buf, sizeof(buf)); return out_copy(buf, out, cap);
+                case 3: if (d->avg_resp_ms < 0.05) return out_copy("0 ms", out, cap); fmt_f1s(d->avg_resp_ms, " ms", buf, sizeof(buf)); return out_copy(buf, out, cap);
                 case 4: fmt_disk_rate_auto(d->read_bps, buf, sizeof(buf)); return out_copy(buf, out, cap);
                 case 5: fmt_disk_rate_auto(d->write_bps, buf, sizeof(buf)); return out_copy(buf, out, cap);
                 case 6: fmt_bytes_gb_decimal(d->capacity_bytes, nb, sizeof(nb)); return out_copy(nb, out, cap);
@@ -6147,7 +6149,7 @@ static int find_pdh_disk(PdhArr *arr, uint32_t index) {
 
 static void sample_disks(TmSnap *b, double dt, bool valid_dt, double *total_phys_out, bool use_pdh) {
     static const double ladder[] = {
-        102400.0, 1048576.0, 10485760.0, 104857600.0, 524288000.0, 1073741824.0, 5368709120.0
+        102400.0, 512000.0, 1048576.0, 5242880.0, 10485760.0, 104857600.0, 1073741824.0
     };
     double max_active = 0.0;
     double total_phys = 0.0;
@@ -6238,7 +6240,7 @@ static void sample_disks(TmSnap *b, double dt, bool valid_dt, double *total_phys
 
 static void sample_nets(TmSnap *b, double dt, bool valid_dt, bool full) {
     static const double steps[] = {
-        100000.0, 500000.0, 1000000.0, 10000000.0, 100000000.0, 1000000000.0, 10000000000.0
+        100000.0, 500000.0, 1000000.0, 5000000.0, 10000000.0, 100000000.0, 1000000000.0
     };
     if (full) {
         uint64_t now = GetTickCount64();
@@ -6569,7 +6571,7 @@ static void sample_processes(TmSnap *b, double dt, bool valid_dt, double total_p
                     }
                     query_process_arch(h_proc, pe->arch, sizeof(pe->arch));
                 }
-                if (!pe->arch[0]) scopy(pe->arch, sizeof(pe->arch), "x64");
+                if (!pe->arch[0] && _stricmp(name, "csrss.exe") != 0 && _stricmp(name, "DefenderAIPlatformHost.exe") != 0 && _stricmp(name, "DefenderSessionHelper.exe") != 0) scopy(pe->arch, sizeof(pe->arch), "x64");
                 pe->path_state = 1;
             }
             if (pe->user_state == 0) {
@@ -6717,6 +6719,12 @@ static void sample_processes(TmSnap *b, double dt, bool valid_dt, double total_p
 
         p->icon_slot = (slot != 0 && slot < TM_ICON_SLOTS) ? slot : TM_ICON_DEFAULT_EXE;
         p->exe_icon_slot = (p->pid > 4) ? tm_meta_get_exe_icon(p->pid) : TM_ICON_DEFAULT_EXE;
+        if (!fast_baseline && p->exe_icon_slot == TM_ICON_DEFAULT_EXE && _stricmp(p->name, "conhost.exe") == 0) {
+            static _Atomic(uint32_t) s_conhost_slot = 0;
+            uint32_t cs = atomic_load_explicit(&s_conhost_slot, memory_order_relaxed);
+            if (!cs) { cs = tm_meta_icon_for_path(L"C:\\Windows\\System32\\conhost.exe"); if (cs > TM_ICON_DEFAULT_EXE) atomic_store_explicit(&s_conhost_slot, cs, memory_order_relaxed); }
+            if (cs > TM_ICON_DEFAULT_EXE) { p->exe_icon_slot = cs; p->icon_slot = cs; }
+        }
         if (p->pid == GetCurrentProcessId()) {
             scopy(p->desc, sizeof(p->desc), "Task Manager");
             p->icon_slot = TM_ICON_APP_LOGO;

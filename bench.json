@@ -46,7 +46,7 @@
   },
   "steady": {
     "ours": {
-      "exe_bytes": 1729024,
+      "exe_bytes": 1732096,
       "ws_mb": 79.33,
       "commit_mb": 80.57,
       "threads": 15,

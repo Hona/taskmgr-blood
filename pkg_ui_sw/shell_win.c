@@ -363,6 +363,7 @@ typedef struct WinShell {
     uint64_t          prof_open_us;
     bool              prof_first_present;
     bool              pending_show;
+    uint32_t          cloaked_frames;
 
     // Hotkeys
     WinHotkeySlot     hotkeys[MAX_HOTKEYS];
@@ -1859,9 +1860,10 @@ uint64_t blood_ui_open(uint64_t w, uint64_t h, const uint8_t *title, uint64_t ti
     }
     s->self_handle = handle;
 
-    if (!s->headless && s->hwnd && !s->hidden) {
-        // Keep hidden until first non-empty present_frame so TmHost.init can strip WS_CAPTION
-        // and move/resize the window with zero wrong-size ghost window or white L-flash.
+    if (!s->headless && s->hwnd) {
+        // Keep hidden until first non-empty present_frame (even when window_shell.blood opens
+        // with UI_WINDOW_HIDDEN and calls set_visible(true) before TmHost.init can strip
+        // WS_CAPTION and move/resize the window).
         s->pending_show = true;
     }
     if (prof) prof_mark("ShowWindow", prof_t0, &prof_last);
@@ -1889,7 +1891,10 @@ uint64_t blood_ui_set_visible(uint64_t host, uint64_t visible) {
     if (s->hidden == want_hidden) return 0uLL;
     s->hidden = want_hidden;
     if (want_hidden) {
+        s->pending_show = false;
         ShowWindow(s->hwnd, SW_HIDE);
+    } else if (s->pending_show) {
+        return 1uLL;
     } else {
         ShowWindow(s->hwnd, s->no_key ? SW_SHOWNOACTIVATE : SW_SHOW);
         UpdateWindow(s->hwnd);
@@ -2127,14 +2132,15 @@ uint64_t blood_ui_present_frame(
     uint32_t sn = (uint32_t)(stroke_count < UINT32_MAX ? stroke_count : UINT32_MAX);
     uint32_t in = (uint32_t)(image_count < UINT32_MAX ? image_count : UINT32_MAX);
     uint32_t cn = (uint32_t)(clip_count < UINT32_MAX ? clip_count : UINT32_MAX);
-    bool did_reveal = false;
-    if (s->pending_show && qn > 0u && !offscreen_only && !s->headless && !s->hidden && s->hwnd) {
+    bool did_show_cloaked = false;
+    if (s->pending_show && qn > 0u && rn > 10u && !offscreen_only && !s->headless && !s->hidden && s->hwnd) {
         BOOL cloak = TRUE, no_trans = TRUE;
         (void)DwmSetWindowAttribute(s->hwnd, 3 /* DWMWA_TRANSITIONS_FORCEDISABLED */, &no_trans, sizeof(no_trans));
         (void)DwmSetWindowAttribute(s->hwnd, 13 /* DWMWA_CLOAK */, &cloak, sizeof(cloak));
         ShowWindow(s->hwnd, s->no_key ? SW_SHOWNOACTIVATE : SW_SHOW);
         s->pending_show = false;
-        did_reveal = true;
+        s->cloaked_frames = 1u;
+        did_show_cloaked = true;
     }
     uint64_t us = ui_gpu_render(
         s->gpu,
@@ -2169,13 +2175,22 @@ uint64_t blood_ui_present_frame(
         if (kind_bits == 6uLL) s->rebuild_n++;
         if (s->gpu_n < BENCH_MAX) s->gpu_us[s->gpu_n++] = us;
     }
-    if (did_reveal && s->hwnd) {
-        GdiFlush();
-        (void)DwmFlush();
-        (void)DwmFlush();
-        BOOL cloak = FALSE;
-        (void)DwmSetWindowAttribute(s->hwnd, 13 /* DWMWA_CLOAK */, &cloak, sizeof(cloak));
-        (void)DwmFlush();
+    if (!offscreen_only && !s->headless && s->hwnd && s->cloaked_frames > 0u) {
+        (void)did_show_cloaked;
+        if (qn > 0u && rn > 10u) {
+            RedrawWindow(s->hwnd, NULL, NULL, RDW_INVALIDATE | RDW_UPDATENOW | RDW_NOERASE);
+            GdiFlush();
+            (void)DwmFlush();
+            s->cloaked_frames++;
+            if (s->cloaked_frames < 3u) {
+                signal_wake(s);
+            } else {
+                (void)DwmFlush();
+                BOOL cloak = FALSE;
+                (void)DwmSetWindowAttribute(s->hwnd, 13 /* DWMWA_CLOAK */, &cloak, sizeof(cloak));
+                s->cloaked_frames = 0u;
+            }
+        }
     }
     if (prof) {
         s->prof_first_present = true;

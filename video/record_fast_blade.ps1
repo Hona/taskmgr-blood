@@ -871,7 +871,7 @@ function Compose-LiveGroup {
         if ($j.Kind -eq 'users_col' -or $j.Kind -eq 'users_exp') {
             $boxes = @(@(200,304,285,58,''), @(1416,304,285,58,''))
         } elseif ($j.Kind -eq 'perf_wifi') {
-            $boxes = @(@(262,564,196,32,''), @(1478,564,196,32,''), @(824,1160,240,30,''), @(824,1252,390,66,''), @(2024,1152,290,34,''), @(2024,1244,468,74,''))
+            $boxes = @(@(262,564,196,32,''), @(1478,564,196,32,''), @(824,1160,240,30,''), @(824,1252,390,66,''), @(2016,1170,340,36,''), @(2016,1254,510,64,''))
         } elseif ($j.Kind -eq 'perf_mem' -or $j.Kind -eq 'perf_cpu' -or $j.Kind -eq 'perf_disk' -or $j.Kind -eq 'perf_gpu0' -or $j.Kind -eq 'perf_gpu1') {
             $boxes = @(@(262,564,196,32,''), @(1478,564,196,32,''))
         } elseif ($j.Kind -eq 'modal') {
@@ -1271,12 +1271,17 @@ try {
                 if ($job.Kind -eq 'race') {
                     Stop-OurApp
                     Stop-Stock
-                    try { $wp = Start-Process -FilePath $Exe -PassThru; Start-Sleep -Milliseconds 350; if (-not $wp.HasExited) { Stop-Process -Id $wp.Id -Force } } catch {}
+                    try { $wp = Start-Process -FilePath $Exe -PassThru; Start-Sleep -Milliseconds 900; if (-not $wp.HasExited) { Stop-Process -Id $wp.Id -Force } } catch {}
                     Stop-OurApp
                     Write-StockSettings -Tab 0
                     Set-OurEnv -Tab 0 -Sub 0
                     Start-Sleep -Milliseconds 600
                 } else {
+                    if ($job.Kind -eq 'settings') {
+                        $bd = Join-Path $env:LOCALAPPDATA 'BloodTaskMgr'
+                        New-Item -ItemType Directory -Force -Path $bd | Out-Null
+                        Set-Content -Path (Join-Path $bd 'settings.json') -Value '{"min_on_use":1,"show_all_hist":1}' -Encoding ASCII -NoNewline
+                    }
                     if (-not $job.Reuse) {
                         Prepare-Both -StockTab ([int]$job.StockTab) -OurTab ([int]$job.OurTab) -OurSub ([int]$job.OurSub)
                         Sync-CuaStockContext
@@ -1285,7 +1290,7 @@ try {
                         'proc_name'   { Start-Sleep -Milliseconds 2200 }
                         'proc_mem'    { Click-Both -LX 513.7 -LY 129.0; Start-Sleep -Milliseconds 750 }
                         'proc_cpu'    { Click-Both -LX 441.0 -LY 129.0; Start-Sleep -Milliseconds 750 }
-                        'perf_mem'    { Start-Sleep -Milliseconds 1400 }
+                        'perf_mem'    { Click-Stock -LX 154.0 -LY 141.7; Start-Sleep -Milliseconds 180; Click-Stock -LX 154.0 -LY 205.0; Start-Sleep -Milliseconds 1200 }
                         'perf_cpu'    { Click-Both -LX 154.0 -LY 141.7; Start-Sleep -Milliseconds 750 }
                         'perf_disk'   { Click-Both -LX 154.0 -LY 267.7; Start-Sleep -Milliseconds 750 }
                         'perf_wifi'   { Click-Both -LX 154.0 -LY 337.7; Start-Sleep -Milliseconds 750 }
@@ -1325,6 +1330,9 @@ try {
                 if ($job.Kind -eq 'app_history') {
                     Click-Stock -LX 25.0 -LY 843.3; Start-Sleep -Milliseconds 350
                     Click-Stock -LX 180.0 -LY 781.3; Start-Sleep -Milliseconds 200
+                }
+                if ($job.Kind -eq 'settings') {
+                    Remove-Item (Join-Path $env:LOCALAPPDATA 'BloodTaskMgr\settings.json') -Force -ErrorAction SilentlyContinue
                 }
                 if ($job.Kind -eq 'race') {
                     $sh = [VideoWin]::FindClass('TaskManagerWindow', 0)

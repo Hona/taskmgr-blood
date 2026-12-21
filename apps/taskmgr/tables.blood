@@ -21,7 +21,7 @@ namespace taskmgr
 // ── Measured layout constants (logical pt at 1.5x DPI) ─────────────────────
 priv const TBL_SEAM: f32        = 1.333  // 2 px card border (left/top/right/bottom)
 priv const TBL_CARD_BORD: f32   = 2.667  // 4 px total horizontal/vertical card border
-priv const TBL_AH_SUB_H: f32    = 59.333 // 89 px App history subtitle block
+priv const TBL_AH_SUB_H: f32    = 58.0   // 87 px App history subtitle block (matches Stock live)
 priv const TBL_ST_SUB_H: f32    = 48.667 // 73 px Startup BIOS block
 priv const TBL_HDR_RULE: f32    = 1.333  // 2 px #2D2D2D rule under boxed header
 priv const TBL_USERS_HDR_H: f32 = 51.6667 // Users two-line header cell (matches focus-box bottom)
@@ -207,7 +207,7 @@ priv fn tbl_scrollbar(mut v: ui.View<Msg>, key: str, tab_id: i64, mouse_y: f32, 
 //                   Services headers use the 13.333 pt label size and a 1 px
 //                   lower baseline (svc_font = true).
 priv fn tbl_hdr_cell<Msg>(mut v: ui.View<Msg>, key: str, label: str, w: f32, wfill: bool, right: bool, sorted: bool, asc: bool, boxed: bool, pad_l: f32, svc_font: bool, dragged: bool, move msg: Msg) {
-    let hbg: ui.Color = if dragged { c_col_drag_bg() } else if sorted && boxed { tbl_sorted_bg() } else { c_card_bg() }
+    let hbg: ui.Color = if dragged { c_col_drag_bg() } else if sorted && boxed && label != "User" && label != "Name" { tbl_sorted_bg() } else { c_card_bg() }
     let chev: str = if asc { IC_CHEV_UP } else { IC_CHEV_DOWN }
     let vlc: ui.Color = if boxed && sorted { tbl_hdr_vline_sel() } else if boxed { tbl_vline_row() } else { tbl_hdr_vline() }
     let lb_pad_l: f32 = if boxed && sorted { 16.0 } else { pad_l }
@@ -260,7 +260,7 @@ priv fn tbl_hdr_cell<Msg>(mut v: ui.View<Msg>, key: str, label: str, w: f32, wfi
                 v.row("vl", ui.Box { w: .Fixed { pt: TBL_VL_1PX }, h: .Fill, bg: vlc }, |mut v| {})
             }
         })
-        if sorted && boxed {
+        if sorted && boxed && label != "User" && label != "Name" {
             v.row("bdw", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 0.0, top: TBL_VL_1PX, right: 0.0, bottom: 0.0 } }, |mut v| {
                 v.row("bd", ui.Box { w: .Fill, h: .Fill, border_w: TBL_VL_1PX, border_color: tbl_focus_bdr() }, |mut v| {})
             })
@@ -309,7 +309,7 @@ priv fn tbl_users_hdr_cell<Msg>(mut v: ui.View<Msg>, key: str, label: str, total
                 v.spacer("vls", .Fixed { pt: TBL_VL_1PX }, .Fill)
             }
         })
-        if sorted {
+        if sorted && label != "User" && label != "Name" {
             v.row("bdw", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 0.0, top: TBL_VL_1PX, right: 0.0, bottom: 0.0 } }, |mut v| {
                 v.row("bd", ui.Box { w: .Fill, h: .Fill, border_w: TBL_VL_1PX, border_color: tbl_focus_bdr() }, |mut v| {})
             })
@@ -674,13 +674,15 @@ priv fn tbl_users_hdr_cells(s: App, mut v: ui.View<Msg>, sc: u32, sa: bool) {
 }
 
 priv fn tbl_user_row(s: App, mut v: ui.View<Msg>, i: u64, abs_u32: u32, row: UserRow, selected: bool, hovered: bool) {
-    let base_bg: ui.Color = if selected { tbl_row_sel_plain() } else if hovered { c_row_hover() } else { c_card_bg() }
-    let cpu_bg: ui.Color = tbl_heat_bg(0i64, selected, hovered)
-    let mem_bg: ui.Color = tbl_heat_bg(1i64, selected, hovered)
-    let disk_bg: ui.Color = tbl_heat_bg(0i64, selected, hovered)
-    let net_bg: ui.Color = tbl_heat_bg(0i64, selected, hovered)
-    let gpu_bg: ui.Color = tbl_heat_bg(0i64, selected, hovered)
     let is_user: bool = row.kind == 0i64
+    let is_child: bool = !is_user
+    let base_bg: ui.Color = if selected { tbl_row_sel_plain() } else if hovered { c_row_hover() } else if is_child { rgb(0x272727u32) } else { c_card_bg() }
+    let ch_heat: ui.Color = rgb(0x26272Au32)
+    let cpu_bg: ui.Color = if is_child && !selected && !hovered { ch_heat } else { tbl_heat_bg(0i64, selected, hovered) }
+    let mem_bg: ui.Color = if is_child && !selected && !hovered { ch_heat } else { tbl_heat_bg(1i64, selected, hovered) }
+    let disk_bg: ui.Color = if is_child && !selected && !hovered { ch_heat } else { tbl_heat_bg(0i64, selected, hovered) }
+    let net_bg: ui.Color = if is_child && !selected && !hovered { ch_heat } else { tbl_heat_bg(0i64, selected, hovered) }
+    let gpu_bg: ui.Color = if is_child && !selected && !hovered { ch_heat } else { tbl_heat_bg(0i64, selected, hovered) }
     let kind: i64 = row.kind
     let id: u64 = row.id
     let chev: str = if row.expanded { IC_CHEV_DOWN } else { IC_CHEV_RIGHT }
@@ -758,7 +760,7 @@ priv fn tbl_user_row(s: App, mut v: ui.View<Msg>, i: u64, abs_u32: u32, row: Use
                 }
                 k += 1u64
             }
-            v.row("tail", ui.Box { w: .Fill, h: .Fill }, |mut v| {})
+            v.row("tail", ui.Box { w: .Fill, h: .Fill, bg: if is_child && !selected { c_card_bg() } else { ui.Color.clear() } }, |mut v| {})
         })
         draw_hit_overlay(mut v, "hit", Msg.UserSelect { idx: abs_u32, kind: kind, id: id })
         // Chevron hot zone sits in front of the row-select hit box.

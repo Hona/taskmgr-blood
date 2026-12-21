@@ -56,7 +56,13 @@ priv fn sh_nav_item<Msg>(mut v: ui.View<Msg>, key: str, glyph: str, label: str, 
             v.row("pill", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fixed { pt: 16.0 }, radius: 1.5, bg: pill }, |mut v| {})
             v.spacer("sp1", .Fixed { pt: 8.0 }, .Fixed { pt: 1.0 })
             let gpt: f32 = if glyph == IC_SETTINGS { 14.667 } else { 16.0 }
-            draw_glyph(mut v, "ic", glyph, 18.0, gpt, ink)
+            if glyph == IC_SETTINGS {
+                v.row("icw", ui.Box { w: .Fixed { pt: 18.0 }, h: .Fill, pad: ui.Insets { left: 0.0, top: 1.3333, right: 0.0, bottom: 0.0 }, align: .Center }, |mut v| {
+                    draw_glyph(mut v, "ic", glyph, 18.0, gpt, ink)
+                })
+            } else {
+                draw_glyph(mut v, "ic", glyph, 18.0, gpt, ink)
+            }
             if open {
                 v.spacer("sp2", .Fixed { pt: 15.3333 }, .Fixed { pt: 1.0 })
                 // Nav labels sit 2 px below the icon's centre line in REF (pad 4 px shifts a centred Hug block by +2 px).
