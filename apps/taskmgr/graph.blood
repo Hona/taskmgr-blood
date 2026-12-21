@@ -66,7 +66,7 @@ fn graph_paint(g: GraphState, mut c: ui.canvas.Ctx) -> ui.canvas.Ctx {
     if !g.mini {
         let gst = ui.canvas.StrokeStyle { width: px1, ink: c_graph_grid(), dash_period: 0.0, dash_duty: 1.0 }
         for j in 1u64..10u64 {
-            let raw: f32 = (h - 0.55) * (j.to_f32() / 10.0) * sc
+            let raw: f32 = (h * sc + 0.1) * (j.to_f32() / 10.0)
             let ip: i64 = (raw + 0.5).to_i64()
             let y: f32 = (ip.to_f32() + 0.5) / sc
             if y > px1 && y < h - px1 {

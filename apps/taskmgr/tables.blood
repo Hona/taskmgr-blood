@@ -26,9 +26,9 @@ priv const TBL_ST_SUB_H: f32    = 48.667 // 73 px Startup BIOS block
 priv const TBL_HDR_RULE: f32    = 1.333  // 2 px #2D2D2D rule under boxed header
 priv const TBL_USERS_HDR_H: f32 = 51.6667 // Users two-line header cell (matches focus-box bottom)
 priv const TBL_DET_HDR_H: f32   = 21.3334 // 32 px Details classic header
-priv const TBL_SVC_HDR_H: f32   = 23.333 // 35 px Services classic header
+priv const TBL_SVC_HDR_H: f32   = 23.3334 // 35 px Services classic header
 priv const TBL_DET_ROW_H: f32   = 19.3334 // 29 px Details row (mirror in main.blood!)
-priv const TBL_SVC_ROW_H: f32   = 21.333 // 32 px Services row (mirror in main.blood!)
+priv const TBL_SVC_ROW_H: f32   = 21.3334 // 32 px Services row (mirror in main.blood!)
 priv const TBL_SCROLL_W: f32    = 17.4 // scrollbar gutter width
 priv const TBL_VL_2PX: f32      = 1.333  // 2 px boxed column divider
 priv const TBL_VL_1PX: f32      = 0.667  // 1 px classic divider / white focus box
@@ -218,12 +218,12 @@ priv fn tbl_hdr_cell<Msg>(mut v: ui.View<Msg>, key: str, label: str, w: f32, wfi
     v.stack(key, ui.Box { w: ws, h: .Fill, bg: hbg, clip: true }, |mut v| {
         v.row("in", ui.Box { w: .Fill, h: .Fill }, |mut v| {
             if boxed {
-                v.col("c", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: lb_pad_l, top: 4.0, right: 6.0, bottom: 6.0 } }, |mut v| {
+                v.col("c", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: lb_pad_l, top: 4.0, right: 6.0, bottom: 4.6667 } }, |mut v| {
                     v.row("cs", ui.Box { w: .Fill, h: .Fixed { pt: 12.0 }, align: .Center }, |mut v| {
                         if sorted {
                             v.spacer("a", .Fill, .Fixed { pt: 1.0 })
                             draw_glyph(mut v, "g", chev, 12.0, 10.5, tbl_hdr_ink())
-                            v.spacer("sh", .Fixed { pt: 11.0 }, .Fixed { pt: 1.0 })
+                            v.spacer("sh", .Fixed { pt: 12.3333 }, .Fixed { pt: 1.0 })
                             v.spacer("b", .Fill, .Fixed { pt: 1.0 })
                         }
                     })
@@ -280,10 +280,10 @@ priv fn tbl_users_hdr_cell<Msg>(mut v: ui.View<Msg>, key: str, label: str, total
     let vlc: ui.Color = if sorted { tbl_hdr_vline_sel() } else { tbl_vline_row() }
     v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fill, bg: hbg, clip: true }, |mut v| {
         v.row("in", ui.Box { w: .Fill, h: .Fill }, |mut v| {
-            v.col("c", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: lb_pad_l, top: 4.0, right: 6.0, bottom: 4.0 } }, |mut v| {
+            v.col("c", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: lb_pad_l, top: 4.0, right: 6.0, bottom: 3.3333 } }, |mut v| {
                 v.stack("top", ui.Box { w: .Fill, h: .Fill }, |mut v| {
                     if metric {
-                        v.row("totr", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 }, align: .Start }, |mut v| {
+                        v.row("totr", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 0.0, top: 5.3333, right: 0.0, bottom: 0.0 }, align: .Start }, |mut v| {
                             draw_txt_fill(mut v, "v", total, f_hdr_big(), c_text())
                         })
                     }
@@ -291,7 +291,7 @@ priv fn tbl_users_hdr_cell<Msg>(mut v: ui.View<Msg>, key: str, label: str, total
                         v.row("chv", ui.Box { w: .Fill, h: .Fill, align: .Start }, |mut v| {
                             v.spacer("a", .Fill, .Fixed { pt: 1.0 })
                             draw_glyph(mut v, "g", chev, 12.0, 10.5, tbl_hdr_ink())
-                            v.spacer("sh", .Fixed { pt: 11.0 }, .Fixed { pt: 1.0 })
+                            v.spacer("sh", .Fixed { pt: 12.3333 }, .Fixed { pt: 1.0 })
                             v.spacer("b", .Fill, .Fixed { pt: 1.0 })
                         })
                     }
@@ -600,7 +600,7 @@ pub fn draw_startup(s: App, mut v: ui.View<Msg>) {
             draw_cmd_btn(mut v, "prop", IC_PROPERTIES, if narrow { "" } else { "Properties" }, has_sel, Msg.StartupProperties { orig_idx: sel_idx })
             draw_cmd_more(mut v, "more", Msg.OpenMenu { kind: MenuKind.StartupMore, x: mx_menu, y: TITLEBAR_H + CMDBAR_H - 4.0, pid: 0u64, idx: 0u32, text: "" })
         })
-        v.row("st_sub", ui.Box { w: .Fill, h: .Fixed { pt: TBL_ST_SUB_H }, pad: ui.Insets { left: 16.0, top: 0.0, right: 18.0, bottom: 0.0 }, align: .Center }, |mut v| {
+        v.row("st_sub", ui.Box { w: .Fill, h: .Fixed { pt: TBL_ST_SUB_H }, pad: ui.Insets { left: 16.0, top: 2.6667, right: 18.0, bottom: 0.0 }, align: .Center }, |mut v| {
             v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
             if bios.len > 0u64 {
                 draw_txt(mut v, "bios", "Last BIOS time: ${bios}", tbl_f_bios(), c_text_soft())
@@ -696,9 +696,9 @@ priv fn tbl_user_row(s: App, mut v: ui.View<Msg>, i: u64, abs_u32: u32, row: Use
                 let w: f32 = col_width_for(s, 4i64, col)
                 if col == 0u32 {
                     if is_user {
-                        v.row("dc_${col}", ui.Box { w: .Fixed { pt: w - TBL_VL_2PX }, h: .Fill, pad: ui.Insets { left: 12.667, top: 0.0, right: 6.0, bottom: 0.0 }, gap: 5.333, align: .Center, clip: true }, |mut v| {
+                        v.row("dc_${col}", ui.Box { w: .Fixed { pt: w - TBL_VL_2PX }, h: .Fill, pad: ui.Insets { left: 12.0, top: 0.0, right: 6.0, bottom: 0.0 }, gap: 5.333, align: .Center, clip: true }, |mut v| {
                             draw_glyph(mut v, "ch", chev, 18.0, 10.5, rgb(0xE8E8E8u32))
-                            v.row("ui", ui.Box { w: .Hug, h: .Fill, gap: 6.5, align: .Center, clip: true }, |mut v| {
+                            v.row("ui", ui.Box { w: .Hug, h: .Fill, gap: 6.0, align: .Center, clip: true }, |mut v| {
                                 if row.icon_slot == 0i64 {
                                     v.row("ug", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, radius: 8.0, bg: c_avatar_bg(), pad: ui.Insets.xy(2.0, 0.0), align: .Center }, |mut v| {
                                         draw_glyph(mut v, "av", IC_USERS, 12.0, 10.0, c_text_soft())
@@ -1004,7 +1004,7 @@ priv fn tbl_svc_name_cell<Msg>(mut v: ui.View<Msg>, key: str, icons: Vec<ui.Imag
     let ws: ui.Sizing = if wfill { ui.Sizing.Fill } else { ui.Sizing.Fixed { pt: w } }
     v.row(key, ui.Box { w: ws, h: .Fill, clip: true }, |mut v| {
         v.row("c", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 5.3333, top: 0.0, right: 4.0, bottom: 0.0 }, gap: 4.0, align: .Center, clip: true }, |mut v| {
-            draw_icon_img(mut v, "ic", 199i64, 10.667, icons)
+            draw_icon_img(mut v, "ic", 199i64, 10.6667, icons)
             v.row("nmw", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 0.0, top: 3.3333, right: 0.0, bottom: 0.0 }, align: .Center, clip: true }, |mut v| {
                 draw_txt_fill(mut v, "nm", text, tbl_f_svc(), c_text())
             })

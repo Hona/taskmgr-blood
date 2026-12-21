@@ -1,7 +1,10 @@
 namespace taskmgr
 
 // Custom registered font face slot for Segoe Fluent Icons (registered in main.blood)
-pub const FACE_ICONS: u8 = 16u8 // ui.FACE_USER
+pub const FACE_ICONS: u8    = 16u8 // ui.FACE_USER (Segoe Fluent Icons)
+pub const FACE_VAR_REG: u8  = 17u8 // Segoe UI Variable Text Regular (WinUI 3 chrome)
+pub const FACE_VAR_SEMI: u8 = 18u8 // Segoe UI Variable Text Semibold (WinUI 3 titles)
+pub const FACE_VAR_SM: u8   = 19u8 // Segoe UI Variable Small Regular (WinUI 3 caption)
 
 // Verified Segoe Fluent Icons codepoints (matching Windows 11 25H2 Taskmgr.exe)
 pub const IC_HAMBURGER: str   = "\u{E700}"
@@ -16,7 +19,7 @@ pub const IC_SETTINGS: str    = "\u{E713}" // Gear
 pub const IC_SEARCH: str      = "\u{E721}" // Search magnifier
 pub const IC_CLEAR: str       = "\u{E894}" // Clear X
 pub const IC_RUN_TASK: str    = "\u{EFDA}" // Run new task (panes + plus badge)
-pub const IC_END_TASK: str    = "\u{F140}" // StatusCircleBlock / End task
+pub const IC_END_TASK: str    = "\u{E733}" // StatusCircleBlock / End task
 pub const IC_LEAF: str        = "\u{F1E8}" // Two-leaf / Efficiency mode
 pub const IC_MORE: str        = "\u{E712}" // More "..."
 pub const IC_CHEV_RIGHT: str  = "\u{E76C}" // ChevronRight
@@ -193,11 +196,11 @@ pub fn c_comp_standby() -> ui.Color     { rgb(0x191919u32) }
 pub fn c_comp_free() -> ui.Color        { rgb(0x191919u32) }
 
 // Exact typography presets (Windows 11 uses Regular 400 almost everywhere!)
-pub fn f_titlebar() -> ui.Font          { ui.Font.sized(12.4, ui.FACE_REGULAR) }
-pub fn f_page_title() -> ui.Font        { ui.Font.sized(14.5, ui.FACE_SEMIBOLD) }
-pub fn f_nav() -> ui.Font               { ui.Font.sized(14.0, ui.FACE_REGULAR) }
-pub fn f_cmd() -> ui.Font               { ui.Font.sized(12.5, ui.FACE_REGULAR) }
-pub fn f_search() -> ui.Font            { ui.Font.sized(14.0, ui.FACE_REGULAR) }
+pub fn f_titlebar() -> ui.Font          { ui.Font.sized(12.0, FACE_VAR_SM) }
+pub fn f_page_title() -> ui.Font        { ui.Font.sized(14.0, FACE_VAR_SEMI) }
+pub fn f_nav() -> ui.Font               { ui.Font.sized(14.0, FACE_VAR_REG) }
+pub fn f_cmd() -> ui.Font               { ui.Font.sized(12.4, FACE_VAR_REG) }
+pub fn f_search() -> ui.Font            { ui.Font.sized(14.0, FACE_VAR_REG) }
 pub fn f_hdr_big() -> ui.Font           { ui.Font.aligned(16.0, ui.FACE_REGULAR, ui.TextAlign.Right) }
 pub fn f_hdr_sub_l() -> ui.Font         { ui.Font.aligned(12.0, ui.FACE_REGULAR, ui.TextAlign.Left) }
 pub fn f_hdr_sub_r() -> ui.Font         { ui.Font.aligned(12.0, ui.FACE_REGULAR, ui.TextAlign.Right) }
@@ -270,12 +273,14 @@ pub fn draw_cmd_btn<Msg>(mut v: ui.View<Msg>, key: str, glyph: str, label: str, 
 pub fn draw_cmd_btn_pt<Msg>(mut v: ui.View<Msg>, key: str, glyph: str, label: str, enabled: bool, gpt: f32, move msg: Msg) {
     let ink = if enabled { c_text() } else { c_text_disabled() }
     v.stack(key, ui.Box { w: .Hug, h: .Fixed { pt: 32.0 }, radius: 4.0 }, |mut v| {
-        v.row("in", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { left: 10.0, top: 1.3333, right: 10.0, bottom: 0.0 }, gap: 7.0, align: .Center }, |mut v| {
+        v.row("in", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 0.0 }, gap: 8.0, align: .Center }, |mut v| {
             if glyph.len > 0 {
                 draw_glyph(mut v, "ic", glyph, 16.0, gpt, ink)
             }
             if label.len > 0 {
-                draw_txt(mut v, "lb", label, f_cmd(), ink)
+                v.row("lbw", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 } }, |mut v| {
+                    draw_txt(mut v, "lb", label, f_cmd(), ink)
+                })
             }
         })
         if enabled {
@@ -289,12 +294,14 @@ pub fn draw_cmd_btn_hov<Msg>(mut v: ui.View<Msg>, key: str, glyph: str, label: s
     let ink = if enabled { c_text() } else { c_text_disabled() }
     let bg = if enabled && hovered { c_cmd_hover() } else { ui.Color.clear() }
     v.stack(key, ui.Box { w: .Hug, h: .Fixed { pt: 32.0 }, radius: 4.0, bg: bg }, |mut v| {
-        v.row("in", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { left: 10.0, top: 1.3333, right: 10.0, bottom: 0.0 }, gap: 7.0, align: .Center }, |mut v| {
+        v.row("in", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 0.0 }, gap: 8.0, align: .Center }, |mut v| {
             if glyph.len > 0 {
                 draw_glyph(mut v, "ic", glyph, 16.0, icon_pt, ink)
             }
             if label.len > 0 {
-                draw_txt(mut v, "lb", label, f_cmd(), ink)
+                v.row("lbw", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 } }, |mut v| {
+                    draw_txt(mut v, "lb", label, f_cmd(), ink)
+                })
             }
         })
         if enabled {
@@ -315,7 +322,7 @@ pub fn draw_cmd_more<Msg>(mut v: ui.View<Msg>, key: str, move msg: Msg) {
 pub fn draw_cmd_more_hov<Msg>(mut v: ui.View<Msg>, key: str, hovered: bool, move msg: Msg) {
     let bg: ui.Color = if hovered { c_cmd_hover() } else { ui.Color.clear() }
     v.stack(key, ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, radius: 4.0, bg: bg }, |mut v| {
-        v.row("in", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 4.0, top: 0.0, right: 0.0, bottom: 0.0 }, align: .Center }, |mut v| {
+        v.row("in", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 7.3333, top: 0.0, right: 0.0, bottom: 0.0 }, align: .Center }, |mut v| {
             draw_glyph(mut v, "ic", IC_MORE, 24.0, 19.5, c_text())
         })
         v.button_box("hit", "", .Fill, .Fill, f_cmd(), move msg)
@@ -325,7 +332,7 @@ pub fn draw_cmd_more_hov<Msg>(mut v: ui.View<Msg>, key: str, hovered: bool, move
 
 pub fn draw_cmd_bar<Msg>(mut v: ui.View<Msg>, key: str, title: str, right: |mut ui.View<Msg>| -> ()) {
     v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: CMDBAR_H }, pad: ui.Insets { left: 16.0, top: 0.0, right: 14.0, bottom: 0.0 }, align: .Center, gap: 4.0 }, |mut v| {
-        v.row("tw", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 }, align: .Center }, |mut v| {
+        v.row("tw", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { left: 0.0, top: 2.6667, right: 0.0, bottom: 0.0 }, align: .Center }, |mut v| {
             draw_txt(mut v, "title", title, f_page_title(), c_text())
         })
         v.spacer("sp", .Fill, .Fixed { pt: 1.0 })

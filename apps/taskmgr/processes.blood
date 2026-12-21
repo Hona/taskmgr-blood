@@ -66,7 +66,7 @@ priv fn pr_col_chev_l(col: u32, cw: f32) -> f32 {
         else if col == 1u32 && cw == 118.6667 { 178.0 }
         else if col >= 2u32 && col <= 6u32 && cw == 71.3333 { 107.0 }
         else { cw * 1.5 }
-    ((wpx - 17.0) * 0.5 - 12.0) / 1.5
+    ((wpx - 18.0) * 0.5 - 12.0) / 1.5
 }
 
 // Left-aligned column header (Name, Status): bottom-anchored label + sort chevron.
@@ -74,7 +74,7 @@ priv fn pr_hdr_text(mut v: ui.View<Msg>, key: str, label: str, col_idx: u32, w: 
     let sorted: bool = sort_col == col_idx
     let bg: ui.Color = if drag_on { c_col_drag_bg() } else if sorted { c_hdr_sorted() } else { c_card_bg() }
     v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fill, bg: bg }, |mut v| {
-        v.col("in", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: pad_l, top: 1.3333, right: 8.0, bottom: 3.8333 } }, |mut v| {
+        v.col("in", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: pad_l, top: 1.3333, right: 8.0, bottom: if sorted { 4.5 } else { 3.8333 } } }, |mut v| {
             v.spacer("sp", .Fixed { pt: 1.0 }, .Fill)
             draw_txt(mut v, "lb", label, f_hdr_sub_l(), c_text_soft())
         })
@@ -95,9 +95,11 @@ priv fn pr_hdr_metric(mut v: ui.View<Msg>, key: str, big_val: str, label: str, c
     let bg: ui.Color = if drag_on { c_col_drag_bg() } else if sorted { c_hdr_sorted() } else { c_card_bg() }
     let top_slot: f32 = if sorted { 10.0 } else { 5.0 }
     v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fill, bg: bg }, |mut v| {
-        v.col("in", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 6.0, top: 1.3333, right: 6.6667, bottom: 4.5 } }, |mut v| {
+        v.col("in", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 6.0, top: 1.3333, right: 6.0, bottom: 3.8333 } }, |mut v| {
             v.spacer("ts", .Fixed { pt: 1.0 }, .Fixed { pt: top_slot })
-            draw_txt_fill(mut v, "big", big_val, f_hdr_big(), c_text())
+            v.row("bigw", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.6667, bottom: 0.0 } }, |mut v| {
+                draw_txt_fill(mut v, "big", big_val, f_hdr_big(), c_text())
+            })
             v.spacer("sp", .Fixed { pt: 1.0 }, .Fill)
             draw_txt_fill(mut v, "lb", label, f_hdr_sub_r(), c_text_soft())
         })
@@ -143,8 +145,8 @@ priv fn pr_cmd_bar(s: App, mut v: ui.View<Msg>, key: str, title: str, sel_pid: u
     let hov_eff: bool = y_ok && mx >= eff_l && mx < eff_r
     let hov_more: bool = y_ok && mx >= more_l && mx < xr
     let more_bg: ui.Color = if hov_more { c_cmd_hover() } else { ui.Color.clear() }
-    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: CMDBAR_H }, pad: ui.Insets { left: 16.0, top: 0.0, right: 15.3333, bottom: 0.0 }, align: .Center, gap: 4.0 }, |mut v| {
-        v.row("tw", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 }, align: .Center }, |mut v| {
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: CMDBAR_H }, pad: ui.Insets { left: 16.0, top: 0.0, right: 14.0, bottom: 0.0 }, align: .Center, gap: 4.0 }, |mut v| {
+        v.row("tw", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { left: 0.0, top: 2.6667, right: 0.0, bottom: 0.0 }, align: .Center }, |mut v| {
             draw_txt(mut v, "title", title, f_page_title(), c_text())
         })
         v.spacer("sp", .Fill, .Fixed { pt: 1.0 })

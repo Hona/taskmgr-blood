@@ -29,8 +29,8 @@ priv const PERF_MINI_VPAD: f32 = 20.67 // mini graph height = item_h - 20.67
 priv const PERF_SUB_PAD_T: f32 = 4.66
 priv const PERF_GRAPH_PAD_T: f32 = 2.02
 priv const PERF_AXIS_PAD_T: f32 = 2.67
-priv const PERF_COMP_CAP_PAD_T: f32 = 6.32
-priv const PERF_COMP_BAR_PAD_T: f32 = 3.02
+priv const PERF_COMP_CAP_PAD_T: f32 = 5.6567
+priv const PERF_COMP_BAR_PAD_T: f32 = 4.35
 priv const PERF_COMP_BAR_H: f32 = 52.0
 priv const PERF_STATS_PAD_T: f32 = 25.16
 priv const PERF_KPI_COL_GAP: f32 = 7.83
@@ -45,6 +45,7 @@ priv fn perf_f_kpi_lbl() -> ui.Font   { ui.Font.sized(12.0, ui.FACE_REGULAR) }
 priv fn perf_f_kpi_val() -> ui.Font   { ui.Font.sized(21.333, ui.FACE_REGULAR) }
 priv fn perf_f_side_t() -> ui.Font    { ui.Font.sized(16.0, ui.FACE_REGULAR) }
 priv fn perf_f_side_s() -> ui.Font    { ui.Font.sized(12.0, ui.FACE_REGULAR) }
+priv fn perf_f_sub() -> ui.Font       { ui.Font.sized(10.6667, ui.FACE_REGULAR) }
 priv fn perf_c_side_sub() -> ui.Color { rgb(0xCDCDCDu32) }
 priv fn perf_c_sub() -> ui.Color      { rgb(0xCDCDCDu32) } // REF sub-label / KPI / spec-key ink
 
@@ -100,7 +101,7 @@ priv fn draw_perf_cmd_bar(mut v: ui.View<Msg>, more_x: f32, more_y: f32, sub_idx
     }, |mut v| {
         v.row("tw", ui.Box {
             w: .Hug, h: .Fill,
-            pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 },
+            pad: ui.Insets { left: 0.0, top: 2.6667, right: 0.0, bottom: 0.0 },
             align: .Center,
         }, |mut v| {
             draw_txt(mut v, "title", "Performance", f_page_title(), c_text())
@@ -109,8 +110,8 @@ priv fn draw_perf_cmd_bar(mut v: ui.View<Msg>, more_x: f32, more_y: f32, sub_idx
         v.stack("run", ui.Box { w: .Hug, h: .Fixed { pt: 32.0 }, radius: 4.0 }, |mut v| {
             v.row("in", ui.Box {
                 w: .Hug, h: .Fill,
-                pad: ui.Insets { left: 10.0, top: 2.667, right: 10.0, bottom: 0.0 },
-                gap: 7.0, align: .Center,
+                pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 0.0 },
+                gap: 8.0, align: .Center,
             }, |mut v| {
                 draw_glyph(mut v, "ic", IC_RUN_TASK, 16.0, 15.5, c_text())
                 draw_txt(mut v, "lb", "Run new task", f_cmd(), c_text())
@@ -118,7 +119,7 @@ priv fn draw_perf_cmd_bar(mut v: ui.View<Msg>, more_x: f32, more_y: f32, sub_idx
             v.button_box("hit", "", .Fill, .Fill, f_cmd(), Msg.OpenModal { kind: ModalKind.RunNewTask, pid: 0u64, title: "Create new task" })
             v.style(ui.Style { fill_color: .Some(ui.Color.clear()), border_w: 0.0, border_color: .Some(ui.Color.clear()) })
         })
-        v.spacer("sp_sep_l", .Fixed { pt: 4.667 }, .Fixed { pt: 1.0 })
+        v.spacer("sp_sep_l", .Fixed { pt: 5.3333 }, .Fixed { pt: 1.0 })
         v.col("sepw", ui.Box {
             w: .Fixed { pt: 1.333 }, h: .Fill, align: .Start,
         }, |mut v| {
@@ -409,7 +410,7 @@ priv fn draw_perf_side(mut v: ui.View<Msg>, s: App, side_w: f32, sub_idx: u32, g
                                 }, |mut v| {
                                     v.col("txt", ui.Box { w: .Fill, h: .Hug, gap: 0.0, clip: true, align: .Start }, |mut v| {
                                         draw_txt_fill(mut v, "t", title, perf_f_side_t(), c_text())
-                                        v.col("txt2", ui.Box { w: .Fill, h: .Hug, gap: 0.667, clip: true, align: .Start }, |mut v| {
+                                        v.col("txt2", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 1.3333, top: 0.0, right: 0.0, bottom: 0.0 }, gap: 0.667, clip: true, align: .Start }, |mut v| {
                                             draw_txt_fill(mut v, "l1", line1, perf_f_side_s(), perf_c_side_sub())
                                             if line2.len > 0 {
                                                 draw_txt_fill(mut v, "l2", line2, perf_f_side_s(), perf_c_side_sub())
@@ -443,7 +444,7 @@ priv fn draw_perf_side(mut v: ui.View<Msg>, s: App, side_w: f32, sub_idx: u32, g
                                 }, |mut v| {
                                     v.col("txt", ui.Box { w: .Fill, h: .Hug, gap: 0.0, clip: true, align: .Start }, |mut v| {
                                         draw_txt_fill(mut v, "t", title, perf_f_side_t(), c_text())
-                                        v.col("txt2", ui.Box { w: .Fill, h: .Hug, gap: 0.667, clip: true, align: .Start }, |mut v| {
+                                        v.col("txt2", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 1.3333, top: 0.0, right: 0.0, bottom: 0.0 }, gap: 0.667, clip: true, align: .Start }, |mut v| {
                                             draw_txt_fill(mut v, "l1", line1, perf_f_side_s(), perf_c_side_sub())
                                             if line2.len > 0 {
                                                 draw_txt_fill(mut v, "l2", line2, perf_f_side_s(), perf_c_side_sub())
@@ -471,7 +472,7 @@ priv fn draw_perf_detail<Msg>(mut v: ui.View<Msg>, s: App, sub_idx: u32, det_x: 
     let kind: u32 = perf_kind_of(sub_idx)
     v.col("perf_det", ui.Box {
         w: .Fill, h: .Fill, gap: 0.0,
-        pad: ui.Insets { left: PERF_DET_PAD_L, top: PERF_DET_PAD_T, right: PERF_DET_PAD_R, bottom: PERF_DET_PAD_B },
+        pad: ui.Insets { left: PERF_DET_PAD_L - 2.0, top: PERF_DET_PAD_T, right: PERF_DET_PAD_R, bottom: PERF_DET_PAD_B },
         clip: true, align: .Start,
     }, |mut v| {
         if kind == 0u32 {
@@ -510,12 +511,12 @@ priv fn perf_hdr_row<Msg>(mut v: ui.View<Msg>, key: str, title: str, right: str)
 priv fn perf_sub_row<Msg>(mut v: ui.View<Msg>, key: str, left: str, right: str, top_pad: f32) {
     v.row(key, ui.Box {
         w: .Fill, h: .Hug, gap: 8.0, align: .Center,
-        pad: ui.Insets { left: 0.0, top: top_pad, right: 0.0, bottom: 0.0 },
+        pad: ui.Insets { left: 2.0, top: top_pad, right: 0.0, bottom: 0.0 },
     }, |mut v| {
-        draw_txt(mut v, "l", left, f_small(), perf_c_sub())
+        draw_txt(mut v, "l", left, perf_f_sub(), perf_c_sub())
         v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
         if right.len > 0 {
-            draw_txt(mut v, "r", right, f_small(), perf_c_sub())
+            draw_txt(mut v, "r", right, perf_f_sub(), perf_c_sub())
         }
     })
 }
@@ -567,8 +568,8 @@ priv fn perf_stats_w(avail_w: f32) -> f32 {
 // Shared KPI + spec stats row (24.5pt below the previous section).
 priv fn open_stats_row<Msg>(mut v: ui.View<Msg>, key: str, w: f32, pad_t: f32) -> ui.Group {
     v.open_row(key, ui.Box {
-        w: .Fixed { pt: w }, h: .Hug, gap: PERF_STATS_GAP, align: .Start,
-        pad: ui.Insets { left: 0.0, top: pad_t, right: 0.0, bottom: 0.0 },
+        w: .Fixed { pt: w + 2.0 }, h: .Hug, gap: PERF_STATS_GAP, align: .Start,
+        pad: ui.Insets { left: 2.0, top: pad_t, right: 0.0, bottom: 0.0 },
     })
 }
 priv fn open_stats_kpis<Msg>(mut v: ui.View<Msg>) -> ui.Group {
@@ -582,7 +583,7 @@ priv fn open_stats_specs<Msg>(mut v: ui.View<Msg>) -> ui.Group {
 priv fn draw_graph_row<Msg>(mut v: ui.View<Msg>, key: str, w: f32, h: f32, hist: [f32; 60], hist2: [f32; 60], has_dash: bool, grid_off: i64, scale: f32) {
     v.col(key, ui.Box {
         w: .Fill, h: .Hug,
-        pad: ui.Insets { left: 0.0, top: PERF_GRAPH_PAD_T, right: 0.0, bottom: 0.0 },
+        pad: ui.Insets { left: 2.0, top: PERF_GRAPH_PAD_T, right: 0.0, bottom: 0.0 },
         align: .Start,
     }, |mut v| {
         draw_graph(mut v, "g", w, h, hist, hist2, has_dash, grid_off, scale)
@@ -625,7 +626,7 @@ priv fn draw_perf_cpu<Msg>(mut v: ui.View<Msg>, s: App, avail_w: f32, avail_h: f
     perf_sub_row(mut v, "cpu_sub", "% Utilization", "100%", PERF_SUB_PAD_T)
     v.col("cpu_gw", ui.Box {
         w: .Fill, h: .Hug,
-        pad: ui.Insets { left: 0.0, top: PERF_GRAPH_PAD_T, right: 0.0, bottom: 0.0 },
+        pad: ui.Insets { left: 2.0, top: PERF_GRAPH_PAD_T, right: 0.0, bottom: 0.0 },
         align: .Start,
     }, |mut v| {
         if show_logical && logical > 0u32 {
@@ -713,7 +714,7 @@ priv fn draw_perf_mem<Msg>(mut v: ui.View<Msg>, s: App, det_x: f32, avail_w: f32
     let comp: [f32; 4] = s.snap.mem_comp
     let grid_off: i64 = s.snap.grid_offset
     let min_gh: f32 = if avail_h < 420.0 { 76.0 } else if avail_h < 500.0 { 96.0 } else { 160.0 }
-    let gh: f32 = perf_max_f32(avail_h - 369.333, min_gh)
+    let gh: f32 = perf_max_f32(avail_h - 368.6667, min_gh)
     let stw: f32 = perf_stats_w(avail_w)
     let spad: f32 = perf_stats_pad_h(avail_h)
     let krg: f32 = perf_kpi_gap_h(avail_h)
@@ -727,7 +728,7 @@ priv fn draw_perf_mem<Msg>(mut v: ui.View<Msg>, s: App, det_x: f32, avail_w: f32
     perf_sub_row(mut v, "mem_comp_cap", "Memory composition", "", PERF_COMP_CAP_PAD_T)
     v.col("mem_cbw", ui.Box {
         w: .Fill, h: .Hug,
-        pad: ui.Insets { left: 0.0, top: PERF_COMP_BAR_PAD_T, right: 0.0, bottom: 0.0 },
+        pad: ui.Insets { left: 2.0, top: PERF_COMP_BAR_PAD_T, right: 0.0, bottom: 0.0 },
         align: .Start,
     }, |mut v| {
         v.stack("comp_host", ui.Box { w: .Fixed { pt: avail_w }, h: .Fixed { pt: PERF_COMP_BAR_H } }, |mut v| {

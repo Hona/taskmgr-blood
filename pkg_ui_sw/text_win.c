@@ -827,7 +827,7 @@ static const GlyphEntry *raster_glyph(UiText *t, IDWriteFontFace *face, uint16_t
             t->factory,
             &gr,
             NULL,
-            DWRITE_RENDERING_MODE1_GDI_CLASSIC,
+            (em_px >= 29.0f ? DWRITE_RENDERING_MODE1_NATURAL_SYMMETRIC : DWRITE_RENDERING_MODE1_GDI_CLASSIC),
             DWRITE_MEASURING_MODE_NATURAL,
             DWRITE_GRID_FIT_MODE_ENABLED,
             DWRITE_TEXT_ANTIALIAS_MODE_CLEARTYPE,

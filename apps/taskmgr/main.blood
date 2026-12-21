@@ -3369,6 +3369,15 @@ pub fn run() -> u8 needs { ui.WindowHost, TmHost } {
     let sh = ui.Window.open(1200.0, 900.0, "Task Manager", ui_tokens.Theme.Dark, ui.SurfaceMode.Standard { unified_toolbar: true, min_w_pt: 700.0, min_h_pt: 500.0 })
     if !sh.is_open() { return 1u8 }
     let _ = sh.font(FACE_ICONS, "Segoe Fluent Icons", 0u8)
+    if !sh.font(FACE_VAR_REG, "Segoe UI Variable Text", 0u8) {
+        if !sh.font(FACE_VAR_REG, "Segoe UI Variable", 0u8) { let _ = sh.font(FACE_VAR_REG, "Segoe UI", 0u8) }
+    }
+    if !sh.font(FACE_VAR_SEMI, "Segoe UI Variable Text", 2u8) {
+        if !sh.font(FACE_VAR_SEMI, "Segoe UI Variable", 2u8) { let _ = sh.font(FACE_VAR_SEMI, "Segoe UI", 2u8) }
+    }
+    if !sh.font(FACE_VAR_SM, "Segoe UI Variable Small", 0u8) {
+        if !sh.font(FACE_VAR_SM, "Segoe UI Variable", 0u8) { let _ = sh.font(FACE_VAR_SM, "Segoe UI", 0u8) }
+    }
     let flags: u64 = TmHost.init(sh.host_handle(), 1200u32, 900u32)
     if (flags & 1u64) != 0u64 {
         sh.close()

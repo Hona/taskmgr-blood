@@ -2171,6 +2171,13 @@ static void sw_draw_images(UiGpu *g, uint32_t first, uint32_t count, uint32_t cn
         if (!tex) continue;
         float rx = m->rect[0], ry = m->rect[1], rw = m->rect[2], rh = m->rect[3];
         if (!(rw > 0.0f) || !(rh > 0.0f)) continue;
+        if (m->uv[0] == 0.0f && m->uv[1] == 0.0f && m->uv[2] == 1.0f && m->uv[3] == 1.0f &&
+            fabsf(rw / inv_kx - (float)tex->w) < 0.2f && fabsf(rh / inv_ky - (float)tex->h) < 0.2f) {
+            rx = floorf(rx / inv_kx + 0.5f) * inv_kx;
+            ry = floorf(ry / inv_ky + 0.5f) * inv_ky;
+            rw = (float)tex->w * inv_kx;
+            rh = (float)tex->h * inv_ky;
+        }
         float mclip[4] = { m->clip[0], m->clip[1], m->clip[2], m->clip[3] };
         bool mclip_zero = mclip[0] == 0.0f && mclip[1] == 0.0f && mclip[2] == 0.0f && mclip[3] == 0.0f;
         SwClipPlan plan;

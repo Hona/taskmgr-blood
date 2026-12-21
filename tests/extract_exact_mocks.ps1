@@ -917,7 +917,7 @@ $script:ServiceRows = @(
     "AppReadiness|0|App Readiness|0|AppReadiness",
     "AppVClient|0|Microsoft App-V Client|0|",
     "AppXSvc|6428|AppX Deployment Service (AppXSVC)|1|wsappx",
-    "AxpSvc|0|Windows Virtual Audio Device Proxy Service|0|LocalService",
+    "ApxSvc|0|Windows Virtual Audio Device Proxy Service|0|LocalService",
     "AssignedAccessManager...|0|AssignedAccessManager Service|0|AssignedAcce...",
     "AudioEndpointBuilder|4944|Windows Audio Endpoint Builder|1|LocalSystemN...",
     "Audiosrv|4284|Windows Audio|1|LocalServiceN...",
@@ -1000,10 +1000,10 @@ function Build-PerfMemCase {
     $m.mem_hdr_right = "32.0 GB DDR5"
     $m.mem_top_scale = "31.7 GB"
     $sides = New-List
-    [void]$sides.Add([ordered]@{ id = 0; title = "CPU"; line1 = "10% 2.25 GHz"; line2 = "" })
+    [void]$sides.Add([ordered]@{ id = 0; title = "CPU"; line1 = "10%  2.25 GHz"; line2 = "" })
     [void]$sides.Add([ordered]@{ id = 1; title = "Memory"; line1 = "10.6/31.7 GB (33%)"; line2 = "" })
     [void]$sides.Add([ordered]@{ id = 2; title = "Disk 0 (C:)"; line1 = "SSD (NVMe)"; line2 = "1%" })
-    [void]$sides.Add([ordered]@{ id = 18; title = "Wi-Fi"; line1 = "Wi-Fi"; line2 = "S: 0 R: 0 Kbps" })
+    [void]$sides.Add([ordered]@{ id = 18; title = "Wi-Fi"; line1 = "Wi-Fi"; line2 = "S: 0  R: 0 Kbps" })
     [void]$sides.Add([ordered]@{ id = 34; title = "GPU 0"; line1 = "Intel(R) Iris(R) Xe Graphi"; line2 = "0% N/A" })
     [void]$sides.Add([ordered]@{ id = 35; title = "GPU 1"; line1 = "NVIDIA GeForce RTX 30"; line2 = ("0% (55 " + $U_DEG + "C)") })
     $m.perf_sides = $sides
