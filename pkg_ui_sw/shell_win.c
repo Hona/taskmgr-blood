@@ -362,6 +362,7 @@ typedef struct WinShell {
     uint32_t          gpu_n;
     uint64_t          prof_open_us;
     bool              prof_first_present;
+    bool              pending_show;
 
     // Hotkeys
     WinHotkeySlot     hotkeys[MAX_HOTKEYS];
@@ -1859,8 +1860,9 @@ uint64_t blood_ui_open(uint64_t w, uint64_t h, const uint8_t *title, uint64_t ti
     s->self_handle = handle;
 
     if (!s->headless && s->hwnd && !s->hidden) {
-        ShowWindow(s->hwnd, s->no_key ? SW_SHOWNOACTIVATE : SW_SHOW);
-        UpdateWindow(s->hwnd);
+        // Keep hidden until first non-empty present_frame so TmHost.init can strip WS_CAPTION
+        // and move/resize the window with zero wrong-size ghost window or white L-flash.
+        s->pending_show = true;
     }
     if (prof) prof_mark("ShowWindow", prof_t0, &prof_last);
 
@@ -2125,6 +2127,14 @@ uint64_t blood_ui_present_frame(
     uint32_t sn = (uint32_t)(stroke_count < UINT32_MAX ? stroke_count : UINT32_MAX);
     uint32_t in = (uint32_t)(image_count < UINT32_MAX ? image_count : UINT32_MAX);
     uint32_t cn = (uint32_t)(clip_count < UINT32_MAX ? clip_count : UINT32_MAX);
+    bool did_reveal = false;
+    if (s->pending_show && qn > 0u && !offscreen_only && !s->headless && !s->hidden && s->hwnd) {
+        BOOL cloak = TRUE;
+        (void)DwmSetWindowAttribute(s->hwnd, 13 /* DWMWA_CLOAK */, &cloak, sizeof(cloak));
+        ShowWindow(s->hwnd, s->no_key ? SW_SHOWNOACTIVATE : SW_SHOW);
+        s->pending_show = false;
+        did_reveal = true;
+    }
     uint64_t us = ui_gpu_render(
         s->gpu,
         quads, qn,
@@ -2157,6 +2167,11 @@ uint64_t blood_ui_present_frame(
         if (kind_bits == 4uLL) s->relayout_n++;
         if (kind_bits == 6uLL) s->rebuild_n++;
         if (s->gpu_n < BENCH_MAX) s->gpu_us[s->gpu_n++] = us;
+    }
+    if (did_reveal && s->hwnd) {
+        (void)DwmFlush();
+        BOOL cloak = FALSE;
+        (void)DwmSetWindowAttribute(s->hwnd, 13 /* DWMWA_CLOAK */, &cloak, sizeof(cloak));
     }
     if (prof) {
         s->prof_first_present = true;

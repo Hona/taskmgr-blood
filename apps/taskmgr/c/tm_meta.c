@@ -38,7 +38,7 @@ extern uint32_t tm_mock_icon_rev(uint32_t slot);
 #define TM_ICON_PIXELS     (TM_ICON_DIM * TM_ICON_DIM)
 #define TM_ICON_BYTES      (TM_ICON_PIXELS * 4)
 #define TM_HICON_MAX       64
-#define TM_WAKE_MS         120u
+#define TM_WAKE_MS         33u
 
 #define TM_META_CAP        1024u
 #define TM_META_QUEUE_CAP  512u
@@ -72,6 +72,8 @@ typedef struct {
     char cmd[1024];
     char arch[12];
     char exe[96];
+    char pkg[96];
+    char pkg_desc[96];
 } TmProcMeta;
 
 typedef struct {
@@ -1042,6 +1044,63 @@ static bool extract_aumid_icon(const wchar_t *aumid, uint8_t *out_rgba) {
     memcpy(path, k_prefix, pl * sizeof(wchar_t));
     memcpy(path + pl, aumid, (al + 1u) * sizeof(wchar_t));
     return extract_shell_factory_checked(path, out_rgba);
+}
+
+// Resolve exact Windows 11 Start/Task Manager display name for shell:AppsFolder\<AUMID>.
+static bool query_aumid_display_name(const wchar_t *aumid, char *out, size_t cap) {
+    if (!aumid || !aumid[0] || !out || cap == 0) return false;
+    out[0] = 0;
+    static const GUID k_iid_shell_item = { 0x43826d1eu, 0xe718u, 0x42eeu, { 0xbcu, 0x55u, 0xa1u, 0xe2u, 0x61u, 0xc3u, 0x7bu, 0xfeu } };
+    static const wchar_t k_prefix[] = L"shell:AppsFolder\\";
+    const size_t pl = (sizeof(k_prefix) / sizeof(k_prefix[0])) - 1u;
+    size_t al = wlen_bounded(aumid, TM_AUMID_MAX - 1);
+    wchar_t path[TM_AUMID_MAX + 64];
+    if (al == 0 || pl + al + 1u > (sizeof(path) / sizeof(path[0]))) return false;
+    memcpy(path, k_prefix, pl * sizeof(wchar_t));
+    memcpy(path + pl, aumid, (al + 1u) * sizeof(wchar_t));
+    IShellItem *si = NULL;
+    HRESULT hr = SHCreateItemFromParsingName(path, NULL, &k_iid_shell_item, (void **)&si);
+    if (FAILED(hr) || !si) return false;
+    PWSTR dn = NULL;
+    bool ok = false;
+    if (SUCCEEDED(si->lpVtbl->GetDisplayName(si, SIGDN_NORMALDISPLAY, &dn)) && dn) {
+        w2u(dn, out, cap);
+        CoTaskMemFree(dn);
+        ok = out[0] != 0 && out[1] != 0;
+        if (!ok) out[0] = 0;
+    }
+    si->lpVtbl->Release(si);
+    return ok;
+}
+
+// GetPackageFamilyName (kernel32, Win8+): fallback when AUMID is absent on a packaged child process.
+typedef LONG (WINAPI *FnGetPackageFamilyName)(HANDLE, UINT32 *, PWSTR);
+static _Atomic(void *) g_fn_get_pfn = NULL;
+
+static void query_pkg_family(HANDLE h, const wchar_t *aumid, char *out, size_t cap) {
+    if (!out || cap == 0) return;
+    out[0] = 0;
+    if (aumid && aumid[0]) {
+        size_t i = 0;
+        while (aumid[i] && aumid[i] != L'!') i++;
+        if (i > 0) {
+            wchar_t tmp[128];
+            if (i >= 127) i = 127;
+            memcpy(tmp, aumid, i * sizeof(wchar_t));
+            tmp[i] = 0;
+            w2u(tmp, out, cap);
+            return;
+        }
+    }
+    if (!h) return;
+    FnGetPackageFamilyName fn = (FnGetPackageFamilyName)load_proc_once(&g_fn_get_pfn, L"kernel32.dll", "GetPackageFamilyName");
+    if (!fn) return;
+    wchar_t buf[160];
+    UINT32 len = 160;
+    if (fn(h, &len, buf) == 0 && len > 1 && len < 160) {
+        buf[len - 1] = 0;
+        w2u(buf, out, cap);
+    }
 }
 
 // GetApplicationUserModelId (kernel32, Win8+): AUMID of a packaged process.
@@ -2060,6 +2119,8 @@ static void meta_request_reset_locked(TmProcMeta *e, uint32_t pid, const char *n
     e->cmd[0] = 0;
     e->arch[0] = 0;
     e->pub[0] = 0;
+    e->pkg[0] = 0;
+    e->pkg_desc[0] = 0;
     copy_z(e->exe, sizeof e->exe, name);
     fallback_desc_from_exe(name, e->desc, sizeof e->desc);
     if (g_q_count < TM_META_QUEUE_CAP) {
@@ -2466,6 +2527,8 @@ static void meta_process_item(TmQueueItem item) {
     aumid[0] = 0;
     bool have_path = false;
     char arch[16] = {0};
+    char pkg_fam[96] = {0};
+    char pkg_desc[96] = {0};
 
     HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     if (h) {
@@ -2478,6 +2541,7 @@ static void meta_process_item(TmQueueItem item) {
         // Packaged (UWP/MSIX) processes carry an Application User Model ID;
         // the icon worker uses it for shell:AppsFolder<AUMID> resolution.
         query_aumid(h, aumid, TM_AUMID_MAX);
+        query_pkg_family(h, aumid, pkg_fam, sizeof pkg_fam);
         // Command line is NOT read here: it is fetched on demand by
         // tm_meta_get_info() only when the caller passes a cmd_out buffer.
         CloseHandle(h);
@@ -2505,6 +2569,12 @@ static void meta_process_item(TmQueueItem item) {
             query_version_info(path_w, desc, sizeof desc, pub, sizeof pub);
         }
     }
+    if (desc[0] && !desc[1]) desc[0] = 0; // guard corrupt 1-char PE FileDescription (e.g. "C")
+    if (aumid[0]) {
+        if (query_aumid_display_name(aumid, pkg_desc, sizeof pkg_desc)) {
+            copy_z(desc, sizeof desc, pkg_desc);
+        }
+    }
     if (have_path || aumid[0]) {
         icon = tm_meta_icon_for_path_aumid(have_path ? path_w : NULL,
                                            aumid[0] ? aumid : NULL);
@@ -2524,10 +2594,42 @@ static void meta_process_item(TmQueueItem item) {
                 w2u(path_w, e->path, sizeof e->path);
             }
             if (arch[0]) copy_z(e->arch, sizeof e->arch, arch);
+            if (pkg_fam[0]) copy_z(e->pkg, sizeof e->pkg, pkg_fam);
+            if (pkg_desc[0]) copy_z(e->pkg_desc, sizeof e->pkg_desc, pkg_desc);
             e->icon_slot = icon;
             e->ready = 1;
         }
         e->queued = 0;
+    }
+    ReleaseSRWLockExclusive(&g_meta_lock);
+}
+
+void tm_meta_get_pkg(uint32_t pid, char *pkg_out, size_t pkg_cap) {
+    if (pkg_out && pkg_cap) pkg_out[0] = 0;
+    if (pid == 0 || pid == 4 || !pkg_out || pkg_cap == 0) return;
+    AcquireSRWLockShared(&g_meta_lock);
+    TmProcMeta *e = meta_find_locked(pid);
+    if (e && e->pkg[0]) copy_z(pkg_out, pkg_cap, e->pkg);
+    ReleaseSRWLockShared(&g_meta_lock);
+}
+
+void tm_meta_prioritize(uint32_t pid) {
+    if (pid == 0 || pid == 4 || !atomic_load(&g_started)) return;
+    AcquireSRWLockExclusive(&g_meta_lock);
+    if (g_q_count > 1) {
+        for (uint32_t k = 1; k < g_q_count; k++) {
+            uint32_t idx = (g_q_head + k) % TM_META_QUEUE_CAP;
+            if (g_queue[idx].pid == pid) {
+                TmQueueItem it = g_queue[idx];
+                for (uint32_t j = k; j > 0; j--) {
+                    uint32_t dst = (g_q_head + j) % TM_META_QUEUE_CAP;
+                    uint32_t src = (g_q_head + j - 1u) % TM_META_QUEUE_CAP;
+                    g_queue[dst] = g_queue[src];
+                }
+                g_queue[g_q_head] = it;
+                break;
+            }
+        }
     }
     ReleaseSRWLockExclusive(&g_meta_lock);
 }
@@ -2609,6 +2711,13 @@ void tm_meta_init(void) {
     memset(g_icon_slots, 0, sizeof g_icon_slots);
     memset(g_icon_fail, 0, sizeof g_icon_fail);
     render_app_logo(g_icon_slots[TM_ICON_APP_LOGO].px);
+    {
+        HICON hlogo = NULL;
+        if (ExtractIconExW(L"C:\\Windows\\System32\\Taskmgr.exe", 0, &hlogo, NULL, 1) > 0 && hlogo) {
+            (void)hicon_to_icon24(hlogo, 24, g_icon_slots[TM_ICON_APP_LOGO].px);
+            DestroyIcon(hlogo);
+        }
+    }
     atomic_store_explicit(&g_icon_slots[TM_ICON_APP_LOGO].rev, 1u, memory_order_relaxed);
     g_icon_slots[TM_ICON_APP_LOGO].path_hash = 0;
     atomic_store_explicit(&g_icon_slots[TM_ICON_APP_LOGO].last_used, 0, memory_order_relaxed);

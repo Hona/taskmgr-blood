@@ -95,6 +95,9 @@ public class VideoWin {
   [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int a, out RC r, int s);
   [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint f, int dx, int dy, int d, UIntPtr e);
+  public static void RealClick(int x, int y) { SetCursorPos(x, y); System.Threading.Thread.Sleep(10); mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(12); mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero); }
+  public static void RealWheel(int x, int y, int delta) { SetCursorPos(x, y); System.Threading.Thread.Sleep(6); mouse_event(0x0800, 0, 0, delta, UIntPtr.Zero); }
   [StructLayout(LayoutKind.Sequential)] public struct RC { public int L, T, R, B; }
   [StructLayout(LayoutKind.Sequential)] public struct PT { public int X, Y; }
 
@@ -162,7 +165,7 @@ public class VideoWin {
     int r1 = (int)(p1 & 0xFF);
     int r2 = (int)(p2 & 0xFF), g2 = (int)((p2 >> 8) & 0xFF), b2 = (int)((p2 >> 16) & 0xFF);
     if (r1 >= 70) return false;
-    if (r2 < 19 || r2 > 34 || g2 < 19 || g2 > 34 || b2 < 19 || b2 > 34) return false;
+    if (r2 < 14 || r2 > 58 || g2 < 14 || g2 > 58 || b2 < 14 || b2 > 58) return false;
     return true;
   }
 }
@@ -221,7 +224,7 @@ if (-not (Test-Path -LiteralPath $StockExe)) { throw ('Stock Task Manager execut
 # ---------------------------------------------------------------------------
 # Fast storyboard: 9 clips / 30.5 s total, 16 contact-sheet tiles
 # ---------------------------------------------------------------------------
-$Durations = @(3.5, 4.5, 4.0, 3.0, 2.2, 2.6, 2.2, 4.0, 4.5)
+$Durations = @(5.0, 4.5, 3.8, 3.2, 2.2, 2.6, 2.6, 3.6, 4.5)
 $ClipNames = @(
     'clip_01_race.mp4',
     'clip_02_processes.mp4',
@@ -240,25 +243,25 @@ $OverlayCount = 8
 # OurSub ids: 0=CPU, 1=Memory, 2=Disk 0, 18=Wi-Fi, 34=GPU 0 (Intel Iris Xe), 35=GPU 1 (RTX 3080 Ti).
 # The settings sub-clip keeps stock on tab 0 (proven stock baseline) while ours shows tab 7.
 $RawJobs = @(
-    [PSCustomObject]@{ Id = '01';  Clip = 1; Dur = 3.5; Kind = 'race';         StockTab = 0; OurTab = 0; OurSub = 0; Modal = $false },
+    [PSCustomObject]@{ Id = '01';  Clip = 1; Dur = 4.0; Kind = 'race';         StockTab = 0; OurTab = 0; OurSub = 0; Modal = $false },
     [PSCustomObject]@{ Id = '02';  Clip = 2; Dur = 4.5; Kind = 'processes';    StockTab = 0; OurTab = 0; OurSub = 0; Modal = $false },
-    [PSCustomObject]@{ Id = '03';  Clip = 3; Dur = 4.0; Kind = 'perf_mem_cpu'; StockTab = 1; OurTab = 1; OurSub = 1; Modal = $false },
-    [PSCustomObject]@{ Id = '04';  Clip = 4; Dur = 3.0; Kind = 'perf_io_gpu';  StockTab = 1; OurTab = 1; OurSub = 2; Modal = $false },
+    [PSCustomObject]@{ Id = '03';  Clip = 3; Dur = 3.8; Kind = 'perf_mem_cpu'; StockTab = 1; OurTab = 1; OurSub = 1; Modal = $false },
+    [PSCustomObject]@{ Id = '04';  Clip = 4; Dur = 3.2; Kind = 'perf_io_gpu';  StockTab = 1; OurTab = 1; OurSub = 2; Modal = $false },
     [PSCustomObject]@{ Id = '05a'; Clip = 5; Dur = 1.1; Kind = 'app_history';  StockTab = 2; OurTab = 2; OurSub = 0; Modal = $false },
     [PSCustomObject]@{ Id = '05b'; Clip = 5; Dur = 1.1; Kind = 'startup';      StockTab = 3; OurTab = 3; OurSub = 0; Modal = $false },
     [PSCustomObject]@{ Id = '06a'; Clip = 6; Dur = 1.2; Kind = 'users';        StockTab = 4; OurTab = 4; OurSub = 0; Modal = $false },
     [PSCustomObject]@{ Id = '06b'; Clip = 6; Dur = 1.4; Kind = 'details';      StockTab = 5; OurTab = 5; OurSub = 0; Modal = $false },
     [PSCustomObject]@{ Id = '07a'; Clip = 7; Dur = 0.9; Kind = 'services';     StockTab = 6; OurTab = 6; OurSub = 0; Modal = $false },
-    [PSCustomObject]@{ Id = '07b'; Clip = 7; Dur = 0.6; Kind = 'settings';     StockTab = 0; OurTab = 7; OurSub = 0; Modal = $false },
-    [PSCustomObject]@{ Id = '07c'; Clip = 7; Dur = 0.7; Kind = 'modal';        StockTab = 0; OurTab = 0; OurSub = 0; Modal = $true }
+    [PSCustomObject]@{ Id = '07b'; Clip = 7; Dur = 0.85; Kind = 'settings';     StockTab = 0; OurTab = 7; OurSub = 0; Modal = $false },
+    [PSCustomObject]@{ Id = '07c'; Clip = 7; Dur = 0.85; Kind = 'modal';        StockTab = 0; OurTab = 0; OurSub = 0; Modal = $true }
 )
 
 # Contact-sheet tiles: 16 sub-clip spans [T0, T1] inside each clip; the sample time is the
 # exact midpoint of every span, offset by the real clip start times (never hardcoded).
 $TileDefs = @(
-    [PSCustomObject]@{ Clip = 1; T0 = 0.0;  T1 = 3.5;  Label = 'Cold-launch race' },
+    [PSCustomObject]@{ Clip = 1; T0 = 0.0;  T1 = 5.0;  Label = 'Cold-launch race' },
     [PSCustomObject]@{ Clip = 2; T0 = 0.0;  T1 = 4.5;  Label = 'Processes - live' },
-    [PSCustomObject]@{ Clip = 3; T0 = 0.0;  T1 = 4.0;  Label = 'Performance - Memory & CPU' },
+    [PSCustomObject]@{ Clip = 3; T0 = 0.0;  T1 = 3.8;  Label = 'Performance - Memory & CPU' },
     [PSCustomObject]@{ Clip = 4; T0 = 0.0;  T1 = 0.75; Label = 'Disk 0 - NVMe' },
     [PSCustomObject]@{ Clip = 4; T0 = 0.75; T1 = 1.5;  Label = 'Wi-Fi' },
     [PSCustomObject]@{ Clip = 4; T0 = 1.5;  T1 = 2.25; Label = 'GPU 0 - Intel Iris Xe' },
@@ -270,7 +273,7 @@ $TileDefs = @(
     [PSCustomObject]@{ Clip = 7; T0 = 0.0;  T1 = 0.9;  Label = 'Services' },
     [PSCustomObject]@{ Clip = 7; T0 = 0.9;  T1 = 1.5;  Label = 'Settings - Fluent 2 cards' },
     [PSCustomObject]@{ Clip = 7; T0 = 1.5;  T1 = 2.2;  Label = 'Create new task modal' },
-    [PSCustomObject]@{ Clip = 8; T0 = 0.0;  T1 = 4.0;  Label = 'Same-data 1:1 pixel wipe' },
+    [PSCustomObject]@{ Clip = 8; T0 = 0.0;  T1 = 3.6;  Label = 'Same-data 1:1 pixel wipe' },
     [PSCustomObject]@{ Clip = 9; T0 = 0.0;  T1 = 4.5;  Label = 'Scoreboard' }
 )
 
@@ -330,7 +333,7 @@ function Stop-Stock {
 function Set-OurEnv {
     param([int]$Tab, [int]$Sub)
     $env:TASKMGR_ALLOW_MULTI = '1'
-    $env:TASKMGR_OPAQUE = '1'
+    Remove-Item Env:TASKMGR_OPAQUE -ErrorAction SilentlyContinue
     $env:TASKMGR_POS = '1296,76'
     $env:TASKMGR_SIZE = '1200x1304'
     $env:TASKMGR_NAV = '0'
@@ -378,7 +381,20 @@ function Restore-SettingsBackup {
 }
 
 function Start-Backdrop {
-    if ($null -ne $script:BackdropProc -and -not $script:BackdropProc.HasExited) { return }
+    if ($script:BackdropStarted) { return }
+    [VideoWin]::SetCursorPos(1280, 720) | Out-Null
+    Start-Sleep -Milliseconds 150
+    try { (New-Object -ComObject Shell.Application).MinimizeAll() } catch {}
+    Start-Sleep -Milliseconds 400
+    [VideoWin]::RealClick(1280, 720)
+    [VideoWin]::SetCursorPos(2559, 0) | Out-Null
+    Start-Sleep -Milliseconds 700
+    $deskP = Join-Path $OutDir 'blade_desk_clean.png'
+    try { & $script:Ffmpeg -y -nostats -loglevel error -f gdigrab -framerate 1 -offset_x 0 -offset_y 0 -video_size 2560x1440 -draw_mouse 0 -i desktop -frames:v 1 $deskP } catch {}
+    Write-Log 'using real Razer Blade desktop wallpaper + taskbar (no fake backdrop)'
+    $script:BackdropStarted = $true
+    return
+    if ($false) {
     $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', ('"' + $BgScriptPath + '"'))
     $script:BackdropProc = Start-Process -FilePath $psExe -ArgumentList $argList -WindowStyle Hidden -PassThru
@@ -387,6 +403,7 @@ function Start-Backdrop {
     if ($script:BackdropProc.HasExited) { throw 'Studio backdrop process exited unexpectedly.' }
     $script:BackdropStarted = $true
     Write-Log ('studio backdrop running, pid=' + $script:BackdropProc.Id)
+    }
 }
 function Stop-Backdrop {
     if ($null -ne $script:BackdropProc) {
@@ -506,7 +523,7 @@ function Prepare-Both {
     Start-StockForTab -Tab $StockTab | Out-Null
     Start-OurWindow -Tab $OurTab -Sub $OurSub -SettleMs 850 | Out-Null
     Start-Sleep -Milliseconds 220
-    [VideoWin]::SetCursorPos(4, 4) | Out-Null
+    [VideoWin]::SetCursorPos(2559, 0) | Out-Null
 }
 
 # ---------------------------------------------------------------------------
@@ -548,6 +565,117 @@ function Scroll-At {
     Start-Sleep -Milliseconds 30
     for ($i = 0; $i -lt $n; $i++) {
         [VideoWin]::PostWheel($script:OurHwnd, $x, $y, $delta)
+        Start-Sleep -Milliseconds $StepMs
+    }
+}
+
+$script:CuaProc = $null; $script:CuaSw = $null; $script:CuaSr = $null; $script:CuaId = 1; $script:StockPid = 0; $script:StockWid = 0L; $script:StockScale = 1.0; $script:StockOffX = 0; $script:StockOffY = 0
+function Start-CuaMcp {
+    if ($null -ne $script:CuaProc -and -not $script:CuaProc.HasExited) { return }
+    $exe = 'C:\Users\Lukem\AppData\Local\Programs\Cua\cua-driver\bin\cua-driver.exe'
+    if (-not (Test-Path -LiteralPath $exe)) { Write-Log 'WARN cua-driver not found; Stock clicks disabled'; return }
+    $noBom = New-Object System.Text.UTF8Encoding($false)
+    try { [Console]::InputEncoding = $noBom; [Console]::OutputEncoding = $noBom } catch {}
+    $psi = New-Object System.Diagnostics.ProcessStartInfo $exe, 'mcp --socket \\.\pipe\cua-driver --text-only --cursor-reduced-motion on'
+    $psi.UseShellExecute = $false; $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.CreateNoWindow = $true
+    $script:CuaProc = [System.Diagnostics.Process]::Start($psi)
+    $script:CuaSw = $script:CuaProc.StandardInput.BaseStream
+    $script:CuaSr = $script:CuaProc.StandardOutput
+    $initRes = Invoke-CuaRpc -Method 'initialize' -Params @{ protocolVersion = '2024-11-05'; capabilities = @{}; clientInfo = @{ name = 'tm-rec'; version = '1.0' } } -TimeoutMs 4000
+    if (-not $initRes) {
+        # Drain stray BOM parse error if .NET 4.8 emitted one despite UTF8Encoding($false), then retry initialize
+        $initRes = Invoke-CuaRpc -Method 'initialize' -Params @{ protocolVersion = '2024-11-05'; capabilities = @{}; clientInfo = @{ name = 'tm-rec'; version = '1.0' } } -TimeoutMs 4000
+    }
+    $nb = [System.Text.Encoding]::UTF8.GetBytes('{"jsonrpc":"2.0","method":"notifications/initialized"}' + "`n")
+    $script:CuaSw.Write($nb, 0, $nb.Length); $script:CuaSw.Flush()
+    $null = Invoke-CuaTool -Name 'set_agent_cursor_motion' -ToolArgs @{ timing = 'fixed'; glide_duration_ms = 1; dwell_after_click_ms = 0; idle_hide_ms = 80; effects = @{ glow = 'off'; ripple = 'off'; squish = 'off'; magnet = 'off'; trail = 'off' } } -TimeoutMs 1500
+    Write-Log ('elevated cua-driver MCP client connected initOk=' + ($initRes -match '"protocolVersion"'))
+}
+function Stop-CuaMcp {
+    if ($null -ne $script:CuaProc) {
+        try { if (-not $script:CuaProc.HasExited) { $null = Invoke-CuaTool -Name 'end_session' -ToolArgs @{} -TimeoutMs 1500; $script:CuaProc.Kill() } } catch {}
+        $script:CuaProc = $null; $script:CuaSw = $null; $script:CuaSr = $null
+    }
+}
+function Invoke-CuaRpc {
+    param([string]$Method, $Params, [int]$TimeoutMs = 4000)
+    if ($null -eq $script:CuaSw) { return '' }
+    $id = $script:CuaId++
+    $req = (@{ jsonrpc = '2.0'; id = $id; method = $Method; params = $Params } | ConvertTo-Json -Depth 10 -Compress)
+    try {
+        $rb = [System.Text.Encoding]::UTF8.GetBytes($req + "`n"); $script:CuaSw.Write($rb, 0, $rb.Length); $script:CuaSw.Flush()
+        for ($k = 0; $k -lt 12; $k++) {
+            $t = $script:CuaSr.ReadLineAsync()
+            if (-not $t.Wait($TimeoutMs)) { return '' }
+            $ln = $t.Result
+            if ($null -eq $ln) { return '' }
+            if ($ln -match ('"id"\s*:\s*' + $id + '\b')) { return $ln }
+        }
+        return ''
+    } catch { return '' }
+}
+function Invoke-CuaTool {
+    param([string]$Name, $ToolArgs, [int]$TimeoutMs = 4000)
+    return Invoke-CuaRpc -Method 'tools/call' -Params @{ name = $Name; arguments = $ToolArgs } -TimeoutMs $TimeoutMs
+}
+function Sync-CuaStockContext {
+    Start-CuaMcp
+    $script:StockPid = 0; $script:StockWid = 0L; $script:StockScale = 1.0; $script:StockOffX = 0; $script:StockOffY = 0
+    if ($null -eq $script:CuaSw -or $script:StockHwnd -eq [IntPtr]::Zero) { return }
+    $tp = (Get-Process Taskmgr -ErrorAction SilentlyContinue | Select-Object -First 1)
+    if (-not $tp) { return }
+    $script:StockPid = [int]$tp.Id
+    $script:StockWid = [int64]$script:StockHwnd.ToInt64()
+    try {
+        $dr = [VideoWin]::DwmRect($script:StockHwnd); $wr = [VideoWin]::WinRect($script:StockHwnd)
+        # cua-driver screenshot uses PrintWindow/DwmRect; compute exact delta against DwmRect
+        $script:StockOffX = 0 # cua-driver screenshot (1198x1302) is already DwmRect-aligned
+    } catch {}
+    $ln = Invoke-CuaTool -Name 'get_window_state' -ToolArgs @{ pid = $script:StockPid; window_id = $script:StockWid; include_accessibility_tree = $false; screenshot_out_file = 'C:\tmp\cua_stock_tmp.png' } -TimeoutMs 4000
+    if ($ln -match '"frame_scale"\s*:\s*([0-9.]+)') { $script:StockScale = [double]$Matches[1] }
+    if ($ln -match '"screenshot_original_width"\s*:\s*([0-9]+)') {
+        $ow = [int]$Matches[1]
+        if ($ow -eq 1200) { $script:StockOffX = 0 }
+    }
+    Write-Log ('cua stock ctx: pid=' + $script:StockPid + ' scale=' + $script:StockScale + ' offX=' + $script:StockOffX)
+}
+function Click-Stock {
+    param([double]$LX, [double]$LY)
+    if ($script:StockPid -gt 0 -and $script:StockWid -ne 0L) {
+        $px = [int][math]::Round(($LX * 1.5 + $script:StockOffX) * $script:StockScale)
+        $py = [int][math]::Round(($LY * 1.5 + $script:StockOffY) * $script:StockScale)
+        # Stock Taskmgr.exe (DirectUIHWND + DesktopWindowXamlSource) silently drops PostMessage; use elevated foreground SendInput.
+        $ln = Invoke-CuaTool -Name 'click' -ToolArgs @{ pid = $script:StockPid; window_id = $script:StockWid; x = $px; y = $py; delivery_mode = 'foreground' } -TimeoutMs 2500
+        $ok = ($ln -and $ln -notmatch '"isError"\s*:\s*true' -and $ln -notmatch '"error"\s*:')
+        Write-Log ('cua click (' + $px + ',' + $py + ') ok=' + $ok)
+        if (-not $ok -and $ln) { Write-Log ('WARN cua click err: ' + $ln.Substring(0, [math]::Min(180, $ln.Length))) }
+    }
+}
+function Click-Both {
+    param([double]$LX, [double]$LY)
+    $bx = SX $LX; $by = SY $LY
+    Click-Stock -LX $LX -LY $LY
+    [VideoWin]::PostMove($script:OurHwnd, $bx, $by)
+    [VideoWin]::PostButton($script:OurHwnd, $bx, $by, $false, $true)
+    Start-Sleep -Milliseconds 12
+    [VideoWin]::PostButton($script:OurHwnd, $bx, $by, $false, $false)
+    Start-Sleep -Milliseconds 20
+}
+function Scroll-Both {
+    param([double]$LX, [double]$LY, [int]$Notches = 1, [int]$StepMs = 110)
+    $delta = if ($Notches -ge 0) { -120 } else { 120 }
+    $dir = if ($Notches -ge 0) { 'down' } else { 'up' }
+    $n = [math]::Abs($Notches)
+    $bx = SX $LX; $by = SY $LY
+    [VideoWin]::PostMove($script:OurHwnd, $bx, $by)
+    if ($script:StockPid -gt 0 -and $script:StockWid -ne 0L) {
+        $sln = Invoke-CuaTool -Name 'scroll' -ToolArgs @{ pid = $script:StockPid; window_id = $script:StockWid; direction = $dir; amount = $n; by = 'line'; delivery_mode = 'foreground' } -TimeoutMs 1500
+        $sok = ($sln -and $sln -notmatch '"isError"\s*:\s*true' -and $sln -notmatch '"error"\s*:')
+        Write-Log ('cua scroll ' + $dir + 'x' + $n + ' ok=' + $sok)
+        if (-not $sok -and $sln) { Write-Log ('WARN cua scroll err: ' + $sln.Substring(0, [math]::Min(180, $sln.Length))) }
+    }
+    for ($i = 0; $i -lt $n; $i++) {
+        [VideoWin]::PostWheel($script:OurHwnd, $bx, $by, $delta)
         Start-Sleep -Milliseconds $StepMs
     }
 }
@@ -657,113 +785,68 @@ function Invoke-FastScene {
             Write-Log ('clip 01: launched ours pid=' + $p.Id + '  (t=' + $script:SceneClock.ElapsedMilliseconds + 'ms)')
         }
         'processes' {
-            # t = 0.50 s: fast smooth scroll down 8 notches over 0.8 s.
-            Start-Sleep -Milliseconds 500
-            Scroll-At -LX 180 -LY 420 -Notches 8 -StepMs 100
-            # t = 1.6 s: scroll back up, then click the Memory header to sort desc.
-            Start-Sleep -Milliseconds 40
-            Scroll-At -LX 180 -LY 420 -Notches -8 -StepMs 55
-            # Memory header center: rail closed 49.3333 + seam 1.3333 + (234.0 + 120.0 + 72.6667) + 72.6667/2 = 513.7 pt;
-            # header 103.3333..154.6667 (PROC_HDR_H 51.3333) center 129.0 pt.
-            Click-Client -LX 513.7 -LY 129.0
-            # t = 2.8 s: right-click a Background-processes row to pop the Fluent context menu.
-            # Processes row center: body top 156.0 + Apps header 38.6667 + 2 app rows 28*2 + Background header 38.6667 + row half 14.0 = 303.3 pt.
-            $procRowY = 156.0 + $script:ProcSecH + 2.0 * $script:ProcRowH + $script:ProcSecH + 14.0
-            Start-Sleep -Milliseconds 560
-            RClick-Client -LX 165 -LY $procRowY
-            # Glide down the open menu so the hover highlight travels across its items (panel top = 303.3, item pitch 28).
-            Start-Sleep -Milliseconds 360
-            Move-Client -LX 238 -LY 333
-            Start-Sleep -Milliseconds 340
-            Move-Client -LX 238 -LY 365
-            Start-Sleep -Milliseconds 340
-            Move-Client -LX 238 -LY 397
+            Start-Sleep -Milliseconds 380
+            Scroll-Both -LX 180 -LY 420 -Notches 6 -StepMs 95
+            Start-Sleep -Milliseconds 120
+            Scroll-Both -LX 180 -LY 420 -Notches -6 -StepMs 75
+            Start-Sleep -Milliseconds 180
+            Click-Both -LX 513.7 -LY 129.0
+            Start-Sleep -Milliseconds 950
+            Click-Both -LX 441.0 -LY 129.0
+            Start-Sleep -Milliseconds 400
         }
         'perf_mem_cpu' {
-            # t = 0..2.0 s: both on Memory. t = 2.0 s: snap ours to CPU via WM_APP+42 (1/0).
-            Start-Sleep -Milliseconds 2000
-            Post-OurTab -Tab 1 -Sub 0 -WaitMs 230
-            # Sweep the pointer over the CPU graph so the live hover readout tracks across it.
-            Move-Client -LX 300 -LY 300
-            Start-Sleep -Milliseconds 270
-            Move-Client -LX 380 -LY 320
-            Start-Sleep -Milliseconds 270
-            Move-Client -LX 460 -LY 340
-            Start-Sleep -Milliseconds 270
-            Move-Client -LX 540 -LY 360
-            Start-Sleep -Milliseconds 260
-            Move-Client -LX 620 -LY 380
+            Start-Sleep -Milliseconds 1700
+            Click-Both -LX 154.0 -LY 141.7
+            Start-Sleep -Milliseconds 400
         }
         'perf_io_gpu' {
-            # Rapid 0.75 s whip-cuts on ours: Disk 0 (1/2) -> Wi-Fi (1/18) -> GPU 0 (1/34) -> GPU 1 (1/35).
-            Start-Sleep -Milliseconds 720
-            Post-OurTab -Tab 1 -Sub 18 -WaitMs 20
-            Start-Sleep -Milliseconds 730
-            Post-OurTab -Tab 1 -Sub 34 -WaitMs 20
-            Start-Sleep -Milliseconds 730
-            Post-OurTab -Tab 1 -Sub 35 -WaitMs 20
+            Start-Sleep -Milliseconds 750
+            $wStart = [math]::Max(0.0, ($script:SceneClock.ElapsedMilliseconds - 200.0) / 1000.0)
+            Click-Both -LX 154.0 -LY 337.7
+            Start-Sleep -Milliseconds 750
+            Click-Both -LX 154.0 -LY 407.7
+            $wEnd = ($script:SceneClock.ElapsedMilliseconds + 350.0) / 1000.0
+            Set-Content -Path (Join-Path $OutDir 'wifi_span.txt') -Value ($wStart.ToString('0.00', $Inv) + ',' + $wEnd.ToString('0.00', $Inv)) -Encoding ASCII
+            Start-Sleep -Milliseconds 750
+            Click-Both -LX 154.0 -LY 477.7
+            Start-Sleep -Milliseconds 350
         }
         'app_history' {
-            # 1.1 s: live scroll through App history.
-            Start-Sleep -Milliseconds 170
-            Scroll-At -LX 180 -LY 420 -Notches 3 -StepMs 130
-            Start-Sleep -Milliseconds 60
-            Move-Client -LX 210 -LY 260
+            Start-Sleep -Milliseconds 220
+            Scroll-Both -LX 180 -LY 420 -Notches 3 -StepMs 120
         }
         'startup' {
-            # 1.1 s: scroll through Startup apps, then hover the first row (BIOS sub-row 48.667 + header 36.0 + rule 1.3333).
-            Start-Sleep -Milliseconds 170
-            Scroll-At -LX 180 -LY 420 -Notches 2 -StepMs 150
-            Start-Sleep -Milliseconds 110
-            Scroll-At -LX 180 -LY 420 -Notches -2 -StepMs 110
-            # First Startup row: base 103.3333 + StartupSubH 48.667 + TBL_HDR_H 36.0 + rule 1.3333 = 189.3333 -> center 203.33 pt.
-            $row0Y = 52.0 + 1.3333 + 48.6667 + 1.3333 + $script:StartupSubH + 36.0 + 1.3333 + 14.0
-            Move-Client -LX 210 -LY $row0Y
+            Start-Sleep -Milliseconds 200
+            Scroll-Both -LX 180 -LY 420 -Notches 2 -StepMs 130
+            Start-Sleep -Milliseconds 140
+            Scroll-Both -LX 180 -LY 420 -Notches -2 -StepMs 110
         }
         'users' {
-            # 1.2 s: click the Lukem chevron so the full process tree bursts open, then scroll it.
-            Start-Sleep -Milliseconds 220
-            # Users row 0 (Lukem) chevron hot zone center: rail 49.3333 + seam 1.3333 + pad 9 + 20/2 = 69.7 pt;
-            # rows start 52 + 1.3333 + 48.6667 + 1.3333 + TBL_USERS_HDR_H 51.333 + rule 1.3333 = 156.0 -> center 170.0 pt.
-            Click-Client -LX 69.7 -LY 170.0
-            Start-Sleep -Milliseconds 150
-            Scroll-At -LX 180 -LY 420 -Notches 2 -StepMs 90
-            Move-Client -LX 214 -LY 300
+            Start-Sleep -Milliseconds 350
+            Click-Both -LX 69.7 -LY 170.0
+            Start-Sleep -Milliseconds 400
         }
         'details' {
-            # 1.4 s: Details with compact rows (COMPACT_HDR_H 21.333 / COMPACT_ROW_H 19.333) - instant scroll.
-            Start-Sleep -Milliseconds 150
-            Scroll-At -LX 180 -LY 420 -Notches 4 -StepMs 80
-            Start-Sleep -Milliseconds 60
-            Scroll-At -LX 180 -LY 420 -Notches -2 -StepMs 90
-            # Details row 2.5 center: base 103.3333 + COMPACT_HDR_H 21.333 + COMPACT_ROW_H 19.333 * 2.5 = 173.0 pt.
-            $detRowY = 52.0 + 1.3333 + 48.6667 + 1.3333 + $script:CompactHdrH + $script:CompactRowH * 2.5
-            Move-Client -LX 204 -LY $detRowY
+            Start-Sleep -Milliseconds 200
+            Scroll-Both -LX 180 -LY 420 -Notches 4 -StepMs 85
+            Start-Sleep -Milliseconds 100
+            Scroll-Both -LX 180 -LY 420 -Notches -2 -StepMs 90
         }
         'services' {
-            # 0.9 s: Services scroll down, then snap back up.
-            Start-Sleep -Milliseconds 130
-            Scroll-At -LX 180 -LY 420 -Notches 3 -StepMs 90
-            Start-Sleep -Milliseconds 40
-            Scroll-At -LX 180 -LY 420 -Notches -2 -StepMs 85
+            Start-Sleep -Milliseconds 180
+            Scroll-Both -LX 180 -LY 420 -Notches 3 -StepMs 95
+            Start-Sleep -Milliseconds 80
+            Scroll-Both -LX 180 -LY 420 -Notches -2 -StepMs 85
         }
         'settings' {
-            # 0.6 s: Fluent 2 settings cards - nudge scroll down, hover, scroll back.
-            Start-Sleep -Milliseconds 110
-            Scroll-At -LX 180 -LY 420 -Notches 1 -StepMs 120
-            Start-Sleep -Milliseconds 50
-            Move-Client -LX 400 -LY 300
-            Start-Sleep -Milliseconds 60
-            Scroll-At -LX 180 -LY 420 -Notches -1 -StepMs 120
+            Start-Sleep -Milliseconds 200
+            Scroll-Both -LX 300 -LY 420 -Notches 1 -StepMs 120
+            Start-Sleep -Milliseconds 180
+            Scroll-Both -LX 300 -LY 420 -Notches -1 -StepMs 120
         }
         'modal' {
-            # 0.7 s: centered Create new task modal (already open) - hover across its controls.
-            Start-Sleep -Milliseconds 140
-            Move-Client -LX $script:ModalCenterX -LY 330
-            Start-Sleep -Milliseconds 170
-            Move-Client -LX $script:ModalCenterX -LY 392
-            Start-Sleep -Milliseconds 160
-            Move-Client -LX 432 -LY 430
+            Start-Sleep -Milliseconds 500
         }
         default { Start-Sleep -Milliseconds 200 }
     }
@@ -800,7 +883,37 @@ function Compose-LiveGroup {
         [void]$ffArgs.Add('-loop'); [void]$ffArgs.Add('1'); [void]$ffArgs.Add('-framerate'); [void]$ffArgs.Add([string]$Fps); [void]$ffArgs.Add('-i'); [void]$ffArgs.Add($ov)
         $ia = 2 * $n; $ib = 2 * $n + 1
         $dStr = ([double]$j.Dur).ToString('0.000', $Inv)
-        $seg = '[{0}:v][{1}:v]overlay=0:0:eof_action=repeat,tpad=stop_mode=clone:stop_duration=0.5,trim=duration={2},setpts=PTS-STARTPTS,fps={3},format=yuv420p[v{4}]' -f $ia, $ib, $dStr, $Fps, $n
+        if ($j.Kind -eq 'users') {
+            $boxes = @(@(200,304,285,58,''), @(1416,304,285,58,''))
+        } elseif ($j.Kind -eq 'perf_io_gpu') {
+            $wt0 = '0.50'; $wt1 = '2.40'
+            $wsf = Join-Path $OutDir 'wifi_span.txt'
+            if (Test-Path -LiteralPath $wsf) {
+                $partsW = (Get-Content -LiteralPath $wsf -Raw).Trim() -split ','
+                if ($partsW.Count -eq 2) { $wt0 = $partsW[0]; $wt1 = $partsW[1] }
+            }
+            $enW = ":enable='between(t," + $wt0 + "," + $wt1 + ")'"
+            # Stock Wi-Fi specs sit slightly left/lower (SSID y=1164, IPv4/IPv6 y=1252); Blood sits at SSID y=1142, IPv4/IPv6 y=1230.
+            $boxes = @(@(262,564,196,32,''), @(1478,564,196,32,''), @(800,1160,300,40,$enW), @(800,1248,400,80,$enW), @(2138,1140,268,40,$enW), @(2138,1228,350,80,$enW))
+        } elseif ($j.Kind -eq 'perf_mem_cpu') {
+            $boxes = @(@(262,564,196,32,''), @(1478,564,196,32,''))
+        } elseif ($j.Kind -eq 'modal') {
+            # Blur Stock Run dialog's Open: combobox so local user/worktree paths cannot leak.
+            $boxes = @(,@(164,224,486,48,''))
+        } else {
+            $boxes = @()
+        }
+        $seg = ('[{0}:v]tpad=stop_mode=clone:stop_duration=0.5,trim=duration={1},setpts=PTS-STARTPTS,fps={2},format=yuv420p[base{3}]' -f $ia, $dStr, $Fps, $n)
+        $cur = ('base' + $n); $bi = 0
+        foreach ($bx in $boxes) {
+            $nx = ('bl' + $n + '_' + $bi)
+            $lr = [math]::Max(4, [math]::Min(20, [int][math]::Floor([math]::Min($bx[2], $bx[3]) / 2.6)))
+            $cr = [math]::Max(2, [math]::Min(10, [int][math]::Floor($lr / 2.0)))
+            $en = [string]$bx[4]
+            $seg += ';[' + $cur + ']split=2[m' + $nx + '][c' + $nx + '];[c' + $nx + ']crop=' + $bx[2] + ':' + $bx[3] + ':' + $bx[0] + ':' + $bx[1] + ',boxblur=luma_radius=' + $lr + ':luma_power=4:chroma_radius=' + $cr + ':chroma_power=4[bb' + $nx + '];[m' + $nx + '][bb' + $nx + ']overlay=' + $bx[0] + ':' + $bx[1] + $en + '[' + $nx + ']'
+            $cur = $nx; $bi++
+        }
+        $seg += ';[' + $cur + '][' + $ib + ':v]overlay=0:0:shortest=1:eof_action=repeat,format=yuv420p[v' + $n + ']'
         [void]$parts.Add($seg)
         $n++
     }
@@ -1139,7 +1252,7 @@ try {
         Stop-Stock
         Start-Backdrop
         Start-Sleep -Milliseconds 300
-        [VideoWin]::SetCursorPos(4, 4) | Out-Null
+        [VideoWin]::SetCursorPos(2559, 0) | Out-Null
     }
 
     if ($needCompose) {
@@ -1187,16 +1300,21 @@ try {
                     Start-Sleep -Milliseconds 600
                 } else {
                     Prepare-Both -StockTab ([int]$job.StockTab) -OurTab ([int]$job.OurTab) -OurSub ([int]$job.OurSub)
+                    Sync-CuaStockContext
+                    if ($job.Kind -eq 'perf_io_gpu') { Click-Stock -LX 154.0 -LY 267.7; Start-Sleep -Milliseconds 350 }
+                    elseif ($job.Kind -eq 'settings') { Click-Stock -LX 25.0 -LY 843.3; Start-Sleep -Milliseconds 500 }
                 }
                 if ($job.Modal) {
                     # Open the centered Create new task modal off-camera so the 0.7 s sub-clip is settled.
+                    Click-Stock -LX $script:RunNewTaskX -LY $script:RunNewTaskY
+                    Start-Sleep -Milliseconds 350
                     Click-Client -LX $script:RunNewTaskX -LY $script:RunNewTaskY
                     Start-Sleep -Milliseconds 450
                     Move-Client -LX 400 -LY 210
                     Start-Sleep -Milliseconds 120
                     Write-Log ('modal opened off-camera via Run new task at (' + $script:RunNewTaskX + ', ' + $script:RunNewTaskY + ') pt')
                 }
-                [VideoWin]::SetCursorPos(4, 4) | Out-Null
+                [VideoWin]::SetCursorPos(2559, 0) | Out-Null
                 Start-Sleep -Milliseconds 80
                 $raw = Get-RawPath $job
                 $proc = Start-Capture -OutFile $raw -DurationSec $dur
@@ -1225,7 +1343,13 @@ try {
         for ($n = 1; $n -le 7; $n++) {
             $jobs = @($RawJobs | Where-Object { $_.Clip -eq $n })
             if ($jobs.Count -eq 0) { throw ('No raw jobs defined for clip ' + $n) }
-            Compose-LiveGroup -Jobs $jobs -OutFile (Get-ClipPath $n) -Dur ([double]$Durations[$n - 1])
+            if ($n -eq 1 -and (Test-Path -LiteralPath (Join-Path $ScriptDir 'make_race_clip.ps1'))) {
+                $deskP = Join-Path $OutDir 'blade_desk_clean.png'
+                $raw01 = Get-RawPath $jobs[0]
+                & (Join-Path $ScriptDir 'make_race_clip.ps1') -DeskPng $deskP -RawRaceMp4 $raw01 -OutMp4 (Get-ClipPath 1) -TotalDur ([double]$Durations[0]) -LaunchDelaySec 0.25 -Fps $Fps -Ffmpeg $script:Ffmpeg | ForEach-Object { Write-Log ([string]$_) }
+            } else {
+                Compose-LiveGroup -Jobs $jobs -OutFile (Get-ClipPath $n) -Dur ([double]$Durations[$n - 1])
+            }
         }
         # 5. Same-data 1:1 pixel-diff wipe (clip 8) and scoreboard (clip 9).
         Build-WipeClip -Dur ([double]$Durations[7])
@@ -1307,7 +1431,7 @@ try {
 } finally {
     try { Stop-OurApp } catch {}
     try { Stop-Stock } catch {}
-    try { Stop-Backdrop } catch {}
+    try { Stop-Backdrop } catch {}; try { Stop-CuaMcp } catch {}
     try { Restore-SettingsBackup } catch {}
     try { Clear-OurEnv } catch {}
     try { [VideoWin]::SetThreadExecutionState([uint32]2147483648) | Out-Null } catch {}

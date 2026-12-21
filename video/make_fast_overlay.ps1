@@ -122,18 +122,21 @@ public static class AnomalyOverlayMono {
             FontFamily ffSemi = PickFamily(pfc, "SemiBold", null, "Segoe UI");
 
             bmp.SetResolution(96, 96);
-            g.Clear(Color.FromArgb(255, 12, 12, 12)); // #0C0C0C
-
-            g.CompositingMode = CompositingMode.SourceCopy;
-            using (var clr = new SolidBrush(Color.FromArgb(0, 0, 0, 0))) {
-                if (isWipe) {
+            if (isWipe) {
+                g.Clear(Color.FromArgb(255, 12, 12, 12));
+                g.CompositingMode = CompositingMode.SourceCopy;
+                using (var clr = new SolidBrush(Color.FromArgb(0, 0, 0, 0))) {
                     g.FillRectangle(clr, 450, 136, 1660, 1244);
-                } else {
-                    g.FillRectangle(clr, stockX, topY, winW, winH);
-                    g.FillRectangle(clr, bloodX, topY, winW, winH);
+                }
+                g.CompositingMode = CompositingMode.SourceOver;
+            } else {
+                // Keep real desktop wallpaper & taskbar 100% visible; subtle top scrim for monochrome Inter text legibility.
+                g.Clear(Color.FromArgb(0, 0, 0, 0));
+                g.CompositingMode = CompositingMode.SourceOver;
+                using (var scrim = new LinearGradientBrush(new Point(0, 0), new Point(0, 88), Color.FromArgb(195, 10, 10, 10), Color.FromArgb(0, 10, 10, 10))) {
+                    g.FillRectangle(scrim, 0, 0, W, 88);
                 }
             }
-            g.CompositingMode = CompositingMode.SourceOver;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
 
@@ -149,7 +152,7 @@ public static class AnomalyOverlayMono {
             using (var fMid = new Font(ffReg, midSz, FontStyle.Regular, GraphicsUnit.Pixel))
             using (var fStat = new Font(ffSemi, midSz, FontStyle.Regular, GraphicsUnit.Pixel))
             using (var bWhite = new SolidBrush(Color.FromArgb(250, 250, 250)))
-            using (var bMuted = new SolidBrush(Color.FromArgb(124, 124, 124))) {
+            using (var bMuted = new SolidBrush(Color.FromArgb(172, 172, 172))) {
                 float lx = isWipe ? 450f : (float)stockX;
                 float rx = isWipe ? (450f + 1660f) : (float)(bloodX + winW);
                 float sideY = (hdrH - sideSz * 1.15f) * 0.5f;

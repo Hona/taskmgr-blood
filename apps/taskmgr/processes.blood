@@ -381,7 +381,10 @@ pub fn draw_processes(s: App, mut v: ui.View<Msg>) {
                                                             draw_glyph(mut v, "lf", IC_LEAF, 16.0, 16.0, c_eff_leaf())
                                                         }
                                                         if (row.status_flags & 2i64) != 0i64 {
-                                                            draw_glyph(mut v, "sp", IC_PAUSE, 16.0, 14.0, c_eff_leaf())
+                                                            v.row("sp", ui.Box { w: .Fixed { pt: 14.6667 }, h: .Fixed { pt: 14.6667 }, radius: 7.3333, border_w: 1.3333, border_color: rgb(0xE5DF4Fu32), align: .Center, pad: ui.Insets.xy(4.3333, 0.0), gap: 2.0 }, |mut v| {
+                                                                v.row("b0", ui.Box { w: .Fixed { pt: 1.3333 }, h: .Fixed { pt: 6.6667 }, bg: rgb(0xE5DF4Fu32) }, |mut v| {})
+                                                                v.row("b1", ui.Box { w: .Fixed { pt: 1.3333 }, h: .Fixed { pt: 6.6667 }, bg: rgb(0xE5DF4Fu32) }, |mut v| {})
+                                                            })
                                                         }
                                                     })
                                                     pr_vline_fill(mut v, "dv_${col}", vsoft)

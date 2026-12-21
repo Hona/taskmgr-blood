@@ -456,6 +456,7 @@ typedef struct TmProc {
     double   disk_bps, net_bps, gpu_pct;
     char name[64];
     char display[96];
+    char pkg[96];
     char win_title[128];
     char desc[96];
     char pub[64];
@@ -841,11 +842,11 @@ static void fnv1a_key(const char *key, uint64_t *out) {
 static bool is_core_windows_name_lower(const char *ln) {
     static const char *names[] = {
         "system", "registry", "smss.exe", "csrss.exe", "wininit.exe", "services.exe",
-        "lsass.exe", "winlogon.exe", "fontdrvhost.exe", "dwm.exe", "memory compression",
+        "lsass.exe", "winlogon.exe", "dwm.exe", "memory compression",
         "memcompression", "system interrupts", "secure system", "lsaiso.exe",
-        "system idle process", "conhost.exe", "runtimebroker.exe", "dllhost.exe",
-        "sihost.exe", "taskhostw.exe", "ctfmon.exe", "spoolsv.exe",
-        "openconsole.exe", "fontdrvhost.exe", "searchindexer.exe", "svchost.exe"
+        "system idle process", "conhost.exe",
+        "sihost.exe", "taskhostw.exe", "spoolsv.exe",
+        "openconsole.exe", "searchindexer.exe", "svchost.exe", "explorer.exe"
     };
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
         if (strcmp(ln, names[i]) == 0) return true;
@@ -868,7 +869,12 @@ static bool is_generic_desc(const char *desc) {
 
 static bool is_keep_separate_exe(const char *lower_name) {
     return strcmp(lower_name, "svchost.exe") == 0 || strcmp(lower_name, "dllhost.exe") == 0 ||
-           strcmp(lower_name, "conhost.exe") == 0 || strcmp(lower_name, "runtimebroker.exe") == 0;
+           strcmp(lower_name, "conhost.exe") == 0 || strcmp(lower_name, "runtimebroker.exe") == 0 ||
+           strcmp(lower_name, "bun.exe") == 0 || strcmp(lower_name, "node.exe") == 0 ||
+           strcmp(lower_name, "python.exe") == 0 || strcmp(lower_name, "python3.exe") == 0 ||
+           strcmp(lower_name, "pwsh.exe") == 0 || strcmp(lower_name, "powershell.exe") == 0 ||
+           strcmp(lower_name, "cmd.exe") == 0 || strcmp(lower_name, "mesh.exe") == 0 ||
+           strcmp(lower_name, "ffmpeg.exe") == 0 || strcmp(lower_name, "cua-driver.exe") == 0;
 }
 
 static void friendly_group_title(const TmProc *p, char *out, size_t cap) {
@@ -1127,7 +1133,11 @@ static void rebuild_proc_view(TmSnap *s, const TmOpt *o) {
         char ln[96];
         lower_copy(ln, sizeof(ln), p->name);
         char key[320];
-        if (p->section_id == 0) {
+        if (p->pkg[0]) {
+            char lpkg[128];
+            lower_copy(lpkg, sizeof(lpkg), p->pkg);
+            snprintf(key, sizeof(key), "u|%u|%s", p->session_id, lpkg);
+        } else if (p->section_id == 0) {
             char lexe[160];
             if (p->name[0]) lower_copy(lexe, sizeof(lexe), p->name);
             else lower_copy(lexe, sizeof(lexe), p->display);
@@ -1138,7 +1148,7 @@ static void rebuild_proc_view(TmSnap *s, const TmOpt *o) {
             char lname[160];
             const char *nm = p->display[0] ? p->display : p->name;
             lower_copy(lname, sizeof(lname), nm);
-            snprintf(key, sizeof(key), "b|%u|%s", p->section_id, lname);
+            snprintf(key, sizeof(key), "b|%u|%u|%s", p->section_id, p->session_id, lname);
         }
         uint64_t gid = 0;
         fnv1a_key(key, &gid);
@@ -1185,10 +1195,21 @@ static void rebuild_proc_view(TmSnap *s, const TmOpt *o) {
             g->net_bps += p->net_bps;
             g->gpu_pct += p->gpu_pct;
             if (g->gpu_pct > 100.0) g->gpu_pct = 100.0;
-            if (p->is_app && p->win_title[0] && !s->procs[g->primary_proc].win_title[0]) {
+            if (p->pkg[0] && p->section_id < g->section_id) {
+                g->section_id = p->section_id;
+            }
+            if (p->is_app && (!g->is_app || (p->win_title[0] && !s->procs[g->primary_proc].win_title[0]))) {
+                g->is_app = 1;
+                g->section_id = 0;
                 g->primary_pid = p->pid;
                 g->primary_proc = (int32_t)i;
+                if (p->icon_slot != TM_ICON_DEFAULT_EXE) g->icon_slot = p->icon_slot;
+                friendly_group_title(p, g->title, sizeof(g->title));
+            } else if (p->pkg[0] && g->icon_slot == TM_ICON_DEFAULT_EXE && p->icon_slot != TM_ICON_DEFAULT_EXE) {
                 g->icon_slot = p->icon_slot;
+            }
+            if (p->pkg[0] && p->desc[0] && !is_generic_desc(p->desc) && _stricmp(g->title, p->desc) != 0) {
+                scopy(g->title, sizeof(g->title), p->desc);
             }
             if (!g->gpu_engine[0] && p->gpu_engine[0]) scopy(g->gpu_engine, sizeof(g->gpu_engine), p->gpu_engine);
             if (p->status == 2) { g->status = 2; }
@@ -1245,6 +1266,12 @@ static void rebuild_proc_view(TmSnap *s, const TmOpt *o) {
     s->apps_count = s->sec_item_count[0];
     s->bg_count = s->sec_item_count[1];
     s->win_count = s->sec_item_count[2];
+    // Prioritize first 32 visible rows so visible icons load before hidden svchosts.
+    uint32_t _pn = s->proc_row_count < 32u ? s->proc_row_count : 32u;
+    for (uint32_t _k = _pn; _k > 0u; _k--) {
+        uint32_t _rpid = s->proc_rows[_k - 1u].pid;
+        if (_rpid > 4u) tm_meta_prioritize(_rpid);
+    }
 }
 
 // -------- Details view (only rebuilt while the Details tab is visible) --------
@@ -2010,6 +2037,8 @@ static uint64_t get_str_locked(const TmSnap *s, uint32_t cat, uint32_t a, uint32
                     uint32_t sf = is_group ? g->status_flags : p->status_flags;
                     uint32_t st = is_group ? g->status : p->status;
                     if (st == 2) return out_copy("Not responding", out, cap);
+                    // Windows 11 Task Manager shows icon-only (no text) on multi-process group rows.
+                    if (is_group && g->count > 1u) return 0;
                     if (sf & 2u) return out_copy("Suspended", out, cap);
                     if (sf & 1u) return out_copy("Efficiency mode", out, cap);
                     return 0;
@@ -5585,6 +5614,8 @@ static const char *builtin_desc_for_name(const char *name) {
         { "conhost.exe", "Console Window Host" },
         { "explorer.exe", "Windows Explorer" },
         { "lsaiso.exe", "LSA Iso" },
+        { "msmpeng.exe", "Antimalware Service Executable" },
+        { "nissrv.exe", "Microsoft Network Realtime Inspection Service" },
     };
     for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++) {
         if (_stricmp(name, map[i].k) == 0) return map[i].v;
@@ -5608,7 +5639,7 @@ static void compute_proc_display(TmProc *p) {
             else scopy(p->display, sizeof(p->display), p->name);
         }
     } else {
-        if (p->desc[0] && _stricmp(p->desc, stem) != 0) scopy(p->display, sizeof(p->display), p->desc);
+        if (p->desc[0] && (_stricmp(p->desc, stem) != 0 || (p->desc[0] >= 'A' && p->desc[0] <= 'Z'))) scopy(p->display, sizeof(p->display), p->desc);
         else scopy(p->display, sizeof(p->display), p->name);
     }
 }
@@ -6447,8 +6478,14 @@ static void sample_processes(TmSnap *b, double dt, bool valid_dt, double total_p
         if (mpath[0]) scopy(p->exe_path, sizeof(p->exe_path), mpath);
         else if (pe->path[0] && !p->exe_path[0]) scopy(p->exe_path, sizeof(p->exe_path), pe->path);
         if (march[0]) scopy(p->arch, sizeof(p->arch), march);
+        if (mdesc[0] && !mdesc[1]) mdesc[0] = 0;
         if (mdesc[0]) scopy(p->desc, sizeof(p->desc), mdesc);
         if (mpub[0]) scopy(p->pub, sizeof(p->pub), mpub);
+        p->pkg[0] = 0;
+        if (p->pid > 4) {
+            tm_meta_get_pkg(p->pid, p->pkg, sizeof(p->pkg));
+            if (p->pkg[0]) p->is_uwp = 1;
+        }
 
         p->icon_slot = (slot != 0 && slot < TM_ICON_SLOTS) ? slot : TM_ICON_DEFAULT_EXE;
         if (p->pid == GetCurrentProcessId()) {

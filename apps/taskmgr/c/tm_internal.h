@@ -49,6 +49,8 @@ uint32_t tm_meta_get_info(uint32_t pid, char *desc_out, size_t desc_cap,
 uint32_t tm_meta_icon_for_path(const wchar_t *path);
 uint32_t tm_meta_icon_rev(uint32_t slot);
 void     tm_meta_get_path_w(uint32_t pid, wchar_t *out, size_t cap);
+void     tm_meta_get_pkg(uint32_t pid, char *pkg_out, size_t pkg_cap);
+void     tm_meta_prioritize(uint32_t pid);
 
 // Provided by tm_sys.c
 void     tm_sys_start(uint64_t host);
