@@ -47,10 +47,22 @@ uint32_t tm_meta_get_info(uint32_t pid, char *desc_out, size_t desc_cap,
                           char *cmd_out, size_t cmd_cap,
                           char *arch_out, size_t arch_cap); // returns icon_slot
 uint32_t tm_meta_icon_for_path(const wchar_t *path);
+uint32_t tm_meta_icon_for_path_small(const wchar_t *path);
 uint32_t tm_meta_icon_rev(uint32_t slot);
 void     tm_meta_get_path_w(uint32_t pid, wchar_t *out, size_t cap);
 void     tm_meta_get_pkg(uint32_t pid, char *pkg_out, size_t pkg_cap);
 void     tm_meta_prioritize(uint32_t pid);
+void     tm_meta_get_pkg_desc(uint32_t pid, char *out, size_t cap);
+uint32_t tm_meta_get_exe_icon(uint32_t pid);
+bool     tm_meta_aumid_display(const wchar_t *aumid, char *out, size_t cap);
+typedef void (*TmUwpAppCb)(const char *name, uint32_t icon_slot, void *ctx);
+void     tm_meta_enum_uwp_apps(TmUwpAppCb cb, void *ctx);
+bool     tm_meta_find_aumid_by_pfn(const wchar_t *pfn, wchar_t *aumid_out, size_t acap, char *name_out, size_t ncap);
+void     tm_meta_uwp_prefetch_start(void);
+void     tm_meta_uwp_enum_bg(void);
+uint32_t tm_meta_uwp_icon_for_name(const char *name);
+uint32_t tm_meta_uwp_icon_cached(const char *name);
+uint32_t tm_meta_icon_blank_doc(void);
 
 // Provided by tm_sys.c
 void     tm_sys_start(uint64_t host);

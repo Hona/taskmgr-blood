@@ -407,7 +407,7 @@ pub fn draw_processes(s: App, mut v: ui.View<Msg>) {
                                                         _ => row.gpu
                                                     }
                                                     let m_bg: ui.Color = c_heat(m_heat, selected, hovered)
-                                                    v.row("dc_${col}", ui.Box { w: .Fixed { pt: cw }, h: .Fill, bg: m_bg, pad: ui.Insets { left: 10.0, top: 0.0, right: 6.0, bottom: 0.0 }, align: .Center }, |mut v| {
+                                                    v.row("dc_${col}", ui.Box { w: .Fixed { pt: cw }, h: .Fill, bg: m_bg, pad: ui.Insets { left: 2.0, top: 0.0, right: 6.0, bottom: 0.0 }, align: .Center }, |mut v| {
                                                         draw_txt_fill(mut v, "val", m_txt, f_cell_r(), c_text())
                                                     })
                                                     let v3c: ui.Color = if !selected && !hovered && prev_heat_col && prev_col_id == 2u32 && col == 3u32 && (prev_heat >= 1i64 || m_heat >= 1i64) { rgb(0x313437u32) } else { vhard }

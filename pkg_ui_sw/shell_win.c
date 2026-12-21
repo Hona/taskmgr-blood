@@ -2129,7 +2129,8 @@ uint64_t blood_ui_present_frame(
     uint32_t cn = (uint32_t)(clip_count < UINT32_MAX ? clip_count : UINT32_MAX);
     bool did_reveal = false;
     if (s->pending_show && qn > 0u && !offscreen_only && !s->headless && !s->hidden && s->hwnd) {
-        BOOL cloak = TRUE;
+        BOOL cloak = TRUE, no_trans = TRUE;
+        (void)DwmSetWindowAttribute(s->hwnd, 3 /* DWMWA_TRANSITIONS_FORCEDISABLED */, &no_trans, sizeof(no_trans));
         (void)DwmSetWindowAttribute(s->hwnd, 13 /* DWMWA_CLOAK */, &cloak, sizeof(cloak));
         ShowWindow(s->hwnd, s->no_key ? SW_SHOWNOACTIVATE : SW_SHOW);
         s->pending_show = false;
@@ -2169,9 +2170,12 @@ uint64_t blood_ui_present_frame(
         if (s->gpu_n < BENCH_MAX) s->gpu_us[s->gpu_n++] = us;
     }
     if (did_reveal && s->hwnd) {
+        GdiFlush();
+        (void)DwmFlush();
         (void)DwmFlush();
         BOOL cloak = FALSE;
         (void)DwmSetWindowAttribute(s->hwnd, 13 /* DWMWA_CLOAK */, &cloak, sizeof(cloak));
+        (void)DwmFlush();
     }
     if (prof) {
         s->prof_first_present = true;

@@ -124,7 +124,7 @@ pub fn draw_shell(s: App, mut v: ui.View<Msg>) {
             })
             v.col("search_slot", ui.Box { w: .Fixed { pt: search_w }, h: .Fill, pad: ui.Insets { left: 0.0, top: SH_SEARCH_Y, right: 0.0, bottom: 0.0 } }, |mut v| {
                 // REF hides the search box completely on Performance; every other tab (including Settings) shows it.
-                if !(tab is Tab.Performance) {
+                if !(tab is Tab.Performance) && !(tab is Tab.Settings) {
                     v.stack("search_outer", ui.Box { w: .Fixed { pt: search_w }, h: .Fixed { pt: SH_SEARCH_H } }, |mut v| {
                     v.stack("search_wrap", ui.Box { w: .Fixed { pt: search_w }, h: .Fixed { pt: SH_SEARCH_H }, radius: 4.0, bg: c_search_bg(), border_w: 1.0, border_color: c_search_border(), clip: true }, |mut v| {
                         v.col("sbot", ui.Box { w: .Fill, h: .Fill }, |mut v| {

@@ -121,7 +121,7 @@ fn graph_paint(g: GraphState, mut c: ui.canvas.Ctx) -> ui.canvas.Ctx {
 
     // Optional dashed secondary curve (kernel time, disk write, network send).
     if !g.mini && g.has_dash {
-        let dst = ui.canvas.StrokeStyle { width: px1, ink: c_graph_curve(), dash_period: 5.0, dash_duty: 0.55 }
+        let dst = ui.canvas.StrokeStyle { width: px1, ink: curve_col, dash_period: 5.0, dash_duty: 0.55 }
         for i in 0u64..59u64 {
             let v0: f32 = g.hist2[i]
             let v1: f32 = g.hist2[i + 1u64]
@@ -140,11 +140,15 @@ fn graph_paint(g: GraphState, mut c: ui.canvas.Ctx) -> ui.canvas.Ctx {
 // Full Task Manager graph: #191919 bg, 1px #757575 border, 10x20 grid,
 // filled area, solid primary curve + optional dashed secondary curve.
 pub fn draw_graph<Msg>(mut v: ui.View<Msg>, key: str, w: f32, h: f32, hist: [f32; 60], hist2: [f32; 60], has_dash: bool, grid_offset: i64, scale: f32) {
+    draw_graph_col(mut v, key, w, h, hist, hist2, has_dash, grid_offset, scale, 0u32, 0u32)
+}
+
+pub fn draw_graph_col<Msg>(mut v: ui.View<Msg>, key: str, w: f32, h: f32, hist: [f32; 60], hist2: [f32; 60], has_dash: bool, grid_offset: i64, scale: f32, stroke_rgb: u32, fill_rgb: u32) {
     let gw: f32 = if w < 8.0 { 8.0 } else { w }
     let gh: f32 = if h < 8.0 { 8.0 } else { h }
     let sc: f32 = if scale >= 0.5 && scale <= 4.0 { scale } else { 1.5 }
     let px1: f32 = 1.0 / sc
-    let gs = GraphState { w: gw, h: gh, mini: false, has_dash: has_dash, grid_offset: grid_offset, hist: hist, hist2: hist2, scale: sc, stroke_rgb: 0u32, fill_rgb: 0u32 }
+    let gs = GraphState { w: gw, h: gh, mini: false, has_dash: has_dash, grid_offset: grid_offset, hist: hist, hist2: hist2, scale: sc, stroke_rgb: stroke_rgb, fill_rgb: fill_rgb }
     v.stack(key, ui.Box {
         w: .Fixed { pt: gw }, h: .Fixed { pt: gh }, gap: 0.0,
         bg: c_graph_bg(), border_w: px1, border_color: c_graph_border(), clip: true,
@@ -230,6 +234,14 @@ pub fn draw_mem_comp_bar<Msg>(mut v: ui.View<Msg>, key: str, w: f32, h: f32, com
                     v.row("d0", ui.Box { w: .Fixed { pt: bpt }, h: .Fill, bg: col_b }, |mut v| {})
                 })
             }
+            let s2r: f32 = ((((f0 + f1 + f2) / norm) * wpx + 0.5).to_i64() - 1i64).to_f32()
+            let d2_x: f32 = (s2r - bpx) / sc
+            if f2 > 0.005 && s2r > s1 + bpx && s2r + bpx <= wpx - bpx {
+                v.row("d2w", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+                    if d2_x > 0.0 { v.spacer("sp2", .Fixed { pt: d2_x }, .Fixed { pt: 1.0 }) }
+                    v.row("d2", ui.Box { w: .Fixed { pt: bpt }, h: .Fill, bg: col_b }, |mut v| {})
+                })
+            }
             if f0 > 0.001 && has_mod && s1 >= bpx && s1 + bpx <= wpx - bpx {
                 v.row("d1w", ui.Box { w: .Fill, h: .Fill }, |mut v| {
                     if d1_x > 0.0 { v.spacer("sp", .Fixed { pt: d1_x }, .Fixed { pt: 1.0 }) }
@@ -293,7 +305,7 @@ pub fn draw_cpu_core_grid<Msg>(mut v: ui.View<Msg>, key: str, w: f32, h: f32, co
                                 hist[j] = cores[at]
                             }
                         }
-                        let gs = GraphState { w: cw, h: ch, mini: true, has_dash: false, grid_offset: 0i64, hist: hist, hist2: zero, scale: sc, stroke_rgb: 0u32, fill_rgb: 0u32 }
+                        let gs = GraphState { w: cw, h: ch, mini: true, has_dash: false, grid_offset: 0i64, hist: hist, hist2: zero, scale: sc, stroke_rgb: 0x39B8E3u32, fill_rgb: 0x162D38u32 }
                         v.stack("cc_${ci}", ui.Box {
                             w: .Fixed { pt: cw }, h: .Fixed { pt: ch }, gap: 0.0,
                             bg: rgb(0x292929u32), border_w: px1, border_color: c_graph_border(), clip: true,

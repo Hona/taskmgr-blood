@@ -958,11 +958,21 @@ priv fn ov_scrim_msg(s: App) -> Msg {
 
 priv fn ov_draw_modal(s: App, mut v: ui.View<Msg>) {
     let scrim_msg: Msg = ov_scrim_msg(s)
+    let is_run: bool = s.modal is ModalKind.RunNewTask
     let g0 = v.open_stack("ov_modal", ui.Box { w: .Fill, h: .Fill })
     v.style(ui.Style { overlay: true, blocks_input: true })
-    v.col("mv_scrim", ui.Box { w: .Fill, h: .Fill, bg: ov_c_scrim() }, |mut v| {})
+    if !is_run {
+        v.col("mv_scrim", ui.Box { w: .Fill, h: .Fill, bg: ov_c_scrim() }, |mut v| {})
+    }
     v.button_box("mv_scrim_hit", "", .Fill, .Fill, f_small(), scrim_msg)
     v.style(ui.Style { fill_color: .Some(ui.Color.clear()), border_w: 0.0, border_color: .Some(ui.Color.clear()) })
+    if is_run {
+        v.col("mv_run_pos", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 4.0, top: 0.0, right: 0.0, bottom: 0.0 }, align: .Start }, |mut v| {
+            ov_modal_run(s, mut v)
+        })
+        v.end(move g0)
+        return
+    }
     v.row("mv_vc", ui.Box { w: .Fill, h: .Fill, align: .Center }, |mut v| {
         v.spacer("mv_ml", .Fill, .Fixed { pt: 1.0 })
         v.col("mv_hc", ui.Box { w: .Hug, h: .Hug, align: .Center }, |mut v| {
@@ -987,67 +997,99 @@ priv fn ov_draw_modal(s: App, mut v: ui.View<Msg>) {
 
 // ---- Dialogs ----
 
-priv fn ov_modal_run(s: App, mut v: ui.View<Msg>) {
-    let w: f32 = 440.0
-    let body_h: f32 = 202.0
-    let total_h: f32 = body_h + OV_FOOT_H
-    let left: f32 = ov_dlg_left(s, w)
-    let top: f32 = ov_dlg_top(s, total_h)
-    let btn_y: f32 = top + body_h + 15.0
-    let browse_x: f32 = left + OV_FOOT_PADX
-    let cancel_x: f32 = left + w - OV_FOOT_PADX - OV_BTN_W
-    let ok_x: f32 = cancel_x - OV_BTN_GAP - OV_BTN_W
-    let hov_browse: bool = ov_btn_hov(s, browse_x, btn_y)
-    let hov_ok: bool = ov_btn_hov(s, ok_x, btn_y)
-    let hov_cancel: bool = ov_btn_hov(s, cancel_x, btn_y)
-    let ok_on: bool = s.run_field.value.len > 0u64
-    let pg = v.open_col("dlg_run", ui.Box { w: .Fixed { pt: w }, h: .Hug })
-    v.style(ov_dialog_style())
-    v.col("body", ui.Box {
-        w: .Fill,
-        h: .Fixed { pt: body_h },
-        pad: ui.Insets { left: 24.0, top: 20.0, right: 24.0, bottom: 18.0 },
-        gap: 12.0,
+priv fn ov_win32_btn(mut v: ui.View<Msg>, key: str, label: str, primary: bool, move msg: Msg) {
+    let _ = primary
+    let bdr: ui.Color = rgb(0xD4D4D4u32)
+    let bg: ui.Color = rgb(0xFBFBFBu32)
+    v.stack(key, ui.Box {
+        w: .Fixed { pt: 82.0 }, h: .Fixed { pt: 26.0 },
+        bg: bg, border_w: 1.0, border_color: bdr, radius: 3.0,
     }, |mut v| {
-        v.row("tr", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center }, |mut v| {
-            draw_txt(mut v, "title", "Create new task", f_modal_t(), c_text())
+        v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center }, |mut v| {
+            draw_txt_fill(mut v, "lb", label, ui.Font.aligned(12.0, ui.FACE_REGULAR, ui.TextAlign.Center), rgb(0x000000u32))
         })
-        v.col("sub", ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, gap: 0.0 }, |mut v| {
-            v.row("s1r", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, align: .Center }, |mut v| {
-                draw_txt_fill(mut v, "s1", "Type the name of a program, folder, document, or Internet", ov_f_sub(), c_text_muted())
-            })
-            v.row("s2r", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, align: .Center }, |mut v| {
-                draw_txt_fill(mut v, "s2", "resource, and Windows will open it for you.", ov_f_sub(), c_text_muted())
-            })
-        })
-        v.row("orow", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, gap: 10.0, align: .Center }, |mut v| {
-            draw_txt(mut v, "lbl", "Open:", ov_f_item(), c_text())
-            v.stack("run_wrap", ui.Box {
-                w: .Fill,
-                h: .Fixed { pt: 32.0 },
-                radius: 4.0,
-                bg: c_input_bg(),
-                border_w: 1.0,
-                border_color: ov_input_bdr(),
-                clip: true,
-            }, |mut v| {
-                v.col("rbot", ui.Box { w: .Fill, h: .Fill }, |mut v| {
-                    v.spacer("rbot_sp", .Fixed { pt: 1.0 }, .Fill)
-                    v.row("rbot_ln", ui.Box { w: .Fill, h: .Fixed { pt: 2.0 }, bg: c_search_focus() }, |mut v| {})
-                })
-                v.row("rin", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 9.0, top: 0.0, right: 9.0, bottom: 0.0 }, align: .Center }, |mut v| {
-                    v.field_in("run_in", "e.g. notepad, cmd, wt", .Fill, .Fixed { pt: 28.0 }, f_cmd(), s.run_field, on_run_task_change)
-                    v.style(ui.Style { fill_color: .Some(ui.Color.clear()), border_w: 0.0, border_color: .Some(ui.Color.clear()), ink_color: .Some(c_text()), caret_ink: .Some(c_text()) })
-                })
-            })
-        })
-        ov_check(mut v, "admin", "Create this task with administrative privileges.", s.run_admin, Msg.RunTaskToggleAdmin)
+        v.button_box("hit", "", .Fill, .Fill, f_small(), move msg)
+        v.style(ui.Style { fill_color: .Some(ui.Color.clear()), border_w: 0.0, border_color: .Some(ui.Color.clear()) })
     })
-    ov_footer(mut v, "foot", |mut v| {
-        ov_btn(mut v, "browse", "Browse...", false, true, hov_browse, Msg.RunTaskBrowse)
+}
+
+priv fn ov_modal_run(s: App, mut v: ui.View<Msg>) {
+    let w: f32 = 394.0
+    let pg = v.open_col("dlg_run", ui.Box {
+        w: .Fixed { pt: w }, h: .Hug,
+        bg: rgb(0xFFFFFFu32), radius: 6.0, clip: true,
+        border_w: 1.0, border_color: rgb(0xC8C8C8u32),
+        gap: 0.0,
+    })
+    // Win32 titlebar
+    v.row("tb", ui.Box {
+        w: .Fill, h: .Fixed { pt: 30.0 }, bg: rgb(0xFFFFFFu32),
+        pad: ui.Insets { left: 10.0, top: 0.0, right: 0.0, bottom: 0.0 },
+        gap: 8.0, align: .Center,
     }, |mut v| {
-        ov_btn(mut v, "ok", "OK", true, ok_on, hov_ok, Msg.RunTaskSubmit)
-        ov_btn(mut v, "cancel", "Cancel", false, true, hov_cancel, Msg.CloseModal)
+        draw_icon_img(mut v, "tic", 1i64, 15.0, s.icons)
+        draw_txt_fill(mut v, "ttl", "Create new task", ui.Font.sized(12.0, ui.FACE_REGULAR), rgb(0x202020u32))
+        v.stack("xb", ui.Box { w: .Fixed { pt: 38.0 }, h: .Fixed { pt: 30.0 } }, |mut v| {
+            v.col("xi", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0 }, align: .Center }, |mut v| {
+                draw_glyph(mut v, "xg", IC_CLOSE, 38.0, 10.0, rgb(0x202020u32))
+            })
+            v.button_box("xh", "", .Fill, .Fill, f_small(), Msg.CloseModal)
+            v.style(ui.Style { fill_color: .Some(ui.Color.clear()), border_w: 0.0, border_color: .Some(ui.Color.clear()) })
+        })
+    })
+    // White body
+    v.col("body", ui.Box {
+        w: .Fill, h: .Fixed { pt: 162.0 }, bg: rgb(0xFFFFFFu32),
+        pad: ui.Insets { left: 16.0, top: 14.0, right: 16.0, bottom: 14.0 },
+        gap: 14.0,
+    }, |mut v| {
+        v.row("info", ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, gap: 14.0, align: .Center }, |mut v| {
+            draw_icon_img(mut v, "bic", 1i64, 32.0, s.icons)
+            v.col("sub", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }, |mut v| {
+                draw_txt_fill(mut v, "s1", "Type the name of a program, folder, document, or", ui.Font.sized(12.0, ui.FACE_REGULAR), rgb(0x111111u32))
+                draw_txt_fill(mut v, "s2", "Internet resource, and Windows will open it for you.", ui.Font.sized(12.0, ui.FACE_REGULAR), rgb(0x111111u32))
+            })
+        })
+        v.row("orow", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, gap: 14.0, align: .Center }, |mut v| {
+            draw_txt(mut v, "lbl", "Open:", ui.Font.sized(12.0, ui.FACE_REGULAR), rgb(0x111111u32))
+            v.stack("run_wrap", ui.Box {
+                w: .Fill, h: .Fixed { pt: 24.0 },
+                bg: rgb(0xFFFFFFu32), border_w: 1.0, border_color: rgb(0xC8C8C8u32),
+                radius: 0.0, clip: true,
+            }, |mut v| {
+                v.row("rin", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 5.0, top: 0.0, right: 4.0, bottom: 0.0 }, align: .Center }, |mut v| {
+                    v.field_in("run_in", "", .Fill, .Fixed { pt: 20.0 }, ui.Font.sized(12.0, ui.FACE_REGULAR), s.run_field, on_run_task_change)
+                    v.style(ui.Style { fill_color: .Some(ui.Color.clear()), border_w: 0.0, border_color: .Some(ui.Color.clear()), ink_color: .Some(rgb(0x000000u32)), caret_ink: .Some(rgb(0x000000u32)) })
+                    draw_glyph(mut v, "cv", IC_CHEV_DOWN, 14.0, 9.0, rgb(0x555555u32))
+                })
+            })
+        })
+        v.stack("arow_s", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 } }, |mut v| {
+            v.row("arow", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 46.0, top: 0.0, right: 0.0, bottom: 0.0 }, gap: 7.0, align: .Center }, |mut v| {
+                v.stack("achk", ui.Box {
+                    w: .Fixed { pt: 13.0 }, h: .Fixed { pt: 13.0 },
+                    bg: rgb(0xFFFFFFu32), border_w: 1.0, border_color: rgb(0x767676u32), align: .Center,
+                }, |mut v| {
+                    if s.run_admin {
+                        draw_glyph(mut v, "ck", IC_CHECK, 13.0, 9.0, rgb(0x000000u32))
+                    }
+                })
+                draw_txt(mut v, "alb", "Create this task with administrative privileges.", ui.Font.sized(12.0, ui.FACE_REGULAR), rgb(0x111111u32))
+            })
+            v.button_box("ahit", "", .Fill, .Fill, f_small(), Msg.RunTaskToggleAdmin)
+            v.style(ui.Style { fill_color: .Some(ui.Color.clear()), border_w: 0.0, border_color: .Some(ui.Color.clear()) })
+        })
+    })
+    // Classic #F0F0F0 button bar
+    v.row("foot", ui.Box {
+        w: .Fill, h: .Fixed { pt: 52.0 }, bg: rgb(0xF3F3F3u32),
+        pad: ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: 0.0 },
+        gap: 8.0, align: .Center,
+    }, |mut v| {
+        v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+        ov_win32_btn(mut v, "ok", "OK", true, Msg.RunTaskSubmit)
+        ov_win32_btn(mut v, "cancel", "Cancel", false, Msg.CloseModal)
+        ov_win32_btn(mut v, "browse", "Browse...", false, Msg.RunTaskBrowse)
     })
     v.end(move pg)
 }

@@ -1291,7 +1291,7 @@ priv fn apply_scroll(mut s: App, dy: f32) {
         }
         Tab.Settings => {
             s.settings_scroll = clamp0(s.settings_scroll + dy * 40.0)
-            if s.settings_scroll > 400.0 { s.settings_scroll = 400.0 }
+            if s.settings_scroll > 1200.0 { s.settings_scroll = 1200.0 }
         }
     }
 }
@@ -1350,7 +1350,7 @@ priv fn apply_scroll_frac(mut s: App, tab_id: i64, frac: f32) {
     } else if tab_id == 1i64 {
         s.perf_side_scroll = f * perf_side_max_scroll(s)
     } else if tab_id == 7i64 {
-        s.settings_scroll = f * 400.0
+        s.settings_scroll = f * 1200.0
     }
 }
 
@@ -2689,9 +2689,8 @@ priv fn refresh_perf(mut s: App, force_static: bool) needs { TmHost } {
     if force_static || s.snap.cpu_brand.len == 0u64 {
         s.snap.cpu_brand = c_str(9u32, 0u32, 0u32)
     }
-    if force_static || s.snap.mem_hdr_right.len == 0u64 {
-        s.snap.mem_hdr_right = c_str(10u32, 0u32, 0u32)
-    }
+    let mhr: str = c_str(10u32, 0u32, 0u32)
+    if mhr.len > 0u64 { s.snap.mem_hdr_right = mhr }
     if force_static || s.snap.mem_top_scale.len == 0u64 {
         s.snap.mem_top_scale = c_str(11u32, 0u32, 0u32)
     }
@@ -3061,7 +3060,7 @@ priv fn sync_icons(mut sh: ui.Window, mut s: App, mut revs: Vec<u32>) -> u32 nee
     let changed: bool = false
     let done: u32 = 0u32
     let slot: u32 = 1u32
-    while slot < 200u32 && done < 16u32 {
+    while slot < 200u32 && done < 64u32 {
         let rev_now: u32 = TmHost.get_i64(119u32, slot, 0u32).to_u32()
         if rev_now != revs[slot.to_u64()] {
             let rgba: [u8; 2304] = [0u8; 2304]

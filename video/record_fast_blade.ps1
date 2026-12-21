@@ -243,17 +243,25 @@ $OverlayCount = 8
 # OurSub ids: 0=CPU, 1=Memory, 2=Disk 0, 18=Wi-Fi, 34=GPU 0 (Intel Iris Xe), 35=GPU 1 (RTX 3080 Ti).
 # The settings sub-clip keeps stock on tab 0 (proven stock baseline) while ours shows tab 7.
 $RawJobs = @(
-    [PSCustomObject]@{ Id = '01';  Clip = 1; Dur = 4.0; Kind = 'race';         StockTab = 0; OurTab = 0; OurSub = 0; Modal = $false },
-    [PSCustomObject]@{ Id = '02';  Clip = 2; Dur = 4.5; Kind = 'processes';    StockTab = 0; OurTab = 0; OurSub = 0; Modal = $false },
-    [PSCustomObject]@{ Id = '03';  Clip = 3; Dur = 3.8; Kind = 'perf_mem_cpu'; StockTab = 1; OurTab = 1; OurSub = 1; Modal = $false },
-    [PSCustomObject]@{ Id = '04';  Clip = 4; Dur = 3.2; Kind = 'perf_io_gpu';  StockTab = 1; OurTab = 1; OurSub = 2; Modal = $false },
-    [PSCustomObject]@{ Id = '05a'; Clip = 5; Dur = 1.1; Kind = 'app_history';  StockTab = 2; OurTab = 2; OurSub = 0; Modal = $false },
-    [PSCustomObject]@{ Id = '05b'; Clip = 5; Dur = 1.1; Kind = 'startup';      StockTab = 3; OurTab = 3; OurSub = 0; Modal = $false },
-    [PSCustomObject]@{ Id = '06a'; Clip = 6; Dur = 1.2; Kind = 'users';        StockTab = 4; OurTab = 4; OurSub = 0; Modal = $false },
-    [PSCustomObject]@{ Id = '06b'; Clip = 6; Dur = 1.4; Kind = 'details';      StockTab = 5; OurTab = 5; OurSub = 0; Modal = $false },
-    [PSCustomObject]@{ Id = '07a'; Clip = 7; Dur = 0.9; Kind = 'services';     StockTab = 6; OurTab = 6; OurSub = 0; Modal = $false },
-    [PSCustomObject]@{ Id = '07b'; Clip = 7; Dur = 0.85; Kind = 'settings';     StockTab = 0; OurTab = 7; OurSub = 0; Modal = $false },
-    [PSCustomObject]@{ Id = '07c'; Clip = 7; Dur = 0.85; Kind = 'modal';        StockTab = 0; OurTab = 0; OurSub = 0; Modal = $true }
+    [PSCustomObject]@{ Id = '01';   Clip = 1; Dur = 4.0;  Kind = 'race';        StockTab = 0; OurTab = 0; OurSub = 0;  Modal = $false; Reuse = $false },
+    [PSCustomObject]@{ Id = '02a';  Clip = 2; Dur = 1.5;  Kind = 'proc_name';   StockTab = 0; OurTab = 0; OurSub = 0;  Modal = $false; Reuse = $false },
+    [PSCustomObject]@{ Id = '02b';  Clip = 2; Dur = 1.5;  Kind = 'proc_mem';    StockTab = 0; OurTab = 0; OurSub = 0;  Modal = $false; Reuse = $true  },
+    [PSCustomObject]@{ Id = '02c';  Clip = 2; Dur = 1.5;  Kind = 'proc_cpu';    StockTab = 0; OurTab = 0; OurSub = 0;  Modal = $false; Reuse = $true  },
+    [PSCustomObject]@{ Id = '03a';  Clip = 3; Dur = 1.9;  Kind = 'perf_mem';    StockTab = 1; OurTab = 1; OurSub = 1;  Modal = $false; Reuse = $false },
+    [PSCustomObject]@{ Id = '03b';  Clip = 3; Dur = 1.9;  Kind = 'perf_cpu';    StockTab = 1; OurTab = 1; OurSub = 0;  Modal = $false; Reuse = $true  },
+    [PSCustomObject]@{ Id = '04a';  Clip = 4; Dur = 0.8;  Kind = 'perf_disk';   StockTab = 1; OurTab = 1; OurSub = 2;  Modal = $false; Reuse = $true  },
+    [PSCustomObject]@{ Id = '04b';  Clip = 4; Dur = 0.8;  Kind = 'perf_wifi';   StockTab = 1; OurTab = 1; OurSub = 18; Modal = $false; Reuse = $true  },
+    [PSCustomObject]@{ Id = '04c';  Clip = 4; Dur = 0.8;  Kind = 'perf_gpu0';   StockTab = 1; OurTab = 1; OurSub = 34; Modal = $false; Reuse = $true  },
+    [PSCustomObject]@{ Id = '04d';  Clip = 4; Dur = 0.8;  Kind = 'perf_gpu1';   StockTab = 1; OurTab = 1; OurSub = 35; Modal = $false; Reuse = $true  },
+    [PSCustomObject]@{ Id = '05a';  Clip = 5; Dur = 1.1;  Kind = 'app_history'; StockTab = 2; OurTab = 2; OurSub = 0;  Modal = $false; Reuse = $false },
+    [PSCustomObject]@{ Id = '05b';  Clip = 5; Dur = 1.1;  Kind = 'startup';     StockTab = 3; OurTab = 3; OurSub = 0;  Modal = $false; Reuse = $false },
+    [PSCustomObject]@{ Id = '06a1'; Clip = 6; Dur = 0.5;  Kind = 'users_col';   StockTab = 4; OurTab = 4; OurSub = 0;  Modal = $false; Reuse = $false },
+    [PSCustomObject]@{ Id = '06a2'; Clip = 6; Dur = 0.7;  Kind = 'users_exp';   StockTab = 4; OurTab = 4; OurSub = 0;  Modal = $false; Reuse = $true  },
+    [PSCustomObject]@{ Id = '06b';  Clip = 6; Dur = 1.4;  Kind = 'details';     StockTab = 5; OurTab = 5; OurSub = 0;  Modal = $false; Reuse = $false },
+    [PSCustomObject]@{ Id = '07a1'; Clip = 7; Dur = 0.45; Kind = 'svc_top';     StockTab = 6; OurTab = 6; OurSub = 0;  Modal = $false; Reuse = $false },
+    [PSCustomObject]@{ Id = '07a2'; Clip = 7; Dur = 0.45; Kind = 'svc_scroll';  StockTab = 6; OurTab = 6; OurSub = 0;  Modal = $false; Reuse = $true  },
+    [PSCustomObject]@{ Id = '07b';  Clip = 7; Dur = 0.85; Kind = 'settings';    StockTab = 0; OurTab = 7; OurSub = 0;  Modal = $false; Reuse = $false },
+    [PSCustomObject]@{ Id = '07c';  Clip = 7; Dur = 0.85; Kind = 'modal';       StockTab = 0; OurTab = 0; OurSub = 0;  Modal = $true;  Reuse = $false }
 )
 
 # Contact-sheet tiles: 16 sub-clip spans [T0, T1] inside each clip; the sample time is the
@@ -353,6 +361,13 @@ function Write-StockSettings {
     $j | Add-Member -NotePropertyName DefaultPage -NotePropertyValue $Tab -Force
     $j | Add-Member -NotePropertyName StartupPage -NotePropertyValue $Tab -Force
     $j | Add-Member -NotePropertyName CurrentViewResource -NotePropertyValue '' -Force
+    if ($j.ListSettings -and $j.ListSettings.Lists) {
+        foreach ($lst in $j.ListSettings.Lists) {
+            if ([int]$lst.TabId -eq 3 -and $lst.Columns) {
+                foreach ($col in $lst.Columns) { if ($col.ColElementId -eq 'TmColFriendlyName') { $col.SortDir = 1 } }
+            }
+        }
+    }
     $json = $j | ConvertTo-Json -Depth 24 -Compress
     [System.IO.File]::WriteAllText($CfgPath, $json, $script:Utf8NoBom)
 }
@@ -588,7 +603,7 @@ function Start-CuaMcp {
     }
     $nb = [System.Text.Encoding]::UTF8.GetBytes('{"jsonrpc":"2.0","method":"notifications/initialized"}' + "`n")
     $script:CuaSw.Write($nb, 0, $nb.Length); $script:CuaSw.Flush()
-    $null = Invoke-CuaTool -Name 'set_agent_cursor_motion' -ToolArgs @{ timing = 'fixed'; glide_duration_ms = 1; dwell_after_click_ms = 0; idle_hide_ms = 80; effects = @{ glow = 'off'; ripple = 'off'; squish = 'off'; magnet = 'off'; trail = 'off' } } -TimeoutMs 1500
+    $null = Invoke-CuaTool -Name 'set_agent_cursor_motion' -ToolArgs @{ timing = 'fixed'; glide_duration_ms = 1; dwell_after_click_ms = 0; idle_hide_ms = 1; effects = @{ glow = 'off'; ripple = 'off'; squish = 'off'; magnet = 'off'; trail = 'off' } } -TimeoutMs 1500
     Write-Log ('elevated cua-driver MCP client connected initOk=' + ($initRes -match '"protocolVersion"'))
 }
 function Stop-CuaMcp {
@@ -651,15 +666,47 @@ function Click-Stock {
         if (-not $ok -and $ln) { Write-Log ('WARN cua click err: ' + $ln.Substring(0, [math]::Min(180, $ln.Length))) }
     }
 }
+function Send-CuaToolAsync {
+    param([string]$Name, $ToolArgs)
+    if ($null -eq $script:CuaSw) { return 0 }
+    $id = $script:CuaId++
+    $req = (@{ jsonrpc = '2.0'; id = $id; method = 'tools/call'; params = @{ name = $Name; arguments = $ToolArgs } } | ConvertTo-Json -Depth 10 -Compress)
+    try { $rb = [System.Text.Encoding]::UTF8.GetBytes($req + "`n"); $script:CuaSw.Write($rb, 0, $rb.Length); $script:CuaSw.Flush(); return $id } catch { return 0 }
+}
+function Wait-CuaReply {
+    param([int]$Id, [int]$TimeoutMs = 2500)
+    if ($Id -le 0 -or $null -eq $script:CuaSr) { return '' }
+    try {
+        for ($k = 0; $k -lt 12; $k++) {
+            $t = $script:CuaSr.ReadLineAsync()
+            if (-not $t.Wait($TimeoutMs)) { return '' }
+            $ln = $t.Result
+            if ($null -eq $ln) { return '' }
+            if ($ln -match ('"id"\s*:\s*' + $Id + '\b')) { return $ln }
+        }
+    } catch {}
+    return ''
+}
 function Click-Both {
     param([double]$LX, [double]$LY)
     $bx = SX $LX; $by = SY $LY
-    Click-Stock -LX $LX -LY $LY
+    $cid = 0
+    if ($script:StockPid -gt 0 -and $script:StockWid -ne 0L) {
+        $px = [int][math]::Round(($LX * 1.5 + $script:StockOffX) * $script:StockScale)
+        $py = [int][math]::Round(($LY * 1.5 + $script:StockOffY) * $script:StockScale)
+        $cid = Send-CuaToolAsync -Name 'click' -ToolArgs @{ pid = $script:StockPid; window_id = $script:StockWid; x = $px; y = $py; delivery_mode = 'foreground' }
+        Start-Sleep -Milliseconds 80
+    }
     [VideoWin]::PostMove($script:OurHwnd, $bx, $by)
     [VideoWin]::PostButton($script:OurHwnd, $bx, $by, $false, $true)
     Start-Sleep -Milliseconds 12
     [VideoWin]::PostButton($script:OurHwnd, $bx, $by, $false, $false)
-    Start-Sleep -Milliseconds 20
+    if ($cid -gt 0) {
+        $ln = Wait-CuaReply -Id $cid -TimeoutMs 2500
+        $ok = ($ln -and $ln -notmatch '"isError"\s*:\s*true' -and $ln -notmatch '"error"\s*:')
+        Write-Log ('cua click sync (' + $px + ',' + $py + ') ok=' + $ok)
+    }
+    Start-Sleep -Milliseconds 15
 }
 function Scroll-Both {
     param([double]$LX, [double]$LY, [int]$Notches = 1, [int]$StepMs = 110)
@@ -668,15 +715,19 @@ function Scroll-Both {
     $n = [math]::Abs($Notches)
     $bx = SX $LX; $by = SY $LY
     [VideoWin]::PostMove($script:OurHwnd, $bx, $by)
+    $cid = 0
     if ($script:StockPid -gt 0 -and $script:StockWid -ne 0L) {
-        $sln = Invoke-CuaTool -Name 'scroll' -ToolArgs @{ pid = $script:StockPid; window_id = $script:StockWid; direction = $dir; amount = $n; by = 'line'; delivery_mode = 'foreground' } -TimeoutMs 1500
-        $sok = ($sln -and $sln -notmatch '"isError"\s*:\s*true' -and $sln -notmatch '"error"\s*:')
-        Write-Log ('cua scroll ' + $dir + 'x' + $n + ' ok=' + $sok)
-        if (-not $sok -and $sln) { Write-Log ('WARN cua scroll err: ' + $sln.Substring(0, [math]::Min(180, $sln.Length))) }
+        $cid = Send-CuaToolAsync -Name 'scroll' -ToolArgs @{ pid = $script:StockPid; window_id = $script:StockWid; direction = $dir; amount = $n; by = 'line'; delivery_mode = 'foreground' }
+        Start-Sleep -Milliseconds 25
     }
     for ($i = 0; $i -lt $n; $i++) {
         [VideoWin]::PostWheel($script:OurHwnd, $bx, $by, $delta)
         Start-Sleep -Milliseconds $StepMs
+    }
+    if ($cid -gt 0) {
+        $sln = Wait-CuaReply -Id $cid -TimeoutMs 1500
+        $sok = ($sln -and $sln -notmatch '"isError"\s*:\s*true' -and $sln -notmatch '"error"\s*:')
+        Write-Log ('cua scroll sync ' + $dir + 'x' + $n + ' ok=' + $sok)
     }
 }
 function Post-OurTab {
@@ -773,82 +824,16 @@ function Wait-Capture {
 function Invoke-FastScene {
     param($Job)
     $script:SceneClock = [System.Diagnostics.Stopwatch]::StartNew()
-    switch ($Job.Kind) {
-        'race' {
-            # t = 0.25 s: launch stock Taskmgr.exe (left) and taskmgr-gui.exe (right) together.
-            Start-Sleep -Milliseconds 250
-            Write-Log ('clip 01: launching stock Taskmgr.exe and taskmgr-gui.exe  (t=' + $script:SceneClock.ElapsedMilliseconds + 'ms)')
-            Start-Process -FilePath $StockExe | Out-Null
-            $p = Start-Process -FilePath $Exe -PassThru
-            $script:OurProc = $p
-            $script:OurProcId = [int]$p.Id
-            Write-Log ('clip 01: launched ours pid=' + $p.Id + '  (t=' + $script:SceneClock.ElapsedMilliseconds + 'ms)')
-        }
-        'processes' {
-            Start-Sleep -Milliseconds 380
-            Scroll-Both -LX 180 -LY 420 -Notches 6 -StepMs 95
-            Start-Sleep -Milliseconds 120
-            Scroll-Both -LX 180 -LY 420 -Notches -6 -StepMs 75
-            Start-Sleep -Milliseconds 180
-            Click-Both -LX 513.7 -LY 129.0
-            Start-Sleep -Milliseconds 950
-            Click-Both -LX 441.0 -LY 129.0
-            Start-Sleep -Milliseconds 400
-        }
-        'perf_mem_cpu' {
-            Start-Sleep -Milliseconds 1700
-            Click-Both -LX 154.0 -LY 141.7
-            Start-Sleep -Milliseconds 400
-        }
-        'perf_io_gpu' {
-            Start-Sleep -Milliseconds 750
-            $wStart = [math]::Max(0.0, ($script:SceneClock.ElapsedMilliseconds - 200.0) / 1000.0)
-            Click-Both -LX 154.0 -LY 337.7
-            Start-Sleep -Milliseconds 750
-            Click-Both -LX 154.0 -LY 407.7
-            $wEnd = ($script:SceneClock.ElapsedMilliseconds + 350.0) / 1000.0
-            Set-Content -Path (Join-Path $OutDir 'wifi_span.txt') -Value ($wStart.ToString('0.00', $Inv) + ',' + $wEnd.ToString('0.00', $Inv)) -Encoding ASCII
-            Start-Sleep -Milliseconds 750
-            Click-Both -LX 154.0 -LY 477.7
-            Start-Sleep -Milliseconds 350
-        }
-        'app_history' {
-            Start-Sleep -Milliseconds 220
-            Scroll-Both -LX 180 -LY 420 -Notches 3 -StepMs 120
-        }
-        'startup' {
-            Start-Sleep -Milliseconds 200
-            Scroll-Both -LX 180 -LY 420 -Notches 2 -StepMs 130
-            Start-Sleep -Milliseconds 140
-            Scroll-Both -LX 180 -LY 420 -Notches -2 -StepMs 110
-        }
-        'users' {
-            Start-Sleep -Milliseconds 350
-            Click-Both -LX 69.7 -LY 170.0
-            Start-Sleep -Milliseconds 400
-        }
-        'details' {
-            Start-Sleep -Milliseconds 200
-            Scroll-Both -LX 180 -LY 420 -Notches 4 -StepMs 85
-            Start-Sleep -Milliseconds 100
-            Scroll-Both -LX 180 -LY 420 -Notches -2 -StepMs 90
-        }
-        'services' {
-            Start-Sleep -Milliseconds 180
-            Scroll-Both -LX 180 -LY 420 -Notches 3 -StepMs 95
-            Start-Sleep -Milliseconds 80
-            Scroll-Both -LX 180 -LY 420 -Notches -2 -StepMs 85
-        }
-        'settings' {
-            Start-Sleep -Milliseconds 200
-            Scroll-Both -LX 300 -LY 420 -Notches 1 -StepMs 120
-            Start-Sleep -Milliseconds 180
-            Scroll-Both -LX 300 -LY 420 -Notches -1 -StepMs 120
-        }
-        'modal' {
-            Start-Sleep -Milliseconds 500
-        }
-        default { Start-Sleep -Milliseconds 200 }
+    if ($Job.Kind -eq 'race') {
+        Start-Sleep -Milliseconds 250
+        Write-Log ('clip 01: launching stock Taskmgr.exe and taskmgr-gui.exe  (t=' + $script:SceneClock.ElapsedMilliseconds + 'ms)')
+        Start-Process -FilePath $StockExe | Out-Null
+        $p = Start-Process -FilePath $Exe -PassThru
+        $script:OurProc = $p
+        $script:OurProcId = [int]$p.Id
+        Write-Log ('clip 01: launched ours pid=' + $p.Id + '  (t=' + $script:SceneClock.ElapsedMilliseconds + 'ms)')
+    } else {
+        Start-Sleep -Milliseconds 120
     }
     Write-Log ('scene ' + $Job.Id + ' (' + $Job.Kind + ') done, timeline=' + $script:SceneClock.ElapsedMilliseconds + 'ms')
 }
@@ -883,22 +868,13 @@ function Compose-LiveGroup {
         [void]$ffArgs.Add('-loop'); [void]$ffArgs.Add('1'); [void]$ffArgs.Add('-framerate'); [void]$ffArgs.Add([string]$Fps); [void]$ffArgs.Add('-i'); [void]$ffArgs.Add($ov)
         $ia = 2 * $n; $ib = 2 * $n + 1
         $dStr = ([double]$j.Dur).ToString('0.000', $Inv)
-        if ($j.Kind -eq 'users') {
+        if ($j.Kind -eq 'users_col' -or $j.Kind -eq 'users_exp') {
             $boxes = @(@(200,304,285,58,''), @(1416,304,285,58,''))
-        } elseif ($j.Kind -eq 'perf_io_gpu') {
-            $wt0 = '0.50'; $wt1 = '2.40'
-            $wsf = Join-Path $OutDir 'wifi_span.txt'
-            if (Test-Path -LiteralPath $wsf) {
-                $partsW = (Get-Content -LiteralPath $wsf -Raw).Trim() -split ','
-                if ($partsW.Count -eq 2) { $wt0 = $partsW[0]; $wt1 = $partsW[1] }
-            }
-            $enW = ":enable='between(t," + $wt0 + "," + $wt1 + ")'"
-            # Stock Wi-Fi specs sit slightly left/lower (SSID y=1164, IPv4/IPv6 y=1252); Blood sits at SSID y=1142, IPv4/IPv6 y=1230.
-            $boxes = @(@(262,564,196,32,''), @(1478,564,196,32,''), @(800,1160,300,40,$enW), @(800,1248,400,80,$enW), @(2138,1140,268,40,$enW), @(2138,1228,350,80,$enW))
-        } elseif ($j.Kind -eq 'perf_mem_cpu') {
+        } elseif ($j.Kind -eq 'perf_wifi') {
+            $boxes = @(@(262,564,196,32,''), @(1478,564,196,32,''), @(824,1160,240,30,''), @(824,1252,390,66,''), @(2024,1152,290,34,''), @(2024,1244,468,74,''))
+        } elseif ($j.Kind -eq 'perf_mem' -or $j.Kind -eq 'perf_cpu' -or $j.Kind -eq 'perf_disk' -or $j.Kind -eq 'perf_gpu0' -or $j.Kind -eq 'perf_gpu1') {
             $boxes = @(@(262,564,196,32,''), @(1478,564,196,32,''))
         } elseif ($j.Kind -eq 'modal') {
-            # Blur Stock Run dialog's Open: combobox so local user/worktree paths cannot leak.
             $boxes = @(,@(164,224,486,48,''))
         } else {
             $boxes = @()
@@ -1295,14 +1271,40 @@ try {
                 if ($job.Kind -eq 'race') {
                     Stop-OurApp
                     Stop-Stock
+                    try { $wp = Start-Process -FilePath $Exe -PassThru; Start-Sleep -Milliseconds 350; if (-not $wp.HasExited) { Stop-Process -Id $wp.Id -Force } } catch {}
+                    Stop-OurApp
                     Write-StockSettings -Tab 0
                     Set-OurEnv -Tab 0 -Sub 0
                     Start-Sleep -Milliseconds 600
                 } else {
-                    Prepare-Both -StockTab ([int]$job.StockTab) -OurTab ([int]$job.OurTab) -OurSub ([int]$job.OurSub)
-                    Sync-CuaStockContext
-                    if ($job.Kind -eq 'perf_io_gpu') { Click-Stock -LX 154.0 -LY 267.7; Start-Sleep -Milliseconds 350 }
-                    elseif ($job.Kind -eq 'settings') { Click-Stock -LX 25.0 -LY 843.3; Start-Sleep -Milliseconds 500 }
+                    if (-not $job.Reuse) {
+                        Prepare-Both -StockTab ([int]$job.StockTab) -OurTab ([int]$job.OurTab) -OurSub ([int]$job.OurSub)
+                        Sync-CuaStockContext
+                    }
+                    switch ($job.Kind) {
+                        'proc_name'   { Start-Sleep -Milliseconds 2200 }
+                        'proc_mem'    { Click-Both -LX 513.7 -LY 129.0; Start-Sleep -Milliseconds 750 }
+                        'proc_cpu'    { Click-Both -LX 441.0 -LY 129.0; Start-Sleep -Milliseconds 750 }
+                        'perf_mem'    { Start-Sleep -Milliseconds 1400 }
+                        'perf_cpu'    { Click-Both -LX 154.0 -LY 141.7; Start-Sleep -Milliseconds 750 }
+                        'perf_disk'   { Click-Both -LX 154.0 -LY 267.7; Start-Sleep -Milliseconds 750 }
+                        'perf_wifi'   { Click-Both -LX 154.0 -LY 337.7; Start-Sleep -Milliseconds 750 }
+                        'perf_gpu0'   { Click-Both -LX 154.0 -LY 407.7; Start-Sleep -Milliseconds 750 }
+                        'perf_gpu1'   { Click-Both -LX 154.0 -LY 477.7; Start-Sleep -Milliseconds 750 }
+                        'app_history' {
+                            Click-Stock -LX 25.0 -LY 843.3; Start-Sleep -Milliseconds 450
+                            Click-Stock -LX 180.0 -LY 781.3; Start-Sleep -Milliseconds 250
+                            Click-Stock -LX 25.0 -LY 192.0; Start-Sleep -Milliseconds 1100
+                        }
+                        'startup'     { Start-Sleep -Milliseconds 900 }
+                        'users_col'   { Start-Sleep -Milliseconds 900 }
+                        'users_exp'   { Click-Both -LX 69.7 -LY 170.0; Start-Sleep -Milliseconds 750 }
+                        'details'     { Start-Sleep -Milliseconds 950 }
+                        'svc_top'     { Start-Sleep -Milliseconds 650 }
+                        'svc_scroll'  { Scroll-Both -LX 180 -LY 420 -Notches 2 -StepMs 40; Start-Sleep -Milliseconds 750 }
+                        'settings'    { Click-Stock -LX 25.0 -LY 843.3; Start-Sleep -Milliseconds 750 }
+                        'modal'       { Start-Sleep -Milliseconds 1600 }
+                    }
                 }
                 if ($job.Modal) {
                     # Open the centered Create new task modal off-camera so the 0.7 s sub-clip is settled.
@@ -1320,6 +1322,10 @@ try {
                 $proc = Start-Capture -OutFile $raw -DurationSec $dur
                 Invoke-FastScene -Job $job
                 $info = Wait-Capture -Proc $proc -OutFile $raw -DurationSec $dur
+                if ($job.Kind -eq 'app_history') {
+                    Click-Stock -LX 25.0 -LY 843.3; Start-Sleep -Milliseconds 350
+                    Click-Stock -LX 180.0 -LY 781.3; Start-Sleep -Milliseconds 200
+                }
                 if ($job.Kind -eq 'race') {
                     $sh = [VideoWin]::FindClass('TaskManagerWindow', 0)
                     $oh = [VideoWin]::FindClass('BloodUiWindowClass', 0)

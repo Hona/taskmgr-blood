@@ -362,7 +362,7 @@ priv fn tbl_text_cell<Msg>(mut v: ui.View<Msg>, key: str, text: str, w: f32, rig
 // Right-aligned numeric heat-tinted cell with right-hand 2 px divider.
 priv fn tbl_heat_cell<Msg>(mut v: ui.View<Msg>, key: str, text: str, w: f32, bg: ui.Color, col: ui.Color, vlc: ui.Color) {
     v.row(key, ui.Box { w: .Fixed { pt: w }, h: .Fill, clip: true }, |mut v| {
-        v.row("c", ui.Box { w: .Fill, h: .Fill, bg: bg, pad: ui.Insets { left: 6.0, top: 0.0, right: 6.0, bottom: 0.0 }, align: .Center, clip: true }, |mut v| {
+        v.row("c", ui.Box { w: .Fill, h: .Fill, bg: bg, pad: ui.Insets { left: 2.0, top: 0.0, right: 6.0, bottom: 0.0 }, align: .Center, clip: true }, |mut v| {
             draw_txt_fill(mut v, "t", text, f_cell_r(), col)
         })
         v.row("vl", ui.Box { w: .Fixed { pt: TBL_VL_2PX }, h: .Fill, bg: vlc }, |mut v| {})
@@ -719,7 +719,28 @@ priv fn tbl_user_row(s: App, mut v: ui.View<Msg>, i: u64, abs_u32: u32, row: Use
                     }
                     v.row("d0", ui.Box { w: .Fixed { pt: TBL_VL_2PX }, h: .Fill, bg: vl }, |mut v| {})
                 } else if col == 1u32 {
-                    tbl_text_cell(mut v, "dc_${col}", row.status, w, false, 6.0, 6.0, c_text_soft(), vl)
+                    if row.status == "Efficiency mode" {
+                        v.row("dc_${col}", ui.Box { w: .Fixed { pt: w }, h: .Fill, clip: true }, |mut v| {
+                            v.row("c", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 6.0, top: 0.0, right: 10.0, bottom: 0.0 }, gap: 6.0, align: .Center, clip: true }, |mut v| {
+                                draw_txt_fill(mut v, "ss", "Efficiency ...", f_small(), c_text_soft())
+                                draw_glyph(mut v, "lf", IC_LEAF, 16.0, 16.0, c_eff_leaf())
+                            })
+                            v.row("vl", ui.Box { w: .Fixed { pt: TBL_VL_2PX }, h: .Fill, bg: vl }, |mut v| {})
+                        })
+                    } else if row.status == "Suspended" {
+                        v.row("dc_${col}", ui.Box { w: .Fixed { pt: w }, h: .Fill, clip: true }, |mut v| {
+                            v.row("c", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 6.0, top: 0.0, right: 10.0, bottom: 0.0 }, gap: 6.0, align: .Center, clip: true }, |mut v| {
+                                draw_txt_fill(mut v, "ss", "Suspended", f_small(), c_text_soft())
+                                v.row("sp", ui.Box { w: .Fixed { pt: 14.6667 }, h: .Fixed { pt: 14.6667 }, radius: 7.3333, border_w: 1.3333, border_color: rgb(0xE5DF4Fu32), align: .Center, pad: ui.Insets.xy(4.3333, 0.0), gap: 2.0 }, |mut v| {
+                                    v.row("b0", ui.Box { w: .Fixed { pt: 1.3333 }, h: .Fixed { pt: 6.6667 }, bg: rgb(0xE5DF4Fu32) }, |mut v| {})
+                                    v.row("b1", ui.Box { w: .Fixed { pt: 1.3333 }, h: .Fixed { pt: 6.6667 }, bg: rgb(0xE5DF4Fu32) }, |mut v| {})
+                                })
+                            })
+                            v.row("vl", ui.Box { w: .Fixed { pt: TBL_VL_2PX }, h: .Fill, bg: vl }, |mut v| {})
+                        })
+                    } else {
+                        tbl_text_cell(mut v, "dc_${col}", row.status, w, false, 6.0, 6.0, c_text_soft(), vl)
+                    }
                 } else if col == 2u32 {
                     tbl_heat_cell(mut v, "dc_${col}", row.cpu, w, cpu_bg, c_text(), hvl)
                 } else if col == 3u32 {
@@ -1004,7 +1025,9 @@ priv fn tbl_svc_name_cell<Msg>(mut v: ui.View<Msg>, key: str, icons: Vec<ui.Imag
     let ws: ui.Sizing = if wfill { ui.Sizing.Fill } else { ui.Sizing.Fixed { pt: w } }
     v.row(key, ui.Box { w: ws, h: .Fill, clip: true }, |mut v| {
         v.row("c", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 5.3333, top: 0.0, right: 4.0, bottom: 0.0 }, gap: 4.0, align: .Center, clip: true }, |mut v| {
-            draw_icon_img(mut v, "ic", 199i64, 10.6667, icons)
+            v.row("icw", ui.Box { w: .Fixed { pt: 10.6667 }, h: .Fill, pad: ui.Insets { left: 0.0, top: 0.6667, right: 0.0, bottom: 0.0 }, align: .Center }, |mut v| {
+                draw_icon_img(mut v, "ic", 199i64, 10.6667, icons)
+            })
             v.row("nmw", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 0.0, top: 3.3333, right: 0.0, bottom: 0.0 }, align: .Center, clip: true }, |mut v| {
                 draw_txt_fill(mut v, "nm", text, tbl_f_svc(), c_text())
             })

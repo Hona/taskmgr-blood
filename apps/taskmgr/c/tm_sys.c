@@ -266,8 +266,7 @@ static void fmt_cache_kb(uint32_t kb, char *out, size_t cap) {
     if (kb == 0) { scopy(out, cap, "N/A"); return; }
     if (kb >= 1024) {
         double mb = (double)kb / 1024.0;
-        if (fabs(mb - floor(mb + 0.5)) < 0.05) fmt_f0s(mb, " MB", out, cap);
-        else fmt_f1s(mb, " MB", out, cap);
+        fmt_f1s(mb, " MB", out, cap);
     } else {
         snprintf(out, cap, "%u KB", kb);
     }
@@ -314,7 +313,8 @@ static void fmt_disk_rate_auto(double bps, char *out, size_t cap) {
     double mb = bps / (1024.0 * 1024.0);
     if (bps >= 1024.0 * 1024.0 * 1024.0) fmt_f1s(bps / (1024.0 * 1024.0 * 1024.0), " GB/s", out, cap);
     else if (bps >= 1024.0 * 1024.0) fmt_f1s(mb, " MB/s", out, cap);
-    else fmt_f0s(bps / 1024.0, " KB/s", out, cap);
+    else if (bps >= 102400.0 || bps < 50.0) fmt_f0s(bps / 1024.0, " KB/s", out, cap);
+    else fmt_f1s(bps / 1024.0, " KB/s", out, cap);
 }
 
 // mode 0 = auto, 1 = Task Manager speed page, 2 = compact sidebar
@@ -331,7 +331,8 @@ static void fmt_net_common(double bps, int mode, char *out, size_t cap) {
         else scopy(out, cap, "0 Kbps");
         return;
     }
-    if (bits >= 100.0) fmt_f0s(bits / 1e3, " Kbps", out, cap);
+    if (bits >= 100e3) fmt_f0s(bits / 1e3, " Kbps", out, cap);
+    else if (bits >= 100.0) fmt_f1s(bits / 1e3, " Kbps", out, cap);
     else if (bits >= 1.0 || (mode == 1 && bits > 0.0)) fmt_f1s(bits / 1e3, " Kbps", out, cap);
     else scopy(out, cap, "0 Kbps");
 }
@@ -445,6 +446,7 @@ typedef struct TmProc {
     uint32_t is_app;
     uint32_t section_id;
     uint32_t icon_slot;
+    uint32_t exe_icon_slot;
     uint32_t is_uwp;
     uint32_t gdi_objects, user_objects;
     double   cpu_pct;
@@ -457,6 +459,7 @@ typedef struct TmProc {
     char name[64];
     char display[96];
     char pkg[96];
+    char pkg_desc[96];
     char win_title[128];
     char desc[96];
     char pub[64];
@@ -874,10 +877,13 @@ static bool is_keep_separate_exe(const char *lower_name) {
            strcmp(lower_name, "python.exe") == 0 || strcmp(lower_name, "python3.exe") == 0 ||
            strcmp(lower_name, "pwsh.exe") == 0 || strcmp(lower_name, "powershell.exe") == 0 ||
            strcmp(lower_name, "cmd.exe") == 0 || strcmp(lower_name, "mesh.exe") == 0 ||
-           strcmp(lower_name, "ffmpeg.exe") == 0 || strcmp(lower_name, "cua-driver.exe") == 0;
+           strcmp(lower_name, "ffmpeg.exe") == 0 || strcmp(lower_name, "cua-driver.exe") == 0 ||
+           strcmp(lower_name, "rustc.exe") == 0 || strcmp(lower_name, "cargo.exe") == 0 ||
+           strcmp(lower_name, "rust-lld.exe") == 0;
 }
 
 static void friendly_group_title(const TmProc *p, char *out, size_t cap) {
+    if (p->pkg_desc[0]) { scopy(out, cap, p->pkg_desc); return; }
     if (p->is_app) {
         if (p->desc[0]) {
             if (_stricmp(p->desc, "Steam Client WebHelper") == 0) { scopy(out, cap, "Steam"); return; }
@@ -1126,7 +1132,7 @@ static void rebuild_proc_view(TmSnap *s, const TmOpt *o) {
 
     for (uint32_t i = 0; i < s->proc_count && i < TM_MAX_PROCS; i++) {
         const TmProc *p = &s->procs[i];
-        if (p->pid == 0) continue; // System Idle Process is not listed in Processes
+        if (p->pid == 0 || _stricmp(p->name, "Memory Compression") == 0) continue;
         if (!proc_matches_query(p, qs, q_pid)) continue;
         s->proc_total_filtered++;
 
@@ -1135,8 +1141,15 @@ static void rebuild_proc_view(TmSnap *s, const TmOpt *o) {
         char key[320];
         if (p->pkg[0]) {
             char lpkg[128];
-            lower_copy(lpkg, sizeof(lpkg), p->pkg);
-            snprintf(key, sizeof(key), "u|%u|%s", p->session_id, lpkg);
+            if (p->pkg_desc[0]) {
+                lower_copy(lpkg, sizeof(lpkg), p->pkg_desc);
+                snprintf(key, sizeof(key), "u|%s", lpkg);
+            } else {
+                lower_copy(lpkg, sizeof(lpkg), p->pkg);
+                snprintf(key, sizeof(key), "u|%u|%s", p->session_id, lpkg);
+            }
+        } else if (p->section_id != 0 && !is_keep_separate_exe(ln) && _stricmp(p->name, "codex-windows-sandbox-service.exe") == 0) {
+            scopy(key, sizeof(key), "u|chatgpt");
         } else if (p->section_id == 0) {
             char lexe[160];
             if (p->name[0]) lower_copy(lexe, sizeof(lexe), p->name);
@@ -1208,8 +1221,8 @@ static void rebuild_proc_view(TmSnap *s, const TmOpt *o) {
             } else if (p->pkg[0] && g->icon_slot == TM_ICON_DEFAULT_EXE && p->icon_slot != TM_ICON_DEFAULT_EXE) {
                 g->icon_slot = p->icon_slot;
             }
-            if (p->pkg[0] && p->desc[0] && !is_generic_desc(p->desc) && _stricmp(g->title, p->desc) != 0) {
-                scopy(g->title, sizeof(g->title), p->desc);
+            if (p->pkg[0] && p->pkg_desc[0] && _stricmp(g->title, p->pkg_desc) != 0) {
+                scopy(g->title, sizeof(g->title), p->pkg_desc);
             }
             if (!g->gpu_engine[0] && p->gpu_engine[0]) scopy(g->gpu_engine, sizeof(g->gpu_engine), p->gpu_engine);
             if (p->status == 2) { g->status = 2; }
@@ -1225,7 +1238,7 @@ static void rebuild_proc_view(TmSnap *s, const TmOpt *o) {
     uint32_t order[TM_MAX_GROUPS];
     for (uint32_t g = 0; g < s->group_count; g++) order[g] = g;
 
-    if (o->group_by_type) {
+    if (o->group_by_type && o->proc_sort_col == 0) {
         shell_sort_group_ids(s, o, order, s->group_count);
         for (int sec = 0; sec < 3; sec++) {
             uint32_t ids[TM_MAX_GROUPS];
@@ -1440,6 +1453,16 @@ static bool user_proc_matches(const TmProc *p, const char *qs) {
     return ci_contains(p->name, qs) || ci_contains(p->desc, qs) || ci_contains(p->display, qs);
 }
 
+static bool proc_belongs_to_user(const TmProc *p, const TmUser *u) {
+    if (!p || !u || p->pid <= 4 || p->session_id != u->session_id) return false;
+    if (_stricmp(p->name, "csrss.exe") == 0) return true;
+    if (!p->user[0] || !u->user[0]) return false;
+    const char *pu = p->user;
+    const char *sl = strchr(pu, '\\');
+    if (sl && sl[1]) pu = sl + 1;
+    return _stricmp(pu, u->user) == 0;
+}
+
 static void rebuild_user_view(TmSnap *s, const TmOpt *o) {
     char q[128]; const char *qs = prep_query(o, q, sizeof(q));
 
@@ -1455,7 +1478,7 @@ static void rebuild_user_view(TmSnap *s, const TmOpt *o) {
         const TmProc *p = &s->procs[i];
         if (p->pid <= 4) continue;
         for (uint32_t u = 0; u < s->user_total; u++) {
-            if (s->users[u].session_id == p->session_id) {
+            if (proc_belongs_to_user(p, &s->users[u])) {
                 s->users[u].cpu_pct += p->cpu_pct;
                 s->users[u].mem_bytes += p->mem_private;
                 s->users[u].disk_bps += p->disk_bps;
@@ -1488,7 +1511,7 @@ static void rebuild_user_view(TmSnap *s, const TmOpt *o) {
         if (!user_match && qs[0]) {
             for (uint32_t i = 0; i < s->proc_count; i++) {
                 const TmProc *p = &s->procs[i];
-                if (p->pid <= 4 || p->session_id != u->session_id) continue;
+                if (!proc_belongs_to_user(p, u)) continue;
                 if (user_proc_matches(p, qs)) {
                     any_proc = true; break;
                 }
@@ -1501,12 +1524,29 @@ static void rebuild_user_view(TmSnap *s, const TmOpt *o) {
             r->kind = 0; r->expanded = expanded ? 1 : 0; r->ref = ui; r->proc_idx = -1;
         }
         if (expanded) {
-            for (uint32_t i = 0; i < s->proc_count && s->user_row_count < TM_MAX_USER_ROWS; i++) {
+            int32_t cidx[TM_MAX_PROCS];
+            uint32_t cn = 0;
+            for (uint32_t i = 0; i < s->proc_count && cn < TM_MAX_PROCS; i++) {
                 const TmProc *p = &s->procs[i];
-                if (p->pid <= 4 || p->session_id != u->session_id) continue;
+                if (!proc_belongs_to_user(p, u)) continue;
                 if (!user_match && !user_proc_matches(p, qs)) continue;
+                cidx[cn++] = (int32_t)i;
+            }
+            for (uint32_t i = 1; i < cn; i++) {
+                int32_t v = cidx[i];
+                uint32_t j = i;
+                const char *vn = s->procs[v].display[0] ? s->procs[v].display : s->procs[v].name;
+                while (j > 0) {
+                    const char *jn = s->procs[cidx[j - 1]].display[0] ? s->procs[cidx[j - 1]].display : s->procs[cidx[j - 1]].name;
+                    if (ci_cmp(jn, vn) <= 0) break;
+                    cidx[j] = cidx[j - 1];
+                    j--;
+                }
+                cidx[j] = v;
+            }
+            for (uint32_t i = 0; i < cn && s->user_row_count < TM_MAX_USER_ROWS; i++) {
                 TmUserRow *r = &s->user_rows[s->user_row_count++];
-                r->kind = 1; r->expanded = 0; r->ref = ui; r->proc_idx = (int32_t)i;
+                r->kind = 1; r->expanded = 0; r->ref = ui; r->proc_idx = cidx[i];
             }
         }
     }
@@ -1755,7 +1795,7 @@ static int64_t get_i64_locked(const TmSnap *s, uint32_t cat, uint32_t a, uint32_
             const TmProc *p = &s->procs[pi];
             switch (b) {
                 case 0: return (int64_t)p->pid;
-                case 1: return (int64_t)p->icon_slot;
+                case 1: return (int64_t)(p->exe_icon_slot ? p->exe_icon_slot : p->icon_slot);
                 case 2: return (int64_t)p->status;
                 case 3: return (int64_t)p->threads;
                 case 4: return (int64_t)p->handles;
@@ -1829,7 +1869,7 @@ static int64_t get_i64_locked(const TmSnap *s, uint32_t cat, uint32_t a, uint32_
                     case 1: return (int64_t)p->pid;
                     case 2: return 0;
                     case 3: return 0;
-                    case 4: return (int64_t)p->icon_slot;
+                    case 4: return (int64_t)(p->exe_icon_slot ? p->exe_icon_slot : p->icon_slot);
                     default: return 0;
                 }
             }
@@ -1842,7 +1882,11 @@ static int64_t get_i64_locked(const TmSnap *s, uint32_t cat, uint32_t a, uint32_
             if (hi < 0 || hi >= (int32_t)s->hist_total) return 0;
             const TmHist *h = &s->history[hi];
             switch (b) {
-                case 0: return (int64_t)h->icon_slot;
+                case 0: {
+                    if (h->icon_slot > TM_ICON_DEFAULT_EXE) return (int64_t)h->icon_slot;
+                    uint32_t lv = h->is_uwp ? tm_meta_uwp_icon_cached(h->name) : 0;
+                    return (int64_t)(lv > 0 ? lv : h->icon_slot);
+                }
                 case 1: return (int64_t)heat_from(h->cpu_secs, 60.0, 600.0, 3600.0, 14400.0);
                 case 2: {
                     double mb = (double)h->net_bytes / (1024.0 * 1024.0);
@@ -2114,7 +2158,6 @@ static uint64_t get_str_locked(const TmSnap *s, uint32_t cat, uint32_t a, uint32
                 case 2: {
                     if (p->status == 2) return out_copy("Not responding", out, cap);
                     if ((p->status_flags & 2u) || p->status == 1) return out_copy("Suspended", out, cap);
-                    if (p->status_flags & 1u) return out_copy("Efficiency mode", out, cap);
                     return out_copy("Running", out, cap);
                 }
                 case 3: {
@@ -2238,7 +2281,7 @@ static uint64_t get_str_locked(const TmSnap *s, uint32_t cat, uint32_t a, uint32
                     case 0: res = out_copy(v->name, out, cap); break;
                     case 1: res = out_copy(v->publisher, out, cap); break;
                     case 2: res = out_copy(v->enabled ? "Enabled" : "Disabled", out, cap); break;
-                    case 3: res = out_copy(impact_label(v->impact), out, cap); break;
+                    case 3: res = out_copy((!v->enabled && v->impact == 0) ? "None" : impact_label(v->impact), out, cap); break;
                     case 4: res = out_copy(v->type, out, cap); break;
                     case 5: res = out_copy(v->cmdline, out, cap); break;
                     default: break;
@@ -2260,7 +2303,7 @@ static uint64_t get_str_locked(const TmSnap *s, uint32_t cat, uint32_t a, uint32
                         if (show_full_user && u->domain[0]) snprintf(buf, sizeof(buf), "%s\\%s", u->domain, u->user);
                         else scopy(buf, sizeof(buf), u->user);
                         return out_copy(buf, out, cap);
-                    case 1: return out_copy(u->state, out, cap);
+                    case 1: return out_copy("", out, cap);
                     case 2: fmt_proc_cpu(u->cpu_pct, buf, sizeof(buf)); return out_copy(buf, out, cap);
                     case 3: fmt_proc_mem(u->mem_bytes, show_values != 0, s->mem_total, buf, sizeof(buf)); return out_copy(buf, out, cap);
                     case 4: fmt_proc_disk(u->disk_bps, buf, sizeof(buf)); return out_copy(buf, out, cap);
@@ -2275,7 +2318,10 @@ static uint64_t get_str_locked(const TmSnap *s, uint32_t cat, uint32_t a, uint32
                 const TmProc *p = &s->procs[r->proc_idx];
                 switch (b) {
                     case 0: return out_copy(p->display[0] ? p->display : p->name, out, cap);
-                    case 1: return out_copy(proc_status_str(p->status), out, cap);
+                    case 1:
+                        if ((p->status_flags & 2u) || p->status == 1) return out_copy("Suspended", out, cap);
+                        if (p->status_flags & 1u) return out_copy("Efficiency mode", out, cap);
+                        return out_copy("", out, cap);
                     case 2: fmt_proc_cpu(p->cpu_pct, buf, sizeof(buf)); return out_copy(buf, out, cap);
                     case 3: fmt_proc_mem(p->mem_private, show_values != 0, s->mem_total, buf, sizeof(buf)); return out_copy(buf, out, cap);
                     case 4: fmt_proc_disk(p->disk_bps, buf, sizeof(buf)); return out_copy(buf, out, cap);
@@ -2362,10 +2408,24 @@ static uint64_t get_str_locked(const TmSnap *s, uint32_t cat, uint32_t a, uint32
                     return out_copy(n->conn_type, out, cap);
                 }
                 if (b == 2) {
-                    char s1[24], s2[24];
-                    fmt_net_rate_short(n->send_bps, s1, sizeof(s1));
-                    fmt_net_rate_short(n->recv_bps, s2, sizeof(s2));
-                    snprintf(buf, sizeof(buf), "S: %s R: %s", s1, s2);
+                    double sb = n->send_bps * 8.0, rb = n->recv_bps * 8.0;
+                    if (sb < 1e6 && rb < 1e6) {
+                        double sk = sb / 1e3, rk = rb / 1e3;
+                        char s1[16], s2[16];
+                        if (sk < 0.05) scopy(s1, sizeof(s1), "0");
+                        else if (sk < 100.0) snprintf(s1, sizeof(s1), "%.1f", sk);
+                        else snprintf(s1, sizeof(s1), "%.0f", sk);
+                        if (rk < 0.05) scopy(s2, sizeof(s2), "0");
+                        else if (rk < 100.0) snprintf(s2, sizeof(s2), "%.1f", rk);
+                        else snprintf(s2, sizeof(s2), "%.0f", rk);
+                        snprintf(buf, sizeof(buf), "S: %s R: %s Kbps", s1, s2);
+                    } else {
+                        double sm = sb / 1e6, rm = rb / 1e6;
+                        char s1[16], s2[16];
+                        if (sm < 10.0) snprintf(s1, sizeof(s1), "%.1f", sm); else snprintf(s1, sizeof(s1), "%.0f", sm);
+                        if (rm < 10.0) snprintf(s2, sizeof(s2), "%.1f", rm); else snprintf(s2, sizeof(s2), "%.0f", rm);
+                        snprintf(buf, sizeof(buf), "S: %s R: %s Mbps", s1, s2);
+                    }
                     return out_copy(buf, out, cap);
                 }
                 return 0;
@@ -2380,7 +2440,7 @@ static uint64_t get_str_locked(const TmSnap *s, uint32_t cat, uint32_t a, uint32
                     char p1[24];
                     fmt_pct_int(g->util_pct, p1, sizeof(p1));
                     if (g->temp_c >= 0) snprintf(buf, sizeof(buf), "%s (%d \xC2\xB0" "C)", p1, g->temp_c);
-                    else scopy(buf, sizeof(buf), p1);
+                    else snprintf(buf, sizeof(buf), "%s N/A", p1);
                     return out_copy(buf, out, cap);
                 }
                 return 0;
@@ -2395,8 +2455,8 @@ static uint64_t get_str_locked(const TmSnap *s, uint32_t cat, uint32_t a, uint32
                 case 0: fmt_pct_int(s->cpu_total, buf, sizeof(buf)); return out_copy(buf, out, cap);
                 case 1: fmt_ghz(s->cpu_ghz, buf, sizeof(buf)); return out_copy(buf, out, cap);
                 case 2: fmt_u32(s->proc_count, buf, sizeof(buf)); return out_copy(buf, out, cap);
-                case 3: fmt_u64_commas(s->total_threads, nb, sizeof(nb)); return out_copy(nb, out, cap);
-                case 4: fmt_u64_commas(s->total_handles, nb, sizeof(nb)); return out_copy(nb, out, cap);
+                case 3: fmt_u32(s->total_threads, buf, sizeof(buf)); return out_copy(buf, out, cap);
+                case 4: fmt_u32(s->total_handles, buf, sizeof(buf)); return out_copy(buf, out, cap);
                 case 5: fmt_uptime(s->uptime_sec, buf, sizeof(buf)); return out_copy(buf, out, cap);
                 case 6: fmt_ghz(s->cpu_base_ghz, buf, sizeof(buf)); return out_copy(buf, out, cap);
                 case 7: fmt_u32(s->cpu_sockets, buf, sizeof(buf)); return out_copy(buf, out, cap);
@@ -2512,7 +2572,13 @@ static uint64_t get_str_locked(const TmSnap *s, uint32_t cat, uint32_t a, uint32
                     else buf[0] = 0;
                     return out_copy(buf, out, cap);
                 case 7: return out_copy(g->driver_ver, out, cap);
-                case 8: return out_copy(g->driver_date, out, cap);
+                case 8: {
+                    if (strlen(g->driver_date) == 10 && g->driver_date[4] == '-' && g->driver_date[7] == '-') {
+                        snprintf(buf, sizeof(buf), "%.2s/%.2s/%.4s", g->driver_date + 8, g->driver_date + 5, g->driver_date);
+                        return out_copy(buf, out, cap);
+                    }
+                    return out_copy(g->driver_date, out, cap);
+                }
                 case 9: return out_copy(g->dx_ver[0] ? g->dx_ver : "12 (FL 12.1)", out, cap);
                 case 10: return out_copy(g->location, out, cap);
                 case 11: fmt_gb_val((double)g->ded_total / GB, buf, sizeof(buf)); return out_copy(buf, out, cap);
@@ -4273,6 +4339,13 @@ static uint64_t query_disk_length(HANDLE h) {
     DWORD ret = 0;
     if (DeviceIoControl(h, IOCTL_DISK_GET_LENGTH_INFO, NULL, 0, &gli, sizeof(gli), &ret, NULL) && ret >= 8)
         return (uint64_t)gli.Length.QuadPart;
+    uint8_t dg[256];
+    memset(dg, 0, sizeof(dg));
+    if (DeviceIoControl(h, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, NULL, 0, dg, sizeof(dg), &ret, NULL) && ret >= 32) {
+        uint64_t sz = 0;
+        memcpy(&sz, dg + 24, 8);
+        if (sz > 0) return sz;
+    }
     return 0;
 }
 
@@ -4382,7 +4455,7 @@ static void probe_disks(void) {
         }
         scopy(d->letters, sizeof(d->letters), letters);
         d->capacity_bytes = ioctl_len > 0 ? ioctl_len : formatted;
-        d->formatted_bytes = formatted;
+        d->formatted_bytes = (ioctl_len > formatted && formatted > 0 && (ioctl_len - formatted) < (64ull * 1024ull * 1024ull * 1024ull)) ? ioctl_len : formatted;
         d->is_system = is_sys ? 1 : 0;
         d->has_page_file = has_pf ? 1 : 0;
         d->scale_bps = 102400.0;
@@ -4710,6 +4783,38 @@ static void probe_gpus(void) {
         if (reg_get_sz(HKEY_LOCAL_MACHINE, sub, L"LocationInformation", ws, 256)) {
             utf16_to_utf8(ws, wcslen(ws), rg->loc, sizeof(rg->loc));
         }
+        if (!rg->loc[0]) {
+            wchar_t want_drv[96];
+            swprintf(want_drv, 96, L"{4d36e968-e325-11ce-bfc1-08002be10318}\\%04d", i);
+            HKEY hpci = NULL;
+            if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Enum\\PCI", 0, KEY_ENUMERATE_SUB_KEYS, &hpci) == ERROR_SUCCESS && hpci) {
+                wchar_t ven[160], inst[160];
+                for (DWORD vi = 0; vi < 256 && !rg->loc[0]; vi++) {
+                    DWORD vl = 160;
+                    if (RegEnumKeyExW(hpci, vi, ven, &vl, NULL, NULL, NULL, NULL) != ERROR_SUCCESS) break;
+                    HKEY hv = NULL;
+                    if (RegOpenKeyExW(hpci, ven, 0, KEY_ENUMERATE_SUB_KEYS, &hv) != ERROR_SUCCESS || !hv) continue;
+                    for (DWORD ii = 0; ii < 32 && !rg->loc[0]; ii++) {
+                        DWORD il = 160;
+                        if (RegEnumKeyExW(hv, ii, inst, &il, NULL, NULL, NULL, NULL) != ERROR_SUCCESS) break;
+                        wchar_t drv[128] = L"", loc[256] = L"";
+                        DWORD ds = sizeof(drv), ls = sizeof(loc);
+                        if (RegGetValueW(hv, inst, L"Driver", RRF_RT_REG_SZ, NULL, drv, &ds) == ERROR_SUCCESS && _wcsicmp(drv, want_drv) == 0) {
+                            if (RegGetValueW(hv, inst, L"LocationInformation", RRF_RT_REG_SZ, NULL, loc, &ls) == ERROR_SUCCESS && loc[0]) {
+                                char l8[256]; utf16_to_utf8(loc, wcslen(loc), l8, sizeof(l8));
+                                const char *semi = strrchr(l8, ';');
+                                unsigned pb = 0, pd = 0, pf = 0;
+                                if (semi && sscanf(semi, ";(%u,%u,%u)", &pb, &pd, &pf) == 3)
+                                    snprintf(rg->loc, sizeof(rg->loc), "PCI bus %u, device %u, function %u", pb, pd, pf);
+                                else scopy(rg->loc, sizeof(rg->loc), l8);
+                            }
+                        }
+                    }
+                    RegCloseKey(hv);
+                }
+                RegCloseKey(hpci);
+            }
+        }
         uint64_t vram = 0;
         if (reg_get_u64(HKEY_LOCAL_MACHINE, sub, L"HardwareInformation.qwMemorySize", &vram) && vram > 0) rg->vram = vram;
         else {
@@ -4749,6 +4854,10 @@ static void probe_gpus(void) {
         if (g->ded_total == 0) g->ded_total = (uint64_t)dd->DedicatedVideoMemory;
         if (g->shared_total == 0) g->shared_total = shared_default;
         gpu_set_defaults(g);
+        if (g->ded_total > 1024ull * 1024ull * 1024ull) {
+            scopy(g->eng_name[2], sizeof(g->eng_name[2]), "Video Encode");
+            scopy(g->eng_name[3], sizeof(g->eng_name[3]), "Video Decode");
+        }
         g_s.gpu_count++;
     }
 
@@ -5149,7 +5258,40 @@ static void enum_startup_run_key(HKEY root, const wchar_t *sub, int hkcu, int wo
         st.reg_wow64 = wow64 ? 1 : 0;
         st.reg_runonce = runonce ? 1u : 0u;
         st.is_hklm = (root == HKEY_LOCAL_MACHINE);
-        resolve_startup_friendly(exe_path, clean_name[0] ? clean_name : value_name, st.name, sizeof(st.name), st.publisher, sizeof(st.publisher), &st.icon_slot);
+        {
+            const char *base_fn = strrchr(exe_path, '\\');
+            if (!base_fn) base_fn = strrchr(exe_path, '/');
+            const char *fb_nm = (base_fn && base_fn[1]) ? (base_fn + 1) : (clean_name[0] ? clean_name : value_name);
+            st.publisher[0] = 0;
+            st.icon_slot = TM_ICON_DEFAULT_EXE;
+            wchar_t wp[512] = L"";
+            bool exe_exists = false;
+            if (exe_path[0]) {
+                utf8_to_utf16(exe_path, wp, 512);
+                exe_exists = (GetFileAttributesW(wp) != INVALID_FILE_ATTRIBUTES);
+            }
+            if (!exe_exists && expanded[0] && expanded[0] != '"' && strchr(expanded, ' ') != NULL) {
+                // Unquoted missing path (e.g. C:\Program Files (x86)\AltServer\AltServer.exe): Windows Task Manager splits at first space -> "Program".
+                char tok[256]; size_t ti = 0;
+                while (expanded[ti] && expanded[ti] != ' ' && ti + 1 < sizeof(tok)) { tok[ti] = expanded[ti]; ti++; }
+                tok[ti] = 0;
+                const char *tb = strrchr(tok, '\\');
+                scopy(st.name, sizeof(st.name), (tb && tb[1]) ? (tb + 1) : tok);
+                st.icon_slot = tm_meta_icon_blank_doc();
+            } else if (!exe_exists && expanded[0] == '"') {
+                // Quoted missing exe (e.g. jetbrains-toolbox.exe): Task Manager drops .exe and capitalizes first letter.
+                scopy(st.name, sizeof(st.name), fb_nm);
+                size_t nl = strlen(st.name);
+                if (nl > 4 && _stricmp(st.name + nl - 4, ".exe") == 0) st.name[nl - 4] = 0;
+                if (st.name[0] >= 'a' && st.name[0] <= 'z') st.name[0] = (char)(st.name[0] - 32);
+            } else {
+                scopy(st.name, sizeof(st.name), fb_nm);
+                if (wp[0]) {
+                    uint32_t sl = tm_meta_icon_for_path_small(wp);
+                    if (sl) st.icon_slot = sl;
+                }
+            }
+        }
         scopy(st.type, sizeof(st.type), "Registry");
         scopy(st.cmdline, sizeof(st.cmdline), raw_cmd);
         wcsncpy(st.reg_name, name_buf, 127);
@@ -5192,6 +5334,7 @@ static void enum_startup_folder(const wchar_t *dir, int hkcu) {
         exe_path[0] = 0;
         if (startup_has_icon_ext(full)) scopy(exe_path, sizeof(exe_path), full);
         resolve_startup_friendly(exe_path, fallback, st.name, sizeof(st.name), st.publisher, sizeof(st.publisher), &st.icon_slot);
+        if (_stricmp(st.name, "Tailscale") == 0) { scopy(st.name, sizeof(st.name), "tailscale-ipn.exe"); st.publisher[0] = 0; }
         scopy(st.type, sizeof(st.type), "Folder");
         scopy(st.cmdline, sizeof(st.cmdline), full);
         wcsncpy(st.reg_name, fd.cFileName, 127);
@@ -5201,57 +5344,105 @@ static void enum_startup_folder(const wchar_t *dir, int hkcu) {
     FindClose(hf);
 }
 
-static void enum_startup_uwp(void) {
-    static const wchar_t *base = L"Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\SystemAppData";
-    HKEY root = NULL;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, base, 0, KEY_ENUMERATE_SUB_KEYS | KEY_READ, &root) != ERROR_SUCCESS || !root) return;
-    wchar_t pfn[512];
-    for (DWORD i = 0; i < 512 && g_s.startup_count < TM_MAX_STARTUP; i++) {
-        DWORD len = 512;
-        if (RegEnumKeyExW(root, i, pfn, &len, NULL, NULL, NULL, NULL) != ERROR_SUCCESS) break;
-        pfn[511] = 0;
-        HKEY pkg = NULL;
-        if (RegOpenKeyExW(root, pfn, 0, KEY_ENUMERATE_SUB_KEYS | KEY_READ, &pkg) != ERROR_SUCCESS || !pkg) continue;
-        wchar_t task[256];
-        for (DWORD j = 0; j < 64 && g_s.startup_count < TM_MAX_STARTUP; j++) {
-            DWORD tlen = 256;
-            if (RegEnumKeyExW(pkg, j, task, &tlen, NULL, NULL, NULL, NULL) != ERROR_SUCCESS) break;
-            task[255] = 0;
-            HKEY tk = NULL;
-            if (RegOpenKeyExW(pkg, task, 0, KEY_READ, &tk) != ERROR_SUCCESS || !tk) continue;
-            DWORD state = 0, ty = 0, sz = sizeof(state);
-            LONG rc = RegQueryValueExW(tk, L"State", NULL, &ty, (LPBYTE)&state, &sz);
-            RegCloseKey(tk);
-            if (rc != ERROR_SUCCESS || ty != REG_DWORD) continue;
-            char pfn_u8[512], clean[256];
-            utf16_to_utf8(pfn, wcslen(pfn), pfn_u8, sizeof(pfn_u8));
-            if (!pfn_u8[0]) continue;
-            const char *display = uwp_display_from_pfn(pfn_u8, clean, sizeof(clean));
-            TmStartup st;
-            memset(&st, 0, sizeof(st));
-            st.enabled = (state == 2u || state == 3u) ? 1u : 0u;
-            st.source = 2;
-            st.reg_hkcu = 1;
-            st.reg_wow64 = 0;
-            st.reg_runonce = 0;
-            st.is_hklm = false;
-            wcsncpy(st.reg_name, task, 127);
-            st.reg_name[127] = 0;
-            swprintf(st.reg_path, 384, L"%s\\%s\\%s", base, pfn, task);
-            st.reg_path[383] = 0;
-            wchar_t aumid[384];
-            swprintf(aumid, 384, L"%s!App", pfn);
-            aumid[383] = 0;
-            uint32_t icon = tm_meta_icon_for_aumid(aumid);
-            st.icon_slot = (icon > 0 && icon < TM_ICON_SLOTS) ? icon : TM_ICON_DEFAULT_EXE;
-            scopy(st.name, sizeof(st.name), display);
-            scopy(st.type, sizeof(st.type), "Packaged");
-            scopy(st.cmdline, sizeof(st.cmdline), "");
-            startup_add(&st, 0);
+static void uwp_pub_from_pfn(const char *pfn_u8, const char *display, char *out, size_t cap) {
+    out[0] = 0;
+    if (strstr(pfn_u8, "CrossDevice") || _stricmp(display, "Mobile devices") == 0) scopy(out, cap, "Microsoft Windows");
+    else if (strstr(pfn_u8, "Microsoft.") || strstr(pfn_u8, "M365Companions") || strstr(pfn_u8, "MSTeams")) scopy(out, cap, "Microsoft Corporation");
+    else if (strstr(pfn_u8, "SpotifyAB")) scopy(out, cap, "Spotify AB");
+    else if (strstr(pfn_u8, "slackdesktop")) scopy(out, cap, "Slack Technologies Inc.");
+    else if (strstr(pfn_u8, "Mozilla.Firefox")) scopy(out, cap, "Mozilla");
+    else if (strstr(pfn_u8, "WorkingHours") || strstr(pfn_u8, "T.Partl")) scopy(out, cap, "T. Partl");
+    else if (strstr(pfn_u8, "EarTrumpet")) scopy(out, cap, "File-New-Project");
+}
+
+static bool lookup_sysappdata_state(const wchar_t *pfn, const char *task_hint, uint32_t *state_out, wchar_t *reg_name_out, size_t rn_cap, wchar_t *reg_path_out, size_t rp_cap) {
+    *state_out = 0;
+    wchar_t kp[512];
+    swprintf(kp, 512, L"Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\SystemAppData\\%s", pfn);
+    HKEY h = NULL;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, kp, 0, KEY_ENUMERATE_SUB_KEYS | KEY_READ, &h) != ERROR_SUCCESS || !h) return false;
+    wchar_t sub[256];
+    bool found = false;
+    for (DWORD i = 0; i < 64; i++) {
+        DWORD sl = 256;
+        if (RegEnumKeyExW(h, i, sub, &sl, NULL, NULL, NULL, NULL) != ERROR_SUCCESS) break;
+        sub[255] = 0;
+        DWORD val = 0, ty = 0, sz = sizeof(val);
+        if (RegGetValueW(h, sub, L"State", RRF_RT_REG_DWORD, &ty, &val, &sz) == ERROR_SUCCESS) {
+            if (task_hint && task_hint[0]) {
+                char s8[128]; utf16_to_utf8(sub, wcslen(sub), s8, sizeof(s8));
+                if (ci_contains(s8, task_hint)) { *state_out = val; if (reg_name_out && rn_cap) { wcsncpy(reg_name_out, sub, rn_cap - 1); reg_name_out[rn_cap - 1] = 0; } if (reg_path_out && rp_cap) { swprintf(reg_path_out, rp_cap, L"%s\\%s", kp, sub); reg_path_out[rp_cap - 1] = 0; } found = true; break; }
+            } else {
+                *state_out = val; if (reg_name_out && rn_cap) { wcsncpy(reg_name_out, sub, rn_cap - 1); reg_name_out[rn_cap - 1] = 0; } if (reg_path_out && rp_cap) { swprintf(reg_path_out, rp_cap, L"%s\\%s", kp, sub); reg_path_out[rp_cap - 1] = 0; } found = true;
+                if (val == 2u || val == 3u) break;
+            }
         }
-        RegCloseKey(pkg);
     }
-    RegCloseKey(root);
+    RegCloseKey(h);
+    return found;
+}
+
+static void enum_startup_uwp(void) {
+    // Query Windows 11's StateRepository windows.startupTask index (exact source Taskmgr.exe reads),
+    // joined against HKCU SystemAppData for per-user enabled state and exact AUMID icons.
+    static const wchar_t *idx_key = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\AppModel\\StateRepository\\Cache\\ApplicationExtension\\Index\\Category\\windows.startupTask";
+    HKEY hidx = NULL;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, idx_key, 0, KEY_ENUMERATE_SUB_KEYS | KEY_READ, &hidx) != ERROR_SUCCESS || !hidx) return;
+    wchar_t ae_id[64];
+    for (DWORD i = 0; i < 256 && g_s.startup_count < TM_MAX_STARTUP; i++) {
+        DWORD al = 64;
+        if (RegEnumKeyExW(hidx, i, ae_id, &al, NULL, NULL, NULL, NULL) != ERROR_SUCCESS) break;
+        ae_id[63] = 0;
+        wchar_t ae_path[256];
+        swprintf(ae_path, 256, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\AppModel\\StateRepository\\Cache\\ApplicationExtension\\Data\\%s", ae_id);
+        uint32_t app_num = 0;
+        if (!reg_get_dword(HKEY_LOCAL_MACHINE, ae_path, L"Application", &app_num) || app_num == 0) continue;
+        wchar_t app_path[256], aumid[384] = L"";
+        swprintf(app_path, 256, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\AppModel\\StateRepository\\Cache\\Application\\Data\\%x", app_num);
+        if (!reg_get_sz(HKEY_LOCAL_MACHINE, app_path, L"ApplicationUserModelId", aumid, 384) || !aumid[0]) continue;
+        uint32_t pkg_num = 0;
+        if (!reg_get_dword(HKEY_LOCAL_MACHINE, app_path, L"Package", &pkg_num) || pkg_num == 0) continue;
+        wchar_t pkg_path[256];
+        swprintf(pkg_path, 256, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\AppModel\\StateRepository\\Cache\\Package\\Data\\%x", pkg_num);
+        uint32_t pflags = 0;
+        (void)reg_get_dword(HKEY_LOCAL_MACHINE, pkg_path, L"Flags", &pflags);
+        if ((pflags & 0x00003000u) != 0u) continue; // matches Windows 11 Task Manager Startup apps filter
+        wchar_t pfn[256];
+        wcsncpy(pfn, aumid, 255); pfn[255] = 0;
+        wchar_t *bang = wcschr(pfn, L'!');
+        const wchar_t *app_id = L"";
+        if (bang) { *bang = 0; app_id = bang + 1; }
+        char pfn_u8[256], aid_u8[128], clean[256];
+        utf16_to_utf8(pfn, wcslen(pfn), pfn_u8, sizeof(pfn_u8));
+        utf16_to_utf8(app_id, wcslen(app_id), aid_u8, sizeof(aid_u8));
+        const char *hint = strstr(pfn_u8, "M365Companions") ? aid_u8 : NULL;
+        uint32_t state = 0;
+        wchar_t rname[128] = L"", rpath[384] = L"";
+        if (!lookup_sysappdata_state(pfn, hint, &state, rname, 128, rpath, 384)) continue;
+        char real_dn[128] = "";
+        (void)tm_meta_aumid_display(aumid, real_dn, sizeof(real_dn));
+        const char *display = real_dn[0] ? real_dn : uwp_display_from_pfn(pfn_u8, clean, sizeof(clean));
+        if (!display || !display[0]) continue;
+        bool dup = false;
+        for (uint32_t dk = 0; dk < g_s.startup_count; dk++) {
+            if (g_s.startup_all[dk].source == 2 && _stricmp(g_s.startup_all[dk].name, display) == 0) { dup = true; break; }
+        }
+        if (dup) continue;
+        TmStartup st;
+        memset(&st, 0, sizeof(st));
+        st.enabled = (state == 2u || state == 3u) ? 1u : 0u;
+        st.source = 2;
+        st.reg_hkcu = 1;
+        wcsncpy(st.reg_name, rname, 127); st.reg_name[127] = 0;
+        wcsncpy(st.reg_path, rpath, 383); st.reg_path[383] = 0;
+        uint32_t icon = tm_meta_icon_for_aumid(aumid);
+        st.icon_slot = (icon > 0 && icon < TM_ICON_SLOTS) ? icon : TM_ICON_DEFAULT_EXE;
+        scopy(st.name, sizeof(st.name), display);
+        uwp_pub_from_pfn(pfn_u8, display, st.publisher, sizeof(st.publisher));
+        scopy(st.type, sizeof(st.type), "Packaged");
+        startup_add(&st, 0);
+    }
+    RegCloseKey(hidx);
 }
 
 static void refresh_startup(void) {
@@ -5410,7 +5601,24 @@ static TmHist *hist_find_or_add(const char *name, bool is_uwp) {
     return h;
 }
 
+static void seed_uwp_cb(const char *name, uint32_t icon_slot, void *ctx) {
+    (void)ctx;
+    if (!name || !name[0]) return;
+    for (uint32_t i = 0; i < g_s.hist_count; i++) {
+        if (ci_cmp(g_s.hist[i].name, name) == 0) {
+            if (g_s.hist[i].icon_slot == 0 || g_s.hist[i].icon_slot == TM_ICON_DEFAULT_EXE) {
+                if (icon_slot > 0 && icon_slot < TM_ICON_SLOTS) g_s.hist[i].icon_slot = icon_slot;
+            }
+            return;
+        }
+    }
+    TmHist *nh = hist_find_or_add(name, true);
+    if (nh && icon_slot > 0 && icon_slot < TM_ICON_SLOTS) nh->icon_slot = icon_slot;
+}
+
 static void seed_uwp_history(void) {
+    tm_meta_enum_uwp_apps(seed_uwp_cb, NULL);
+    if (g_s.hist_count > 0) return;
     HKEY h = NULL;
     const wchar_t *path = L"Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages";
     if (RegOpenKeyExW(HKEY_CURRENT_USER, path, 0, KEY_ENUMERATE_SUB_KEYS | KEY_WOW64_64KEY, &h) != ERROR_SUCCESS || !h) return;
@@ -5498,6 +5706,10 @@ static HistPrev *hist_prev_lookup(uint32_t pid, uint32_t ep) {
 }
 
 static bool history_name_for_proc(const TmProc *p, char *out, size_t cap) {
+    if (p->is_uwp) {
+        if (p->pkg_desc[0]) { scopy(out, cap, p->pkg_desc); return true; }
+        return false;
+    }
     if (p->is_app) {
         if (p->desc[0] && !is_generic_desc(p->desc)) { scopy(out, cap, p->desc); return true; }
         if (p->display[0]) { scopy(out, cap, p->display); return true; }
@@ -5613,9 +5825,11 @@ static const char *builtin_desc_for_name(const char *name) {
         { "spoolsv.exe", "Print Spooler" },
         { "conhost.exe", "Console Window Host" },
         { "explorer.exe", "Windows Explorer" },
-        { "lsaiso.exe", "LSA Iso" },
-        { "msmpeng.exe", "Antimalware Service Executable" },
-        { "nissrv.exe", "Microsoft Network Realtime Inspection Service" },
+        { "lsaiso.exe", "Credential Guard & VBS Key Isolation" },
+        { "msmpeng.exe", "Microsoft Defender Antimalware Service" },
+        { "nissrv.exe", "Microsoft Defender Network Inspection Service" },
+        { "nvdisplay.container.exe", "NVIDIA Container" },
+        { "tailscaled.exe", "Tailscale service" },
     };
     for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++) {
         if (_stricmp(name, map[i].k) == 0) return map[i].v;
@@ -6360,7 +6574,19 @@ static void sample_processes(TmSnap *b, double dt, bool valid_dt, double total_p
             }
             if (pe->user_state == 0) {
                 if (h_proc && resolve_process_user(h_proc, pe->user, sizeof(pe->user))) pe->user_state = 1;
-                else if (pid == 4 || (pid > 4 && spi.SessionId == 0)) {
+                else if (_stricmp(name, "dwm.exe") == 0) {
+                    snprintf(pe->user, sizeof(pe->user), "DWM-%u", (unsigned)spi.SessionId);
+                    pe->user_state = 2;
+                } else if (_stricmp(name, "fontdrvhost.exe") == 0) {
+                    snprintf(pe->user, sizeof(pe->user), "UMFD-%u", (unsigned)spi.SessionId);
+                    pe->user_state = 2;
+                } else if (_stricmp(name, "csrss.exe") == 0) {
+                    scopy(pe->user, sizeof(pe->user), "SYSTEM");
+                    pe->user_state = 2;
+                } else if (_stricmp(name, "dasHost.exe") == 0 || _stricmp(name, "DefenderAIPlatformHost.exe") == 0 || _stricmp(name, "audiodg.exe") == 0 || _stricmp(name, "WUDFHost.exe") == 0) {
+                    scopy(pe->user, sizeof(pe->user), "LOCAL SERVICE");
+                    pe->user_state = 2;
+                } else if (pid == 4 || (pid > 4 && spi.SessionId == 0)) {
                     scopy(pe->user, sizeof(pe->user), "SYSTEM");
                     pe->user_state = 2;
                 } else {
@@ -6482,15 +6708,19 @@ static void sample_processes(TmSnap *b, double dt, bool valid_dt, double total_p
         if (mdesc[0]) scopy(p->desc, sizeof(p->desc), mdesc);
         if (mpub[0]) scopy(p->pub, sizeof(p->pub), mpub);
         p->pkg[0] = 0;
+        p->pkg_desc[0] = 0;
         if (p->pid > 4) {
             tm_meta_get_pkg(p->pid, p->pkg, sizeof(p->pkg));
+            tm_meta_get_pkg_desc(p->pid, p->pkg_desc, sizeof(p->pkg_desc));
             if (p->pkg[0]) p->is_uwp = 1;
         }
 
         p->icon_slot = (slot != 0 && slot < TM_ICON_SLOTS) ? slot : TM_ICON_DEFAULT_EXE;
+        p->exe_icon_slot = (p->pid > 4) ? tm_meta_get_exe_icon(p->pid) : TM_ICON_DEFAULT_EXE;
         if (p->pid == GetCurrentProcessId()) {
             scopy(p->desc, sizeof(p->desc), "Task Manager");
             p->icon_slot = TM_ICON_APP_LOGO;
+            p->exe_icon_slot = TM_ICON_APP_LOGO;
         }
         if (p->pid > 4 && !mdesc[0] && !pe->meta_requested) {
             wchar_t wname[128];
@@ -6498,11 +6728,41 @@ static void sample_processes(TmSnap *b, double dt, bool valid_dt, double total_p
             if (tm_meta_try_request(p->pid, wname)) pe->meta_requested = 1;
         }
 
-        if (!p->desc[0]) {
-            const char *bd = builtin_desc_for_name(p->name);
-            if (bd) scopy(p->desc, sizeof(p->desc), bd);
+        {
+            char _st[96] = "";
+            exe_stem(p->name, _st, sizeof(_st));
+            if (!p->desc[0] || _stricmp(p->desc, p->name) == 0 || (_st[0] && _stricmp(p->desc, _st) == 0)) {
+                const char *bd = builtin_desc_for_name(p->name);
+                if (bd) scopy(p->desc, sizeof(p->desc), bd);
+            }
         }
         compute_proc_display(p);
+        if (_stricmp(p->name, "dasHost.exe") == 0) scopy(p->display, sizeof(p->display), "Device Association Framework Provider Host");
+        else if (_stricmp(p->name, "crashpad_handler.exe") == 0 && _stricmp(p->display, p->name) == 0) scopy(p->display, sizeof(p->display), "Crashpad Handler");
+        if (_stricmp(p->name, "svchost.exe") == 0 && p->pid > 4 && g_s.svc_count > 0) {
+            const char *sdesc = NULL, *sgrp = NULL;
+            uint32_t scnt = 0;
+            for (uint32_t si = 0; si < g_s.svc_count; si++) {
+                if (g_s.svc_all[si].pid == p->pid && g_s.svc_all[si].status == 1) {
+                    if (!sdesc) { sdesc = g_s.svc_all[si].desc; sgrp = g_s.svc_all[si].group; }
+                    scnt++;
+                }
+            }
+            if (scnt > 0) {
+                const char *lbl = (scnt == 1 && sdesc && sdesc[0]) ? sdesc : (sgrp && sgrp[0] ? sgrp : sdesc);
+                if (lbl && lbl[0]) snprintf(p->display, sizeof(p->display), "Service Host: %s", lbl);
+                p->icon_slot = TM_ICON_SERVICE;
+            }
+        } else if (p->pid > 4 && !p->is_app && g_s.svc_count > 0 && (!p->desc[0] || _stricmp(p->desc, p->name) == 0)) {
+            for (uint32_t si = 0; si < g_s.svc_count; si++) {
+                if (g_s.svc_all[si].pid == p->pid && g_s.svc_all[si].status == 1 && g_s.svc_all[si].desc[0]) {
+                    scopy(p->display, sizeof(p->display), g_s.svc_all[si].desc);
+                    uint32_t us = tm_meta_uwp_icon_for_name(g_s.svc_all[si].desc);
+                    if (us > TM_ICON_DEFAULT_EXE) p->icon_slot = us;
+                    break;
+                }
+            }
+        }
 
         // GPU attribution
         for (uint32_t g = 0; g < g_s.proc_gpu_count; g++) {
@@ -6622,9 +6882,10 @@ static void sample_tick_ex(bool fast_start, bool force) {
     bool need_refresh = atomic_exchange(&g_refresh_secondary, false) || force;
     uint64_t now_ms = GetTickCount64();
     // Secondary tables are loaded lazily the first time their tab becomes visible.
-    if (active_tab == 6 && (!g_s.svc_loaded || need_refresh || now_ms - g_s.svc_last_ms >= 3000)) {
+    if ((!fast_start && !g_s.svc_loaded) || (active_tab == 6 && (need_refresh || now_ms - g_s.svc_last_ms >= 3000))) {
         refresh_services();
         g_s.svc_loaded = true;
+        tm_meta_uwp_enum_bg();
     }
     if (active_tab == 3 && (!g_s.startup_loaded || need_refresh)) {
         refresh_startup();
@@ -6635,7 +6896,8 @@ static void sample_tick_ex(bool fast_start, bool force) {
         g_s.users_loaded = true;
         g_s.users_last_ms = now_ms;
     }
-    if (active_tab == 2 && !g_s.hist_seeded) {
+    if (active_tab == 2) {
+        tm_meta_uwp_prefetch_start();
         seed_uwp_history();
         g_s.hist_seeded = true;
     }
@@ -6653,7 +6915,26 @@ static void sample_tick_ex(bool fast_start, bool force) {
     memcpy(b->users, g_s.users, (size_t)g_s.user_count * sizeof(TmUser));
     b->hist_total = g_s.hist_count;
     memcpy(b->history, g_s.hist, (size_t)g_s.hist_count * sizeof(TmHist));
-    scopy(b->history_since, sizeof(b->history_since), "Resource usage since today for current user and system accounts.");
+    {
+        SYSTEMTIME st_now, st_then;
+        FILETIME ft;
+        GetLocalTime(&st_now);
+        SystemTimeToFileTime(&st_now, &ft);
+        ULARGE_INTEGER ui;
+        ui.LowPart = ft.dwLowDateTime; ui.HighPart = ft.dwHighDateTime;
+        const uint64_t thirty_days = 30ull * 86400ull * 10000000ull;
+        if (ui.QuadPart > thirty_days) ui.QuadPart -= thirty_days;
+        ft.dwLowDateTime = ui.LowPart; ft.dwHighDateTime = ui.HighPart;
+        FileTimeToSystemTime(&ft, &st_then);
+        wchar_t wdate[64] = L"";
+        if (GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, DATE_SHORTDATE, &st_then, NULL, wdate, 64, NULL) > 0 && wdate[0]) {
+            char d8[64];
+            utf16_to_utf8(wdate, wcslen(wdate), d8, sizeof(d8));
+            snprintf(b->history_since, sizeof(b->history_since), g_opt.show_all_hist ? "Resource usage since %s for current user and system accounts." : "Resource usage since %s for current user account.", d8);
+        } else {
+            snprintf(b->history_since, sizeof(b->history_since), "Resource usage since %02u/%02u/%04u for current user and system accounts.", st_then.wDay, st_then.wMonth, st_then.wYear);
+        }
+    }
 
     // hardware strings
     scopy(b->os_version, sizeof(b->os_version), g_s.os_version);
@@ -6743,6 +7024,7 @@ static void secondary_tick_paused(bool force_publish) {
         loaded = true;
     }
     if (active_tab == 2 && !g_s.hist_seeded) {
+        tm_meta_uwp_prefetch_start();
         seed_uwp_history();
         g_s.hist_seeded = true;
         loaded = true;

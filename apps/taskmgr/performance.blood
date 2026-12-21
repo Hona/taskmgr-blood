@@ -543,11 +543,15 @@ priv fn draw_spec_row<Msg>(mut v: ui.View<Msg>, key: str, label: str, val: str) 
 priv fn draw_signal_row<Msg>(mut v: ui.View<Msg>, key: str, label: str, bars: i64) {
     v.row(key, ui.Box { w: .Hug, h: .Hug, gap: 0.0, align: .Start }, |mut v| {
         draw_txt_fixed(mut v, "k", label, PERF_SPEC_KEY_W, f_spec_k(), perf_c_sub())
-        v.row("bars", ui.Box { w: .Hug, h: .Fixed { pt: 15.3333 }, gap: 2.0, align: .End }, |mut v| {
+        v.row("bars", ui.Box { w: .Hug, h: .Fixed { pt: 17.0 }, gap: 1.333, align: .End }, |mut v| {
             for bi in 0u64..4u64 {
-                let bh: f32 = if bi == 0u64 { 4.0 } else if bi == 1u64 { 7.0 } else if bi == 2u64 { 10.0 } else { 13.0 }
-                let bc: ui.Color = if (bi + 1u64).to_i64() <= bars { rgb(0xFFFFFFu32) } else { rgb(0x555555u32) }
-                v.row("b_${bi}", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fixed { pt: bh }, bg: bc, radius: 0.5 }, |mut v| {})
+                let bh: f32 = if bi == 0u64 { 5.0 } else if bi == 1u64 { 8.5 } else if bi == 2u64 { 12.0 } else { 16.0 }
+                let bc: ui.Color = if (bi + 1u64).to_i64() <= bars { rgb(0xD89A6Cu32) } else { rgb(0x4A4A4Au32) }
+                let top_sp: f32 = 17.0 - bh
+                v.col("bw_${bi}", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fixed { pt: 17.0 }, gap: 0.0 }, |mut v| {
+                    if top_sp > 0.0 { v.spacer("bs_${bi}", .Fixed { pt: 1.0 }, .Fixed { pt: top_sp }) }
+                    v.row("b_${bi}", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fixed { pt: bh }, bg: bc }, |mut v| {})
+                })
             }
         })
     })
@@ -581,12 +585,16 @@ priv fn open_stats_specs<Msg>(mut v: ui.View<Msg>) -> ui.Group {
 
 // Full-width graph row with the 2pt gap below the sub-label row.
 priv fn draw_graph_row<Msg>(mut v: ui.View<Msg>, key: str, w: f32, h: f32, hist: [f32; 60], hist2: [f32; 60], has_dash: bool, grid_off: i64, scale: f32) {
+    draw_graph_row_col(mut v, key, w, h, hist, hist2, has_dash, grid_off, scale, 0u32, 0u32)
+}
+
+priv fn draw_graph_row_col<Msg>(mut v: ui.View<Msg>, key: str, w: f32, h: f32, hist: [f32; 60], hist2: [f32; 60], has_dash: bool, grid_off: i64, scale: f32, stroke_rgb: u32, fill_rgb: u32) {
     v.col(key, ui.Box {
         w: .Fill, h: .Hug,
         pad: ui.Insets { left: 2.0, top: PERF_GRAPH_PAD_T, right: 0.0, bottom: 0.0 },
         align: .Start,
     }, |mut v| {
-        draw_graph(mut v, "g", w, h, hist, hist2, has_dash, grid_off, scale)
+        draw_graph_col(mut v, "g", w, h, hist, hist2, has_dash, grid_off, scale, stroke_rgb, fill_rgb)
     })
 }
 
@@ -632,7 +640,7 @@ priv fn draw_perf_cpu<Msg>(mut v: ui.View<Msg>, s: App, avail_w: f32, avail_h: f
         if show_logical && logical > 0u32 {
             draw_cpu_core_grid(mut v, "cpu_cores", avail_w, gh, s.snap.cpu_cores, logical, s.dpi_scale)
         } else {
-            draw_graph(mut v, "cpu_g", avail_w, gh, h1, h2, show_kernel, grid_off, s.dpi_scale)
+            draw_graph_col(mut v, "cpu_g", avail_w, gh, h1, h2, show_kernel, grid_off, s.dpi_scale, 0x39B8E3u32, 0x162D38u32)
         }
     })
     perf_sub_row(mut v, "cpu_axis", "60 seconds", "0", PERF_AXIS_PAD_T)
@@ -660,7 +668,7 @@ priv fn draw_perf_cpu<Msg>(mut v: ui.View<Msg>, s: App, avail_w: f32, avail_h: f
         draw_spec_row(mut v, "s5", "L1 cache:", v11)
         draw_spec_row(mut v, "s6", "L2 cache:", v12)
         draw_spec_row(mut v, "s7", "L3 cache:", v13)
-        if v14.len > 0u64 {
+        if v14.len > 0u64 && v14 != "1" {
             draw_spec_row(mut v, "s8", "NUMA nodes:", v14)
         }
         v.end(move _gss)
@@ -803,19 +811,19 @@ priv fn draw_perf_disk<Msg>(mut v: ui.View<Msg>, s: App, avail_w: f32, avail_h: 
     let h2: [f32; 60] = s.snap.perf_h2
     let h3: [f32; 60] = s.snap.perf_h3
     let grid_off: i64 = s.snap.grid_offset
-    let room: f32 = perf_max_f32(avail_h - 268.78, 120.0)
-    let g1h: f32 = perf_max_f32(room * 0.58, 60.0)
-    let g2h: f32 = perf_max_f32(room * 0.42, 40.0)
+    let room: f32 = perf_max_f32(avail_h - 280.0, 120.0)
+    let g1h: f32 = perf_max_f32(room * 0.78, 80.0)
+    let g2h: f32 = perf_max_f32(room * 0.22, 40.0)
     let stw: f32 = perf_stats_w(avail_w)
     let spad: f32 = perf_stats_pad_h(avail_h)
     let krg: f32 = perf_kpi_gap_h(avail_h)
 
     perf_hdr_row(mut v, "dk_hdr", v0, v1)
     perf_sub_row(mut v, "dk_sub1", "Active time", "100%", PERF_SUB_PAD_T)
-    draw_graph_row(mut v, "dk_g1w", avail_w, g1h, h1, h1, false, grid_off, s.dpi_scale)
+    draw_graph_row_col(mut v, "dk_g1w", avail_w, g1h, h1, h1, false, grid_off, s.dpi_scale, 0x4DB865u32, 0x172D1Eu32)
     perf_sub_row(mut v, "dk_ax1", "60 seconds", "0", PERF_AXIS_PAD_T)
     perf_sub_row(mut v, "dk_sub2", "Disk transfer rate", v11, PERF_COMP_CAP_PAD_T)
-    draw_graph_row(mut v, "dk_g2w", avail_w, g2h, h2, h3, true, grid_off, s.dpi_scale)
+    draw_graph_row_col(mut v, "dk_g2w", avail_w, g2h, h2, h3, true, grid_off, s.dpi_scale, 0x4DB865u32, 0x172D1Eu32)
     perf_sub_row(mut v, "dk_ax2", "60 seconds", "0", PERF_AXIS_PAD_T)
     let _gsr = open_stats_row(mut v, "dk_stats", stw, spad)
     let _gsk = open_stats_kpis(mut v)
@@ -824,8 +832,18 @@ priv fn draw_perf_disk<Msg>(mut v: ui.View<Msg>, s: App, avail_w: f32, avail_h: 
             draw_kpi(mut v, "k1", "Average response time", v3)
         })
         v.row("r2", ui.Box { w: .Hug, h: .Hug, gap: krg, align: .Start }, |mut v| {
-            draw_kpi(mut v, "k2", "Read speed", v4)
-            draw_kpi(mut v, "k3", "Write speed", v5)
+            v.row("k2w", ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Start }, |mut v| {
+                v.row("b2", ui.Box { w: .Fixed { pt: 1.333 }, h: .Fixed { pt: 36.0 }, bg: rgb(0x4DB865u32) }, |mut v| {})
+                draw_kpi(mut v, "k2", "Read speed", v4)
+            })
+            v.row("k3w", ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Start }, |mut v| {
+                v.col("b3", ui.Box { w: .Fixed { pt: 1.333 }, h: .Fixed { pt: 36.0 }, gap: 2.0 }, |mut v| {
+                    for di in 0u64..8u64 {
+                        v.row("d_${di}", ui.Box { w: .Fixed { pt: 1.333 }, h: .Fixed { pt: 2.5 }, bg: rgb(0x4DB865u32) }, |mut v| {})
+                    }
+                })
+                draw_kpi(mut v, "k3", "Write speed", v5)
+            })
         })
         v.end(move _gsk)
     let _gss = open_stats_specs(mut v)
@@ -851,6 +869,7 @@ priv fn draw_perf_net<Msg>(mut v: ui.View<Msg>, s: App, avail_w: f32, avail_h: f
     let v6: str = pv(s, 6u64)
     let v7: str = pv(s, 7u64)
     let v8: str = pv(s, 8u64)
+    let v9: str = pv(s, 9u64)
     let h1: [f32; 60] = s.snap.perf_h1
     let h2: [f32; 60] = s.snap.perf_h2
     let grid_off: i64 = s.snap.grid_offset
@@ -862,26 +881,33 @@ priv fn draw_perf_net<Msg>(mut v: ui.View<Msg>, s: App, avail_w: f32, avail_h: f
 
     perf_hdr_row(mut v, "net_hdr", v0, v1)
     perf_sub_row(mut v, "net_sub", "Throughput", v4, PERF_SUB_PAD_T)
-    draw_graph_row(mut v, "net_gw", avail_w, gh, h1, h2, true, grid_off, s.dpi_scale)
+    draw_graph_row_col(mut v, "net_gw", avail_w, gh, h1, h2, true, grid_off, s.dpi_scale, 0xDB5B81u32, 0x381924u32)
     perf_sub_row(mut v, "net_axis", "60 seconds", "0", PERF_AXIS_PAD_T)
     let _gsr = open_stats_row(mut v, "net_stats", stw, spad)
     let _gsk = open_stats_kpis(mut v)
-        v.row("r1", ui.Box { w: .Hug, h: .Hug, gap: krg, align: .Start }, |mut v| {
+        v.row("r1", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Start }, |mut v| {
+            v.row("bar1", ui.Box { w: .Fixed { pt: 1.333 }, h: .Fixed { pt: 36.0 }, bg: rgb(0xDB5B81u32) }, |mut v| {})
             draw_kpi(mut v, "k0", "Send", v2)
+        })
+        v.row("r2", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Start }, |mut v| {
+            v.row("bar2", ui.Box { w: .Fixed { pt: 1.333 }, h: .Fixed { pt: 36.0 }, bg: rgb(0xDB5B81u32) }, |mut v| {})
             draw_kpi(mut v, "k1", "Receive", v3)
         })
         v.end(move _gsk)
     let _gss = open_stats_specs(mut v)
-        draw_spec_row(mut v, "s0", "Adapter name:", v1)
+        draw_spec_row(mut v, "s0", "Adapter name:", v0)
         if is_wifi || v5.len > 0u64 {
             draw_spec_row(mut v, "s1", "SSID:", v5)
         }
-        if is_wifi {
-            draw_signal_row(mut v, "s2", "Signal strength:", s.snap.net_signal_bars)
+        if v9.len > 0u64 {
+            draw_spec_row(mut v, "s_dns", "DNS name:", v9)
         }
         draw_spec_row(mut v, "s3", "Connection type:", v6)
         draw_spec_row(mut v, "s4", "IPv4 address:", v7)
         draw_spec_row(mut v, "s5", "IPv6 address:", v8)
+        if is_wifi {
+            draw_signal_row(mut v, "s2", "Signal strength:", s.snap.net_signal_bars)
+        }
         v.end(move _gss)
     v.end(move _gsr)
 }
@@ -890,9 +916,16 @@ priv fn draw_perf_net<Msg>(mut v: ui.View<Msg>, s: App, avail_w: f32, avail_h: f
 // Sub-views 34..41: GPU
 // ---------------------------------------------------------------------------
 priv fn draw_gpu_eng<Msg>(mut v: ui.View<Msg>, key: str, label: str, w: f32, gh: f32, hist: [f32; 60], grid_off: i64, scale: f32) {
+    let last: f32 = hist[59]
+    let lp: i64 = if last < 0.0 { 0i64 } else if last > 100.0 { 100i64 } else { (last + 0.5).to_i64() }
     v.col(key, ui.Box { w: .Fixed { pt: w }, h: .Hug, gap: 3.0, align: .Start }, |mut v| {
-        draw_txt(mut v, "lbl", label, f_small(), perf_c_sub())
-        draw_graph(mut v, "g", w, gh, hist, hist, false, grid_off, scale)
+        v.row("hdr", ui.Box { w: .Fixed { pt: w }, h: .Hug, gap: 4.0, align: .Center }, |mut v| {
+            draw_glyph(mut v, "ch", IC_CHEV_DOWN, 10.0, 8.0, perf_c_sub())
+            draw_txt(mut v, "lbl", label, f_small(), perf_c_sub())
+            v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+            draw_txt(mut v, "pct", "${lp}%", f_small_r(), perf_c_sub())
+        })
+        draw_graph_col(mut v, "g", w, gh, hist, hist, false, grid_off, scale, 0xD966ECu32, 0x351B3Au32)
     })
 }
 
@@ -930,43 +963,58 @@ priv fn draw_perf_gpu<Msg>(mut v: ui.View<Msg>, s: App, avail_w: f32, avail_h: f
     let min_eng: f32 = if short_h { 34.0 } else { 44.0 }
     let min_mem: f32 = if short_h { 24.0 } else { 28.0 }
     let room_min: f32 = if short_h { 60.0 } else { 160.0 }
-    let room: f32 = perf_max_f32(avail_h - 338.11, room_min)
-    let eng_h: f32 = perf_min_f32(perf_max_f32(room * 0.30, min_eng), 150.0)
-    let mem_h: f32 = perf_min_f32(perf_max_f32(room * 0.20, min_mem), 90.0)
+    let has_ded: bool = v11.len > 0u64 && v11 != "0.0 GB" && v11 != "0.1 GB" && v11 != "0 GB"
+    let room: f32 = perf_max_f32(avail_h - 312.0, room_min)
+    let eng_h: f32 = if has_ded { perf_min_f32(perf_max_f32(room * 0.28, min_eng), 148.0) } else { perf_min_f32(perf_max_f32(room * 0.46, min_eng), 240.0) }
+    let mem_h: f32 = perf_min_f32(perf_max_f32(room * 0.16, min_mem), 74.0)
     let half_w: f32 = perf_max_f32((avail_w - 10.0) * 0.5, 80.0)
     let stw: f32 = perf_stats_w(avail_w)
     let spad: f32 = perf_stats_pad_h(avail_h)
     let krg: f32 = perf_kpi_gap_h(avail_h)
 
-    perf_hdr_row(mut v, "gpu_hdr", v0, v1)
-    v.row("gpu_er0", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Start }, |mut v| {
+    perf_hdr_row(mut v, "gpu_hdr", "GPU", v1)
+    v.row("gpu_er0", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 2.0, top: 10.0, right: 0.0, bottom: 0.0 }, gap: 10.0, align: .Start }, |mut v| {
         draw_gpu_eng(mut v, "e0", e0, half_w, eng_h, h1, grid_off, s.dpi_scale)
         draw_gpu_eng(mut v, "e1", e1, half_w, eng_h, h2, grid_off, s.dpi_scale)
     })
     v.row("gpu_er1", ui.Box {
         w: .Fill, h: .Hug, gap: 10.0, align: .Start,
-        pad: ui.Insets { left: 0.0, top: 10.0, right: 0.0, bottom: 0.0 },
+        pad: ui.Insets { left: 2.0, top: 10.0, right: 0.0, bottom: 0.0 },
     }, |mut v| {
         draw_gpu_eng(mut v, "e2", e2, half_w, eng_h, h3, grid_off, s.dpi_scale)
         draw_gpu_eng(mut v, "e3", e3, half_w, eng_h, h4, grid_off, s.dpi_scale)
     })
-    perf_sub_row(mut v, "gpu_ded_sub", "Dedicated GPU memory usage", v11, 8.0)
-    draw_graph_row(mut v, "gpu_ded_gw", avail_w, mem_h, h5, h5, false, grid_off, s.dpi_scale)
-    perf_sub_row(mut v, "gpu_shr_sub", "Shared GPU memory usage", v12, 6.0)
-    draw_graph_row(mut v, "gpu_shr_gw", avail_w, mem_h, h6, h6, false, grid_off, s.dpi_scale)
+    if has_ded {
+        perf_sub_row(mut v, "gpu_ded_sub", "Dedicated GPU memory", v11, 8.0)
+        draw_graph_row_col(mut v, "gpu_ded_gw", avail_w, mem_h, h5, h5, false, grid_off, s.dpi_scale, 0xD966ECu32, 0x351B3Au32)
+    }
+    perf_sub_row(mut v, "gpu_shr_sub", "Shared GPU memory", v12, 6.0)
+    draw_graph_row_col(mut v, "gpu_shr_gw", avail_w, mem_h, h6, h6, false, grid_off, s.dpi_scale, 0xD966ECu32, 0x351B3Au32)
     let _gsr = open_stats_row(mut v, "gpu_stats", stw, spad)
     let _gsk = open_stats_kpis(mut v)
-        v.row("r1", ui.Box { w: .Hug, h: .Hug, gap: krg, align: .Start }, |mut v| {
-            draw_kpi(mut v, "k0", "Utilization", v2)
-            draw_kpi(mut v, "k1", "Dedicated GPU memory", v3)
-        })
-        v.row("r2", ui.Box { w: .Hug, h: .Hug, gap: krg, align: .Start }, |mut v| {
-            draw_kpi(mut v, "k2", "Shared GPU memory", v4)
-            draw_kpi(mut v, "k3", "GPU Memory", v5)
-        })
-        if v6.len > 0u64 {
-            v.row("r3", ui.Box { w: .Hug, h: .Hug, gap: krg, align: .Start }, |mut v| {
-                draw_kpi(mut v, "k4", "GPU Temperature", v6)
+        if has_ded {
+            v.row("r1", ui.Box { w: .Hug, h: .Hug, gap: krg, align: .Start }, |mut v| {
+                draw_kpi(mut v, "k0", "Utilization", v2)
+                draw_kpi(mut v, "k1", "Dedicated GPU memory", v3)
+            })
+            v.row("r2", ui.Box { w: .Hug, h: .Hug, gap: krg, align: .Start }, |mut v| {
+                draw_kpi(mut v, "k3", "GPU Memory", v5)
+                draw_kpi(mut v, "k2", "Shared GPU memory", v4)
+            })
+            if v6.len > 0u64 {
+                v.row("r3", ui.Box { w: .Hug, h: .Hug, gap: krg, align: .Start }, |mut v| {
+                    draw_kpi(mut v, "k4", "Temperature", v6)
+                })
+            }
+        } else {
+            let tstr: str = if v6.len > 0u64 { v6 } else { "N/A" }
+            v.row("r1", ui.Box { w: .Hug, h: .Hug, gap: krg, align: .Start }, |mut v| {
+                draw_kpi(mut v, "k0", "Utilization", v2)
+                draw_kpi(mut v, "k2", "Shared GPU memory", v4)
+            })
+            v.row("r2", ui.Box { w: .Hug, h: .Hug, gap: krg, align: .Start }, |mut v| {
+                draw_kpi(mut v, "k3", "GPU Memory", v4)
+                draw_kpi(mut v, "k4", "Temperature", tstr)
             })
         }
         v.end(move _gsk)
@@ -975,9 +1023,7 @@ priv fn draw_perf_gpu<Msg>(mut v: ui.View<Msg>, s: App, avail_w: f32, avail_h: f
         draw_spec_row(mut v, "s1", "Driver date:", v8)
         draw_spec_row(mut v, "s2", "DirectX version:", v9)
         draw_spec_row(mut v, "s3", "Physical location:", v10)
-        if v17.len > 0u64 {
-            draw_spec_row(mut v, "s4", "Hardware-accelerated GPU scheduling:", v17)
-        }
+        let _ = v17
         v.end(move _gss)
     v.end(move _gsr)
 }

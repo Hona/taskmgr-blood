@@ -59,6 +59,7 @@ typedef struct {
 typedef struct {
     uint32_t pid;
     uint32_t icon_slot;
+    uint32_t exe_icon_slot;
     uint32_t gen;
     uint8_t used;
     uint8_t ready;
@@ -119,6 +120,14 @@ static atomic_int g_started = 0;
 static atomic_bool g_stop = false;
 static HANDLE g_meta_thread = NULL;
 static HANDLE g_meta_event = NULL;
+
+typedef struct TmUwpEntry { char name[128]; wchar_t aumid[256]; uint32_t icon_slot; } TmUwpEntry;
+static SRWLOCK g_uwp_lock = SRWLOCK_INIT;
+static TmUwpEntry g_uwp_list[160];
+static uint32_t g_uwp_count = 0;
+static uint32_t g_uwp_icon_cursor = 0;
+static atomic_bool g_uwp_enum_done = false;
+static atomic_bool g_uwp_priority = false;
 
 // ============================================================================
 // Small math / string helpers
@@ -1136,6 +1145,36 @@ static bool query_aumid(HANDLE h, wchar_t *out, size_t cap) {
 
 // Classic SHGetFileInfoW icon extraction (large 32x32 preferred, small fallback);
 // rejects the generic OS executable icon so callers can try ExtractIconExW.
+static bool extract_shell_icon_small(const wchar_t *path, uint8_t *out_rgba) {
+    if (!path || !path[0]) return false;
+    {
+        HICON hi16 = NULL;
+        UINT icon_id = 0;
+        if (PrivateExtractIconsW(path, 0, 16, 16, &hi16, &icon_id, 1, 0) >= 1 && hi16) {
+            uint8_t tmp[TM_ICON_BYTES];
+            bool ok = hicon_to_icon24(hi16, 16, tmp);
+            DestroyIcon(hi16);
+            if (ok && icon_has_pixels(tmp, TM_ICON_DIM) && !icon_is_generic_probe(tmp)) { memcpy(out_rgba, tmp, TM_ICON_BYTES); return true; }
+        }
+    }
+    SHFILEINFOW sfi;
+    memset(&sfi, 0, sizeof sfi);
+    if (SHGetFileInfoW(path, 0, &sfi, sizeof sfi, SHGFI_ICON | SHGFI_SMALLICON) && sfi.hIcon) {
+        uint8_t tmp[TM_ICON_BYTES];
+        bool ok = hicon_to_icon24(sfi.hIcon, 16, tmp);
+        DestroyIcon(sfi.hIcon);
+        if (ok && !icon_is_generic_probe(tmp)) { memcpy(out_rgba, tmp, TM_ICON_BYTES); return true; }
+    }
+    memset(&sfi, 0, sizeof sfi);
+    if (SHGetFileInfoW(path, 0, &sfi, sizeof sfi, SHGFI_ICON | SHGFI_LARGEICON) && sfi.hIcon) {
+        uint8_t tmp[TM_ICON_BYTES];
+        bool ok = hicon_to_icon24(sfi.hIcon, 32, tmp);
+        DestroyIcon(sfi.hIcon);
+        if (ok && !icon_is_generic_probe(tmp)) { memcpy(out_rgba, tmp, TM_ICON_BYTES); return true; }
+    }
+    return false;
+}
+
 static bool extract_shell_icon(const wchar_t *path, uint8_t *out_rgba) {
     if (!path || !path[0]) return false;
 
@@ -1760,7 +1799,7 @@ static bool extract_uwp_asset_icon(const wchar_t *exe_path, uint8_t *out_rgba) {
 }
 
 static bool extract_icon_rgba_core(const wchar_t *path, const wchar_t *aumid, int depth,
-                                   uint8_t *out_rgba) {
+                                   bool skip_uwp_asset, uint8_t *out_rgba) {
     bool has_path = path && path[0];
 
     // 1. Packaged / MSIX app: shell:AppsFolder\<AUMID> gives the exact unplated
@@ -1781,14 +1820,14 @@ static bool extract_icon_rgba_core(const wchar_t *path, const wchar_t *aumid, in
         wchar_t target[1024];
         if (resolve_lnk_target(path, target, sizeof(target) / sizeof(target[0])) &&
             target[0] && !weq(target, path)) {
-            if (extract_icon_rgba_core(target, NULL, depth + 1, out_rgba)) return true;
+            if (extract_icon_rgba_core(target, NULL, depth + 1, skip_uwp_asset, out_rgba)) return true;
         }
     }
 
     // 4. Packaged app (WindowsApps): manifest-driven logo PNG assets first.
     bool uwp = find_ci_w(path, L"\\WindowsApps\\") != NULL ||
                find_ci_w(path, L"/WindowsApps/") != NULL;
-    if (uwp) {
+    if (uwp && !skip_uwp_asset) {
         if (extract_uwp_asset_icon(path, out_rgba)) return true;
         if (extract_shell_factory_checked(path, out_rgba)) return true;
     }
@@ -1831,7 +1870,7 @@ static bool normalize_nt_device_path(const wchar_t *in, wchar_t *out, size_t cap
 // Main icon extraction entry point. Runs on the tm-meta worker thread (or a
 // cache-miss caller such as startup resolution). COM is initialized for the
 // call and balanced before returning.
-static bool extract_icon_rgba_ex(const wchar_t *path, const wchar_t *aumid, uint8_t *out_rgba) {
+static bool extract_icon_rgba_ex(const wchar_t *path, const wchar_t *aumid, bool skip_uwp_asset, uint8_t *out_rgba) {
     if ((!path || !path[0]) && (!aumid || !aumid[0])) return false;
     wchar_t norm[1024];
     const wchar_t *use_path = path;
@@ -1841,7 +1880,7 @@ static bool extract_icon_rgba_ex(const wchar_t *path, const wchar_t *aumid, uint
     }
     HRESULT co = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     bool co_ok = SUCCEEDED(co);
-    bool ok = extract_icon_rgba_core(use_path, aumid, 0, out_rgba);
+    bool ok = extract_icon_rgba_core(use_path, aumid, 0, skip_uwp_asset, out_rgba);
     if (co_ok) CoUninitialize();
     return ok;
 }
@@ -1877,11 +1916,12 @@ static uint64_t hash_key_w(const wchar_t *path, const wchar_t *aumid) {
     return h ? h : 1;
 }
 
-static uint32_t icon_lookup_common(const wchar_t *path, const wchar_t *aumid) {
+static uint32_t icon_lookup_common_ex(const wchar_t *path, const wchar_t *aumid, bool skip_uwp_asset) {
     bool has_path = path && path[0];
     bool has_aumid = aumid && aumid[0];
     if (!has_path && !has_aumid) return TM_ICON_DEFAULT_EXE;
     uint64_t hash = hash_key_w(path, aumid);
+    if (skip_uwp_asset) hash ^= 0xD6E8FEB86659FD93ULL;
 
     // Fast hit path: shared lock only, no disk access. Also checks the negative
     // cache so an unextractable path is never rescanned.
@@ -1897,7 +1937,7 @@ static uint32_t icon_lookup_common(const wchar_t *path, const wchar_t *aumid) {
     if (failed_before) return TM_ICON_DEFAULT_EXE;
 
     uint8_t rgba[TM_ICON_BYTES];
-    bool extracted = extract_icon_rgba_ex(path, aumid, rgba);
+    bool extracted = extract_icon_rgba_ex(path, aumid, skip_uwp_asset, rgba);
     if (extracted && !icon_has_pixels(rgba, TM_ICON_DIM)) extracted = false;
 
     uint32_t slot = 0;
@@ -1944,18 +1984,76 @@ static uint32_t icon_lookup_common(const wchar_t *path, const wchar_t *aumid) {
 }
 
 uint32_t tm_meta_icon_for_path(const wchar_t *path) {
-    return icon_lookup_common(path, NULL);
+    return icon_lookup_common_ex(path, NULL, false);
 }
 
 uint32_t tm_meta_icon_for_aumid(const wchar_t *aumid) {
     if (!aumid || !aumid[0]) return TM_ICON_DEFAULT_EXE;
-    return icon_lookup_common(NULL, aumid);
+    return icon_lookup_common_ex(NULL, aumid, false);
 }
 
 // Internal worker variant that also supplies the process's Application User
 // Model ID so packaged apps resolve via shell:AppsFolder<AUMID>.
+static uint32_t icon_lookup_common(const wchar_t *path, const wchar_t *aumid) {
+    return icon_lookup_common_ex(path, aumid, false);
+}
+
+static uint32_t tm_meta_icon_for_exe_only(const wchar_t *path) {
+    return icon_lookup_common_ex(path, NULL, true);
+}
+
+uint32_t tm_meta_icon_for_path_small(const wchar_t *path) {
+    if (!path || !path[0]) return TM_ICON_DEFAULT_EXE;
+    uint64_t hash = hash_path_w(path) ^ 0xA24BAED4963EE407ULL;
+    AcquireSRWLockShared(&g_icon_lock);
+    uint32_t found = icon_find_locked(hash);
+    if (found) { icon_bump_lru_locked(found); ReleaseSRWLockShared(&g_icon_lock); return found; }
+    bool fb = icon_fail_has_locked(hash);
+    ReleaseSRWLockShared(&g_icon_lock);
+    if (fb) return TM_ICON_DEFAULT_EXE;
+    uint8_t rgba[TM_ICON_BYTES];
+    HRESULT co = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    bool ok = extract_shell_icon_small(path, rgba) && icon_has_pixels(rgba, TM_ICON_DIM);
+    if (SUCCEEDED(co)) CoUninitialize();
+    AcquireSRWLockExclusive(&g_icon_lock);
+    found = icon_find_locked(hash);
+    if (found) { icon_bump_lru_locked(found); ReleaseSRWLockExclusive(&g_icon_lock); return found; }
+    if (!ok) { icon_fail_add_locked(hash); ReleaseSRWLockExclusive(&g_icon_lock); return TM_ICON_DEFAULT_EXE; }
+    uint32_t slot = (g_icon_next < TM_ICON_SERVICE) ? g_icon_next++ : TM_ICON_FIRST_PROC;
+    memcpy(g_icon_slots[slot].px, rgba, TM_ICON_BYTES);
+    g_icon_slots[slot].path_hash = hash;
+    atomic_fetch_add_explicit(&g_icon_slots[slot].rev, 1u, memory_order_release);
+    icon_bump_lru_locked(slot);
+    icon_gen_bump();
+    ReleaseSRWLockExclusive(&g_icon_lock);
+    return slot;
+}
+
+uint32_t tm_meta_icon_blank_doc(void) {
+    const uint64_t hash = 0x517CC1B727220A95ULL;
+    AcquireSRWLockShared(&g_icon_lock);
+    uint32_t found = icon_find_locked(hash);
+    if (found) { icon_bump_lru_locked(found); ReleaseSRWLockShared(&g_icon_lock); return found; }
+    ReleaseSRWLockShared(&g_icon_lock);
+    SHFILEINFOW sfi; memset(&sfi, 0, sizeof sfi);
+    uint8_t rgba[TM_ICON_BYTES]; bool ok = false;
+    if (SHGetFileInfoW(L"Program", FILE_ATTRIBUTE_NORMAL, &sfi, sizeof sfi, SHGFI_ICON | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES) && sfi.hIcon) {
+        ok = hicon_to_icon24(sfi.hIcon, 16, rgba) && icon_has_pixels(rgba, TM_ICON_DIM);
+        DestroyIcon(sfi.hIcon);
+    }
+    if (!ok) return TM_ICON_DEFAULT_EXE;
+    AcquireSRWLockExclusive(&g_icon_lock);
+    uint32_t slot = (g_icon_next < TM_ICON_SERVICE) ? g_icon_next++ : TM_ICON_FIRST_PROC;
+    memcpy(g_icon_slots[slot].px, rgba, TM_ICON_BYTES);
+    g_icon_slots[slot].path_hash = hash;
+    atomic_fetch_add_explicit(&g_icon_slots[slot].rev, 1u, memory_order_release);
+    icon_bump_lru_locked(slot); icon_gen_bump();
+    ReleaseSRWLockExclusive(&g_icon_lock);
+    return slot;
+}
+
 static uint32_t tm_meta_icon_for_path_aumid(const wchar_t *path, const wchar_t *aumid) {
-    return icon_lookup_common(path, aumid);
+    return icon_lookup_common_ex(path, aumid, false);
 }
 
 uint32_t tm_meta_icon_rev(uint32_t slot) {
@@ -2095,13 +2193,7 @@ static void fallback_desc_from_exe(const char *name, char *out, size_t cap) {
     out[0] = 0;
     if (!name || !name[0]) return;
     size_t n = strlen(name);
-    if (n > 4) {
-        const char *ext = name + n - 4;
-        if (ext[0] == '.' && (ext[1] == 'e' || ext[1] == 'E') &&
-            (ext[2] == 'x' || ext[2] == 'X') && (ext[3] == 'e' || ext[3] == 'E')) {
-            n -= 4;
-        }
-    }
+    /* Keep .exe suffix when PE has no FileDescription (matches Windows 11 Task Manager). */
     if (n >= cap) n = cap - 1;
     memcpy(out, name, n);
     out[n] = 0;
@@ -2109,6 +2201,7 @@ static void fallback_desc_from_exe(const char *name, char *out, size_t cap) {
 
 static void meta_request_reset_locked(TmProcMeta *e, uint32_t pid, const char *name) {
     e->icon_slot = TM_ICON_DEFAULT_EXE;
+    e->exe_icon_slot = TM_ICON_DEFAULT_EXE;
     e->ready = 0;
     e->queued = 0;
     e->cmd_state = 0;
@@ -2146,6 +2239,7 @@ bool tm_meta_try_request(uint32_t pid, const wchar_t *exe_name) {
             e->queued = 0;
             e->cmd_state = 0;
             e->icon_slot = TM_ICON_DEFAULT_EXE;
+    e->exe_icon_slot = TM_ICON_DEFAULT_EXE;
             e->gen++;
             e->path_w[0] = 0;
             e->path[0] = 0;
@@ -2550,7 +2644,22 @@ static void meta_process_item(TmQueueItem item) {
     char desc[128] = {0};
     char pub[128] = {0};
     uint32_t icon = TM_ICON_DEFAULT_EXE;
-    if (have_path) {
+    bool from_icon_fallback = false;
+    if (!have_path) {
+        char req_name[96] = {0};
+        AcquireSRWLockShared(&g_meta_lock);
+        TmProcMeta *me = meta_find_locked(pid);
+        if (me && me->gen == item.gen && me->desc[0]) copy_z(req_name, sizeof req_name, me->desc);
+        ReleaseSRWLockShared(&g_meta_lock);
+        if (_stricmp(req_name, "MsMpEng.exe") == 0 || _stricmp(req_name, "NisSrv.exe") == 0) {
+            const wchar_t *dp = L"C:\\Windows\\System32\\SecurityHealthSystray.exe";
+            if (GetFileAttributesW(dp) != INVALID_FILE_ATTRIBUTES) { wcsncpy(path_w, dp, 1023); path_w[1023] = 0; have_path = true; from_icon_fallback = true; }
+        } else if (_stricmp(req_name, "conhost.exe") == 0) {
+            const wchar_t *cp = L"C:\\Windows\\System32\\conhost.exe";
+            if (GetFileAttributesW(cp) != INVALID_FILE_ATTRIBUTES) { wcsncpy(path_w, cp, 1023); path_w[1023] = 0; have_path = true; }
+        }
+    }
+    if (have_path && !from_icon_fallback) {
         // Version info cache keyed by normalized path hash (worker thread only).
         uint64_t ph = hash_path_w(path_w);
         if (g_ver_cache) {
@@ -2571,13 +2680,14 @@ static void meta_process_item(TmQueueItem item) {
     }
     if (desc[0] && !desc[1]) desc[0] = 0; // guard corrupt 1-char PE FileDescription (e.g. "C")
     if (aumid[0]) {
-        if (query_aumid_display_name(aumid, pkg_desc, sizeof pkg_desc)) {
-            copy_z(desc, sizeof desc, pkg_desc);
-        }
+        (void)query_aumid_display_name(aumid, pkg_desc, sizeof pkg_desc);
+    }
+    uint32_t exe_icon = TM_ICON_DEFAULT_EXE;
+    if (have_path) {
+        exe_icon = tm_meta_icon_for_exe_only(path_w);
     }
     if (have_path || aumid[0]) {
-        icon = tm_meta_icon_for_path_aumid(have_path ? path_w : NULL,
-                                           aumid[0] ? aumid : NULL);
+        icon = aumid[0] ? tm_meta_icon_for_path_aumid(have_path ? path_w : NULL, aumid) : exe_icon;
     }
 
     AcquireSRWLockExclusive(&g_meta_lock);
@@ -2597,11 +2707,179 @@ static void meta_process_item(TmQueueItem item) {
             if (pkg_fam[0]) copy_z(e->pkg, sizeof e->pkg, pkg_fam);
             if (pkg_desc[0]) copy_z(e->pkg_desc, sizeof e->pkg_desc, pkg_desc);
             e->icon_slot = icon;
+            e->exe_icon_slot = exe_icon;
             e->ready = 1;
         }
         e->queued = 0;
     }
     ReleaseSRWLockExclusive(&g_meta_lock);
+}
+
+void tm_meta_get_pkg_desc(uint32_t pid, char *out, size_t cap) {
+    if (out && cap) out[0] = 0;
+    if (pid == 0 || pid == 4 || !out || cap == 0) return;
+    AcquireSRWLockShared(&g_meta_lock);
+    TmProcMeta *e = meta_find_locked(pid);
+    if (e && e->pkg_desc[0]) copy_z(out, cap, e->pkg_desc);
+    ReleaseSRWLockShared(&g_meta_lock);
+}
+
+uint32_t tm_meta_get_exe_icon(uint32_t pid) {
+    if (pid == 0 || pid == 4) return TM_ICON_DEFAULT_EXE;
+    uint32_t slot = TM_ICON_DEFAULT_EXE;
+    AcquireSRWLockShared(&g_meta_lock);
+    TmProcMeta *e = meta_find_locked(pid);
+    if (e && e->ready && e->exe_icon_slot > 0 && e->exe_icon_slot < TM_ICON_SLOTS) slot = e->exe_icon_slot;
+    ReleaseSRWLockShared(&g_meta_lock);
+    return slot;
+}
+
+bool tm_meta_aumid_display(const wchar_t *aumid, char *out, size_t cap) {
+    return query_aumid_display_name(aumid, out, cap);
+}
+
+static void uwp_ensure_enumerated(void) {
+    if (atomic_load_explicit(&g_uwp_enum_done, memory_order_acquire)) return;
+    static const GUID k_iid_si = { 0x43826d1eu, 0xe718u, 0x42eeu, { 0xbcu, 0x55u, 0xa1u, 0xe2u, 0x61u, 0xc3u, 0x7bu, 0xfeu } };
+    static const GUID k_bhid_enum = { 0x94f60519u, 0x2850u, 0x4924u, { 0xaau, 0x5au, 0xd1u, 0x5eu, 0x84u, 0x86u, 0x80u, 0x39u } };
+    static const GUID k_iid_enum = { 0x70629033u, 0xe363u, 0x4a28u, { 0xa5u, 0x67u, 0x0du, 0xb7u, 0x80u, 0x06u, 0xe6u, 0xd7u } };
+    HRESULT hr_co = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    TmUwpEntry tmp[160];
+    uint32_t count = 0;
+    IShellItem *folder = NULL;
+    if (SUCCEEDED(SHCreateItemFromParsingName(L"shell:AppsFolder", NULL, &k_iid_si, (void **)&folder)) && folder) {
+        IEnumShellItems *en = NULL;
+        if (SUCCEEDED(folder->lpVtbl->BindToHandler(folder, NULL, &k_bhid_enum, &k_iid_enum, (void **)&en)) && en) {
+            IShellItem *it = NULL;
+            ULONG fetched = 0;
+            while (count < 160u && en->lpVtbl->Next(en, 1, &it, &fetched) == S_OK && fetched == 1 && it) {
+                PWSTR parse = NULL;
+                if (SUCCEEDED(it->lpVtbl->GetDisplayName(it, SIGDN_PARENTRELATIVEPARSING, &parse)) && parse) {
+                    if (wcschr(parse, L'!') != NULL) {
+                        PWSTR disp = NULL;
+                        if (SUCCEEDED(it->lpVtbl->GetDisplayName(it, SIGDN_NORMALDISPLAY, &disp)) && disp) {
+                            char nm[128];
+                            w2u(disp, nm, sizeof nm);
+                            CoTaskMemFree(disp);
+                            if (nm[0] && nm[1]) {
+                                if (wcsstr(parse, L"Microsoft.Getstarted")) { CoTaskMemFree(parse); it->lpVtbl->Release(it); it = NULL; continue; }
+                                const char *use_nm = nm;
+                                if (wcsstr(parse, L"M365Companions")) use_nm = "Microsoft 365 companions";
+                                else if (wcsstr(parse, L"windowscommunicationsapps")) use_nm = "Mail and Calendar";
+                                bool dup_u = false;
+                                for (uint32_t dk = 0; dk < count; dk++) if (_stricmp(tmp[dk].name, use_nm) == 0) { dup_u = true; break; }
+                                if (!dup_u) {
+                                    copy_z(tmp[count].name, sizeof tmp[count].name, use_nm);
+                                    wcsncpy(tmp[count].aumid, parse, 255);
+                                    tmp[count].aumid[255] = 0;
+                                    tmp[count].icon_slot = TM_ICON_DEFAULT_EXE;
+                                    count++;
+                                }
+                            }
+                        }
+                    }
+                    CoTaskMemFree(parse);
+                }
+                it->lpVtbl->Release(it);
+                it = NULL;
+            }
+            en->lpVtbl->Release(en);
+        }
+        folder->lpVtbl->Release(folder);
+    }
+    if (SUCCEEDED(hr_co)) CoUninitialize();
+    AcquireSRWLockExclusive(&g_uwp_lock);
+    if (!atomic_load_explicit(&g_uwp_enum_done, memory_order_relaxed)) {
+        for (uint32_t i = 0; i < count; i++) g_uwp_list[i] = tmp[i];
+        g_uwp_count = count;
+        g_uwp_icon_cursor = 0;
+        atomic_store_explicit(&g_uwp_enum_done, true, memory_order_release);
+    }
+    ReleaseSRWLockExclusive(&g_uwp_lock);
+    if (g_meta_event) SetEvent(g_meta_event);
+}
+
+void tm_meta_uwp_enum_bg(void) {
+    uwp_ensure_enumerated();
+    if (g_meta_event) SetEvent(g_meta_event);
+}
+
+void tm_meta_uwp_prefetch_start(void) {
+    atomic_store_explicit(&g_uwp_priority, true, memory_order_release);
+    uwp_ensure_enumerated();
+    if (g_meta_event) SetEvent(g_meta_event);
+}
+
+uint32_t tm_meta_uwp_icon_cached(const char *name) {
+    if (!name || !name[0] || !atomic_load_explicit(&g_uwp_enum_done, memory_order_acquire)) return 0;
+    uint32_t sl = 0;
+    AcquireSRWLockShared(&g_uwp_lock);
+    for (uint32_t i = 0; i < g_uwp_count; i++) {
+        if (_stricmp(g_uwp_list[i].name, name) == 0 && g_uwp_list[i].icon_slot > TM_ICON_DEFAULT_EXE && g_uwp_list[i].icon_slot < TM_ICON_SLOTS) {
+            sl = g_uwp_list[i].icon_slot; break;
+        }
+    }
+    ReleaseSRWLockShared(&g_uwp_lock);
+    return sl;
+}
+
+uint32_t tm_meta_uwp_icon_for_name(const char *name) {
+    if (!name || !name[0] || !atomic_load_explicit(&g_uwp_enum_done, memory_order_acquire)) return 0;
+    uint32_t sl = 0, idx = UINT32_MAX;
+    wchar_t aumid[256] = L"";
+    AcquireSRWLockShared(&g_uwp_lock);
+    for (uint32_t i = 0; i < g_uwp_count; i++) {
+        if (_stricmp(g_uwp_list[i].name, name) == 0) {
+            if (g_uwp_list[i].icon_slot > TM_ICON_DEFAULT_EXE && g_uwp_list[i].icon_slot < TM_ICON_SLOTS) sl = g_uwp_list[i].icon_slot;
+            else { idx = i; wcsncpy(aumid, g_uwp_list[i].aumid, 255); aumid[255] = 0; }
+            break;
+        }
+    }
+    ReleaseSRWLockShared(&g_uwp_lock);
+    if (!sl && idx != UINT32_MAX && aumid[0]) {
+        sl = tm_meta_icon_for_aumid(aumid);
+        if (sl > TM_ICON_DEFAULT_EXE && sl < TM_ICON_SLOTS) {
+            AcquireSRWLockExclusive(&g_uwp_lock);
+            if (idx < g_uwp_count) g_uwp_list[idx].icon_slot = sl;
+            ReleaseSRWLockExclusive(&g_uwp_lock);
+        }
+    }
+    return sl;
+}
+
+void tm_meta_enum_uwp_apps(TmUwpAppCb cb, void *ctx) {
+    if (!cb) return;
+    uwp_ensure_enumerated();
+    TmUwpEntry snap[160];
+    uint32_t n = 0;
+    AcquireSRWLockShared(&g_uwp_lock);
+    n = g_uwp_count;
+    for (uint32_t i = 0; i < n; i++) snap[i] = g_uwp_list[i];
+    ReleaseSRWLockShared(&g_uwp_lock);
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t slot = (snap[i].icon_slot > 0 && snap[i].icon_slot < TM_ICON_SLOTS) ? snap[i].icon_slot : TM_ICON_DEFAULT_EXE;
+        cb(snap[i].name, slot, ctx);
+    }
+}
+
+bool tm_meta_find_aumid_by_pfn(const wchar_t *pfn, wchar_t *aumid_out, size_t acap, char *name_out, size_t ncap) {
+    if (aumid_out && acap) aumid_out[0] = 0;
+    if (name_out && ncap) name_out[0] = 0;
+    if (!pfn || !pfn[0]) return false;
+    uwp_ensure_enumerated();
+    size_t plen = wcslen(pfn);
+    bool found = false;
+    AcquireSRWLockShared(&g_uwp_lock);
+    for (uint32_t i = 0; i < g_uwp_count; i++) {
+        if (_wcsnicmp(g_uwp_list[i].aumid, pfn, plen) == 0 && g_uwp_list[i].aumid[plen] == L'!') {
+            if (aumid_out && acap) { wcsncpy(aumid_out, g_uwp_list[i].aumid, acap - 1); aumid_out[acap - 1] = 0; }
+            if (name_out && ncap) copy_z(name_out, ncap, g_uwp_list[i].name);
+            found = true;
+            break;
+        }
+    }
+    ReleaseSRWLockShared(&g_uwp_lock);
+    return found;
 }
 
 void tm_meta_get_pkg(uint32_t pid, char *pkg_out, size_t pkg_cap) {
@@ -2679,6 +2957,30 @@ static DWORD WINAPI meta_worker_proc(LPVOID param) {
             if (atomic_load(&g_stop)) break;
             TmQueueItem item;
             bool has = false;
+            if (atomic_load_explicit(&g_uwp_priority, memory_order_acquire) && atomic_load_explicit(&g_uwp_enum_done, memory_order_acquire)) {
+                wchar_t ua[256] = L""; uint32_t ui = 0; bool has_u = false;
+                AcquireSRWLockExclusive(&g_uwp_lock);
+                if (g_uwp_icon_cursor < g_uwp_count) {
+                    ui = g_uwp_icon_cursor++;
+                    wcsncpy(ua, g_uwp_list[ui].aumid, 255); ua[255] = 0;
+                    has_u = true;
+                } else {
+                    atomic_store_explicit(&g_uwp_priority, false, memory_order_release);
+                }
+                ReleaseSRWLockExclusive(&g_uwp_lock);
+                if (has_u && ua[0]) {
+                    uint32_t sl = tm_meta_icon_for_aumid(ua);
+                    if (sl > 0 && sl < TM_ICON_SLOTS) {
+                        AcquireSRWLockExclusive(&g_uwp_lock);
+                        if (ui < g_uwp_count) g_uwp_list[ui].icon_slot = sl;
+                        ReleaseSRWLockExclusive(&g_uwp_lock);
+                    }
+                    uint64_t now_u = GetTickCount64();
+                    if (now_u - last_wake >= TM_WAKE_MS) { tm_win_wake(); last_wake = now_u; pending_wake = false; }
+                    else pending_wake = true;
+                    continue;
+                }
+            }
             AcquireSRWLockExclusive(&g_meta_lock);
             if (g_q_count > 0) {
                 item = g_queue[g_q_head];
@@ -2687,7 +2989,31 @@ static DWORD WINAPI meta_worker_proc(LPVOID param) {
                 has = true;
             }
             ReleaseSRWLockExclusive(&g_meta_lock);
-            if (!has) break;
+            if (!has) {
+                if (atomic_load_explicit(&g_uwp_enum_done, memory_order_acquire)) {
+                    wchar_t ua[256] = L"";
+                    uint32_t ui = 0;
+                    bool has_u = false;
+                    AcquireSRWLockExclusive(&g_uwp_lock);
+                    if (g_uwp_icon_cursor < g_uwp_count) {
+                        ui = g_uwp_icon_cursor++;
+                        wcsncpy(ua, g_uwp_list[ui].aumid, 255); ua[255] = 0;
+                        has_u = true;
+                    }
+                    ReleaseSRWLockExclusive(&g_uwp_lock);
+                    if (has_u && ua[0]) {
+                        uint32_t sl = tm_meta_icon_for_aumid(ua);
+                        if (sl > 0 && sl < TM_ICON_SLOTS) {
+                            AcquireSRWLockExclusive(&g_uwp_lock);
+                            if (ui < g_uwp_count) g_uwp_list[ui].icon_slot = sl;
+                            ReleaseSRWLockExclusive(&g_uwp_lock);
+                        }
+                        pending_wake = true;
+                        continue;
+                    }
+                }
+                break;
+            }
             meta_process_item(item);
             uint64_t now = GetTickCount64();
             if (now - last_wake >= TM_WAKE_MS) {
@@ -2729,11 +3055,12 @@ void tm_meta_init(void) {
     icon_gen_bump();
     {
         HICON hsvc = NULL;
-        if (ExtractIconExW(L"C:\\Windows\\System32\\Taskmgr.exe", 2, &hsvc, NULL, 1) == 0 || !hsvc) {
-            ExtractIconExW(L"C:\\Windows\\System32\\filemgmt.dll", 0, &hsvc, NULL, 1);
+        if (ExtractIconExW(L"C:\\Windows\\System32\\Taskmgr.exe", 2, NULL, &hsvc, 1) == 0 || !hsvc) {
+            ExtractIconExW(L"C:\\Windows\\System32\\Taskmgr.exe", 2, &hsvc, NULL, 1);
         }
+        if (!hsvc) ExtractIconExW(L"C:\\Windows\\System32\\filemgmt.dll", 0, NULL, &hsvc, 1);
         if (hsvc) {
-            if (hicon_to_icon24(hsvc, 24, g_icon_slots[TM_ICON_SERVICE].px)) {
+            if (hicon_to_icon24(hsvc, 16, g_icon_slots[TM_ICON_SERVICE].px)) {
                 atomic_store_explicit(&g_icon_slots[TM_ICON_SERVICE].rev, 1u, memory_order_relaxed);
                 g_icon_slots[TM_ICON_SERVICE].path_hash = 0;
                 atomic_store_explicit(&g_icon_slots[TM_ICON_SERVICE].last_used, 0, memory_order_relaxed);
