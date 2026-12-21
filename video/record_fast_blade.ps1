@@ -839,9 +839,8 @@ function Write-SeamPng {
                 $core = [math]::Max(0.0, 1.0 - $dist / 1.6)
                 $halo = [math]::Max(0.0, 1.0 - $dist / (($sw - 1) / 2.0))
                 $a = [math]::Min(255, [int]((255.0 * $core + 120.0 * $halo * $halo) * $edge))
-                $r = [math]::Min(255, [int](110 + 140 * $core))
-                $g = [math]::Min(255, [int](196 + 56 * $core))
-                $b = 255
+                $a = [math]::Min(255, [int]((245.0 * $core + 28.0 * $halo * $halo) * $edge))
+                $r = 250; $g = 250; $b = 250
                 $bmp.SetPixel($x, $y, [System.Drawing.Color]::FromArgb($a, $r, $g, $b))
             }
         }
@@ -901,8 +900,8 @@ function Build-WipeClip {
         [void]$f.Add('[' + (2 * $k + 1) + ':v]scale=1660:1244:flags=lanczos,format=yuv420p,fps=' + $Fps + ',trim=duration=' + $caseDurStr + ',setpts=PTS-STARTPTS[' + $otag + ']')
         [void]$f.Add('[' + $tag + '][' + $otag + ']xfade=transition=wipeleft:duration=1.2:offset=0.4[' + $xtag + ']')
     }
-    [void]$f.Add('color=c=0x0E0E10:s=2560x1440:r=' + $Fps + ':d=' + $caseDurStr + '[bgA]')
-    [void]$f.Add('color=c=0x0E0E10:s=2560x1440:r=' + $Fps + ':d=' + $caseDurStr + '[bgB]')
+    [void]$f.Add('color=c=0x0C0C0C:s=2560x1440:r=' + $Fps + ':d=' + $caseDurStr + '[bgA]')
+    [void]$f.Add('color=c=0x0C0C0C:s=2560x1440:r=' + $Fps + ':d=' + $caseDurStr + '[bgB]')
     [void]$f.Add('[4:v]format=rgba,split=2[ovA][ovB]')
     [void]$f.Add('[5:v]format=rgba,split=2[seamA][seamB]')
     [void]$f.Add('[bgA][x0]overlay=x=450:y=136:shortest=1[c0a]')
