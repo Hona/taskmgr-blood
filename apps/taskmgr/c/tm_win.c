@@ -75,11 +75,9 @@ static _Atomic(int64_t)   g_wheel_dy = 0;
 static _Atomic(int64_t)   g_hwheel_seq = 0;
 static _Atomic(int64_t)   g_hwheel_dx = 0;
 static _Atomic(int)       g_resize_cursor = 0;
-static _Atomic(int)       g_dpi_pct = 0;
-static _Atomic(int)       g_scale_pct = -1; // cached TASKMGR_SCALE * 100 (-1 = unread, 0 = unset)
+static float             g_scale_override; // immutable after initialization, in pixels per point
 
 static bool get_env_w(const wchar_t *name, wchar_t *out, size_t cap);
-static int  scale_percent(void);
 static _Atomic(int)       g_mouse_x = -10000;
 static _Atomic(int)       g_mouse_y = -10000;
 static _Atomic(int64_t)   g_ext_tab_seq = 0;
@@ -1301,16 +1299,14 @@ static int window_dpi(HWND hwnd) {
     return cached > 0 ? cached : 96;
 }
 
-static void update_dpi_pct(int dpi) {
-    if (dpi < 48) dpi = 96;
-    int pct = (int)MulDiv(dpi, 100, 96);
-    if (pct <= 0) pct = 100;
-    atomic_store(&g_dpi_pct, pct);
+// Keep hit testing and logical window dimensions in the renderer's coordinate space.
+static float window_scale(int dpi) {
+    if (g_scale_override > 0.0f) return g_scale_override;
+    return dpi >= 48 ? (float)dpi / 96.0f : 1.0f;
 }
 
 static int px_to_pt(int px, int dpi) {
-    if (dpi <= 0) dpi = 96;
-    return (int)llround((double)px * 96.0 / (double)dpi);
+    return (int)lroundf((float)px / window_scale(dpi));
 }
 
 static void update_search_defaults(int ww) {
@@ -1332,7 +1328,6 @@ static void update_metrics_from_hwnd(HWND hwnd) {
         int ww = px_to_pt((int)(rc.right - rc.left), dpi);
         int wh = px_to_pt((int)(rc.bottom - rc.top), dpi);
         atomic_store(&g_dpi, dpi);
-        update_dpi_pct(dpi);
         atomic_store(&g_win_w_pt, ww);
         atomic_store(&g_win_h_pt, wh);
         update_search_defaults(ww);
@@ -1596,7 +1591,6 @@ static LRESULT CALLBACK tm_subclass_proc(HWND hwnd, UINT msg, WPARAM wParam, LPA
             if (nd == 0) nd = (UINT)window_dpi(hwnd);
             if (nd > 0) {
                 atomic_store(&g_dpi, (int)nd);
-                update_dpi_pct((int)nd);
             }
             LRESULT r = DefSubclassProc(hwnd, msg, wParam, lParam);
             update_metrics_from_hwnd(hwnd);
@@ -1614,16 +1608,9 @@ static LRESULT CALLBACK tm_subclass_proc(HWND hwnd, UINT msg, WPARAM wParam, LPA
             LRESULT r = DefSubclassProc(hwnd, msg, wParam, lParam);
             MINMAXINFO *mmi = (MINMAXINFO *)lParam;
             if (mmi) {
-                int dpi = window_dpi(hwnd);
-                if (dpi < 48) dpi = 96;
-                int spct = scale_percent();
-                if (spct > 0) {
-                    mmi->ptMinTrackSize.x = MulDiv(700, spct, 100);
-                    mmi->ptMinTrackSize.y = MulDiv(500, spct, 100);
-                } else {
-                    mmi->ptMinTrackSize.x = MulDiv(700, dpi, 96);
-                    mmi->ptMinTrackSize.y = MulDiv(500, dpi, 96);
-                }
+                float scale = window_scale(window_dpi(hwnd));
+                mmi->ptMinTrackSize.x = lroundf(700.0f * scale);
+                mmi->ptMinTrackSize.y = lroundf(500.0f * scale);
             }
             return r;
         }
@@ -1762,6 +1749,7 @@ static LRESULT CALLBACK tm_subclass_proc(HWND hwnd, UINT msg, WPARAM wParam, LPA
         }
         case WM_MOUSELEAVE: {
             g_tracking_client = false;
+            if (GetCapture() == hwnd) return DefSubclassProc(hwnd, msg, wParam, lParam);
             if (atomic_load_explicit(&g_mouse_x, memory_order_relaxed) != -10000 ||
                 atomic_load_explicit(&g_mouse_y, memory_order_relaxed) != -10000) {
                 atomic_store_explicit(&g_mouse_x, -10000, memory_order_relaxed);
@@ -2045,23 +2033,13 @@ static bool get_env_w(const wchar_t *name, wchar_t *out, size_t cap) {
     return true;
 }
 
-// Returns TASKMGR_SCALE * 100 clamped to 75..300, or 0 when unset/invalid.
-static int scale_percent(void) {
-    int cached = atomic_load_explicit(&g_scale_pct, memory_order_relaxed);
-    if (cached >= 0) return cached;
-    int pct = 0;
-    wchar_t wb[64];
-    if (get_env_w(L"TASKMGR_SCALE", wb, 64) && wb[0]) {
-        wchar_t *end = NULL;
-        double sc = wcstod(wb, &end);
-        if (end != wb && isfinite(sc)) {
-            if (sc < 0.75) sc = 0.75;
-            if (sc > 3.0) sc = 3.0;
-            pct = (int)llround(sc * 100.0);
-        }
-    }
-    atomic_store_explicit(&g_scale_pct, pct, memory_order_relaxed);
-    return pct;
+static float read_scale_override(void) {
+    wchar_t buf[32];
+    DWORD n = GetEnvironmentVariableW(L"TASKMGR_SCALE", buf, ARRAYSIZE(buf));
+    if (!n || n >= ARRAYSIZE(buf)) return 0.0f;
+    float scale = wcstof(buf, NULL);
+    if (!isfinite(scale) || scale <= 0.0f) return 0.0f;
+    return fminf(fmaxf(scale, 0.75f), 3.0f);
 }
 
 static bool next_cmd_arg(const wchar_t **pp, wchar_t *out, size_t cap) {
@@ -2413,6 +2391,7 @@ uint64_t tm_init(uint64_t host, uint32_t w_pt, uint32_t h_pt) {
     tm_meta_init();
     read_os_settings();
 
+    g_scale_override = read_scale_override();
     atomic_store(&g_host, host);
     atomic_store(&g_win_w_pt, (int)w_pt);
     atomic_store(&g_win_h_pt, (int)h_pt);
@@ -2611,13 +2590,8 @@ int64_t tm_get_i64(uint32_t cat, uint32_t a, uint32_t b) {
         }
         case TM_I_DARK_MODE: return (int64_t)atomic_load(&g_dark_mode);
         case TM_I_OS_BUILD: return (int64_t)atomic_load(&g_os_build);
-        case TM_I_DPI_PERCENT: {
-            int spct = scale_percent();
-            if (spct > 0) return (int64_t)spct;
-            int dpi = window_dpi(tm_win_hwnd());
-            if (dpi < 48) dpi = 96;
-            return (int64_t)MulDiv(dpi, 100, 96);
-        }
+        case TM_I_DPI_PERCENT:
+            return lroundf(window_scale(atomic_load_explicit(&g_dpi, memory_order_relaxed)) * 100.0f);
         case TM_I_SCROLL_WHEEL_SEQ: return atomic_load(&g_wheel_seq);
         case TM_I_SCROLL_WHEEL_DY: return atomic_load(&g_wheel_dy);
         case TM_I_HWHEEL_SEQ: return atomic_load(&g_hwheel_seq);
