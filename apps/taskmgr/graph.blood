@@ -256,8 +256,10 @@ priv fn graph_grid_cols(n: u32) -> u32 {
         4u32
     } else if n <= 20u32 {
         5u32
-    } else {
+    } else if n <= 64u32 {
         8u32
+    } else {
+        16u32
     }
 }
 
@@ -273,7 +275,7 @@ pub fn draw_cpu_core_grid<Msg>(mut v: ui.View<Msg>, key: str, w: f32, h: f32, co
     }
     let cols: u32 = graph_grid_cols(n)
     let rows: u32 = (n + cols - 1u32) / cols
-    let dense: bool = rows > 8u32
+    let dense: bool = n > 64u32 || gh < rows.to_f32() * 12.0 - 4.0
     let gap: f32 = if dense { 2.0 } else { 4.0 }
     let raw_w: f32 = (gw - gap * (cols - 1u32).to_f32()) / cols.to_f32()
     let raw_h: f32 = (gh - gap * (rows - 1u32).to_f32()) / rows.to_f32()
