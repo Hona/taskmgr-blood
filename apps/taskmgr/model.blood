@@ -218,28 +218,28 @@ pub fn on_run_task_change(move ch: ui.FieldChange) -> Msg { Msg.RunTaskChange { 
 
 // Snapshot row structs (populated in main.blood from TmHost; read purely in draw())
 pub struct ProcRow {
-    kind: i64          // 0=section, 1=group, 2=child
-    pid: u64
-    child_count: i64
-    expanded: bool
-    icon_slot: i64
-    status_flags: i64  // 1=efficiency, 2=suspended
-    group_id: u64
-    cpu_heat: i64
-    mem_heat: i64
-    disk_heat: i64
-    net_heat: i64
-    gpu_heat: i64
-    name: str
-    status: str
-    cpu: str
-    mem: str
-    disk: str
-    net: str
-    gpu: str
-    gpu_eng: str
-    sec_title: str
-    section_id: i64
+    kind: i64 = 0      // 0=section, 1=group, 2=child
+    pid: u64 = 0
+    child_count: i64 = 0
+    expanded: bool = false
+    icon_slot: i64 = 0
+    status_flags: i64 = 0 // 1=efficiency, 2=suspended
+    group_id: u64 = 0
+    cpu_heat: i64 = 0
+    mem_heat: i64 = 0
+    disk_heat: i64 = 0
+    net_heat: i64 = 0
+    gpu_heat: i64 = 0
+    name: str = ""
+    status: str = ""
+    cpu: str = ""
+    mem: str = ""
+    disk: str = ""
+    net: str = ""
+    gpu: str = ""
+    gpu_eng: str = ""
+    sec_title: str = ""
+    section_id: i64 = 0
     exe_name: str = ""
     cmdline: str = ""
     publisher: str = ""
@@ -334,12 +334,13 @@ pub struct PerfSide {
 }
 
 pub struct Snap {
+    icon_mask: [u64; 4] = [0u64; 4]
     hdr_cpu: str = "0%"
     hdr_mem: str = "0%"
     hdr_disk: str = "0%"
     hdr_net: str = "0%"
     hdr_gpu: str = "0%"
-    os_ver: str = "Windows 11"
+    os_ver: str = ""
     last_msg: str = ""
     bios_time: str = ""
     hist_since: str = ""

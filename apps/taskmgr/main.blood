@@ -2432,19 +2432,21 @@ priv fn zero_hist() -> [f32; 60] {
 priv fn refresh_snap(mut s: App, force_static: bool) needs { TmHost } {
     let g: u64 = TmHost.snap_begin()
     s.snap_gen = g
-    s.snap.hdr_cpu = c_str(1u32, 0u32, 0u32)
-    s.snap.hdr_mem = c_str(2u32, 0u32, 0u32)
-    s.snap.hdr_disk = c_str(3u32, 0u32, 0u32)
-    s.snap.hdr_net = c_str(4u32, 0u32, 0u32)
-    s.snap.hdr_gpu = c_str(5u32, 0u32, 0u32)
-    if force_static || s.snap.os_ver.len == 0u64 {
+    s.snap.icon_mask = [6u64, 0, 0, 0]
+    if (s.tab is Tab.Processes) || (s.tab is Tab.Users) {
+        s.snap.hdr_cpu = c_str(1u32, 0u32, 0u32)
+        s.snap.hdr_mem = c_str(2u32, 0u32, 0u32)
+        s.snap.hdr_disk = c_str(3u32, 0u32, 0u32)
+        s.snap.hdr_net = c_str(4u32, 0u32, 0u32)
+        s.snap.hdr_gpu = c_str(5u32, 0u32, 0u32)
+    }
+    if (s.tab is Tab.Settings) && (force_static || s.snap.os_ver.len == 0) {
         s.snap.os_ver = c_str(6u32, 0u32, 0u32)
     }
-    s.snap.last_msg = c_str(7u32, 0u32, 0u32)
-    if force_static || s.snap.bios_time.len == 0u64 {
+    if (s.tab is Tab.Startup) && (force_static || s.snap.bios_time.len == 0u64) {
         s.snap.bios_time = c_str(262u32, 0u32, 0u32)
     }
-    if force_static || s.snap.hist_since.len == 0u64 {
+    if (s.tab is Tab.AppHistory) && (force_static || s.snap.hist_since.len == 0u64) {
         s.snap.hist_since = c_str(261u32, 0u32, 0u32)
     }
     let cl_all = c_i64(113u32, 0u32, 0u32)
@@ -2498,32 +2500,39 @@ priv fn refresh_procs(mut s: App) needs { TmHost } {
     let a: u32 = first
     let pm: u32 = s.proc_col_mask
     while a < last {
+        let kind = c_i64(200u32, a, 0u32)
+        if kind == 0 {
+            s.snap.procs.push(ProcRow { sec_title: c_str(100, a, 12), section_id: c_i64(200, a, 7) })
+            a += 1
+            continue
+        }
         let pid_s0: str = if (pm & (1u32 << 8u32)) != 0u32 { c_str(100u32, a, 11u32) } else { "" }
         let pub0: str = if (pm & (1u32 << 9u32)) != 0u32 { c_str(100u32, a, 10u32) } else { "" }
         let exe0: str = if (pm & (1u32 << 10u32)) != 0u32 { c_str(100u32, a, 8u32) } else { "" }
         let cmd0: str = if (pm & (1u32 << 11u32)) != 0u32 { c_str(100u32, a, 9u32) } else { "" }
+        let icon_slot = c_i64(200u32, a, 4u32)
+        need_icon(mut s.snap, icon_slot)
         s.snap.procs.push(ProcRow {
-            kind: c_i64(200u32, a, 0u32),
+            kind,
             pid: c_i64(200u32, a, 1u32).to_u64(),
             child_count: c_i64(200u32, a, 2u32),
             expanded: c_i64(200u32, a, 3u32) != 0i64,
-            icon_slot: c_i64(200u32, a, 4u32),
+            icon_slot,
             status_flags: c_i64(200u32, a, 5u32),
             group_id: c_i64(200u32, a, 6u32).to_u64(),
             cpu_heat: c_i64(200u32, a, 8u32),
             mem_heat: c_i64(200u32, a, 9u32),
             disk_heat: c_i64(200u32, a, 10u32),
             net_heat: c_i64(200u32, a, 11u32),
-            gpu_heat: c_i64(200u32, a, 12u32),
+            gpu_heat: if (pm & 64) != 0 { c_i64(200, a, 12) } else { 0 },
             name: c_str(100u32, a, 0u32),
-            status: c_str(100u32, a, 1u32),
-            cpu: c_str(100u32, a, 2u32),
-            mem: c_str(100u32, a, 3u32),
-            disk: c_str(100u32, a, 4u32),
-            net: c_str(100u32, a, 5u32),
-            gpu: c_str(100u32, a, 6u32),
-            gpu_eng: c_str(100u32, a, 7u32),
-            sec_title: c_str(100u32, a, 12u32),
+            status: if (pm & (1u32 << 1u32)) != 0 { c_str(100u32, a, 1u32) } else { "" },
+            cpu: if (pm & (1u32 << 2u32)) != 0 { c_str(100u32, a, 2u32) } else { "" },
+            mem: if (pm & (1u32 << 3u32)) != 0 { c_str(100u32, a, 3u32) } else { "" },
+            disk: if (pm & (1u32 << 4u32)) != 0 { c_str(100u32, a, 4u32) } else { "" },
+            net: if (pm & (1u32 << 5u32)) != 0 { c_str(100u32, a, 5u32) } else { "" },
+            gpu: if (pm & (1u32 << 6u32)) != 0 { c_str(100u32, a, 6u32) } else { "" },
+            gpu_eng: if (pm & (1u32 << 7u32)) != 0 { c_str(100u32, a, 7u32) } else { "" },
             section_id: c_i64(200u32, a, 7u32),
             exe_name: exe0,
             cmdline: cmd0,
@@ -2536,7 +2545,14 @@ priv fn refresh_procs(mut s: App) needs { TmHost } {
 
 priv fn push_perf_vals(mut s: App, cat: u32, idx: u32) needs { TmHost } {
     let i: u32 = 0u32
-    while i < 18u32 {
+    let count: u32 = match cat {
+        210 => 15
+        220 => 11
+        230 => 12
+        240 => 10
+        _ => 18
+    }
+    while i < count {
         if cat == 210u32 || cat == 220u32 {
             s.snap.perf_vals.push(c_str(cat, i, 0u32))
         } else {
@@ -2690,6 +2706,25 @@ priv fn refresh_perf(mut s: App, force_static: bool) needs { TmHost } {
     }
 }
 
+// Details has a distinct display order and native string-field order. Filter by
+// column ID before crossing the FFI boundary (e.g. Description is field 6, column 7).
+fn detail_field(col: u32) -> u32 {
+    match col {
+        6 => 8
+        7 => 6
+        8 => 9
+        9 => 10
+        10 => 11
+        11 => 7
+        _ => col
+    }
+}
+
+priv fn detail_cell(mask: u32, row: u32, col: u32) -> str needs { TmHost } {
+    if (mask & (1u32 << col)) == 0 { return "" }
+    c_str(110, row, detail_field(col))
+}
+
 priv fn refresh_details(mut s: App) needs { TmHost } {
     let total_i = c_i64(105u32, 0u32, 0u32)
     let total: u32 = if total_i > 0 { total_i.to_u32() } else { 0u32 }
@@ -2707,37 +2742,31 @@ priv fn refresh_details(mut s: App) needs { TmHost } {
     let a: u32 = first
     let dm: u32 = s.detail_col_mask
     while a < last {
-        let io_r0: str = if (dm & (1u32 << 12u32)) != 0u32 { c_str(110u32, a, 12u32) } else { "" }
-        let io_w0: str = if (dm & (1u32 << 13u32)) != 0u32 { c_str(110u32, a, 13u32) } else { "" }
-        let ses0: str = if (dm & (1u32 << 14u32)) != 0u32 { c_str(110u32, a, 14u32) } else { "" }
-        let ctm0: str = if (dm & (1u32 << 15u32)) != 0u32 { c_str(110u32, a, 15u32) } else { "" }
-        let cmt0: str = if (dm & (1u32 << 16u32)) != 0u32 { c_str(110u32, a, 16u32) } else { "" }
-        let pp0: str = if (dm & (1u32 << 17u32)) != 0u32 { c_str(110u32, a, 17u32) } else { "" }
-        let np0: str = if (dm & (1u32 << 18u32)) != 0u32 { c_str(110u32, a, 18u32) } else { "" }
-        let pth0: str = if (dm & (1u32 << 19u32)) != 0u32 { c_str(110u32, a, 19u32) } else { "" }
+        let icon_slot = c_i64(210u32, a, 1u32)
+        need_icon(mut s.snap, icon_slot)
         s.snap.details.push(DetailRow {
             pid: c_i64(210u32, a, 0u32).to_u64(),
-            icon_slot: c_i64(210u32, a, 1u32),
-            name: c_str(110u32, a, 0u32),
-            pid_s: c_str(110u32, a, 1u32),
-            status: c_str(110u32, a, 2u32),
-            user: c_str(110u32, a, 3u32),
-            cpu: c_str(110u32, a, 4u32),
-            mem: c_str(110u32, a, 5u32),
-            arch: c_str(110u32, a, 8u32),
-            desc: c_str(110u32, a, 6u32),
-            priority: c_str(110u32, a, 9u32),
-            threads: c_str(110u32, a, 10u32),
-            handles: c_str(110u32, a, 11u32),
-            cmdline: c_str(110u32, a, 7u32),
-            io_reads: io_r0,
-            io_writes: io_w0,
-            session_s: ses0,
-            cpu_time: ctm0,
-            commit: cmt0,
-            paged_pool: pp0,
-            np_pool: np0,
-            path: pth0
+            icon_slot,
+            name: c_str(110, a, 0),
+            pid_s: detail_cell(dm, a, 1),
+            status: detail_cell(dm, a, 2),
+            user: detail_cell(dm, a, 3),
+            cpu: detail_cell(dm, a, 4),
+            mem: detail_cell(dm, a, 5),
+            arch: detail_cell(dm, a, 6),
+            desc: detail_cell(dm, a, 7),
+            priority: detail_cell(dm, a, 8),
+            threads: detail_cell(dm, a, 9),
+            handles: detail_cell(dm, a, 10),
+            cmdline: detail_cell(dm, a, 11),
+            io_reads: detail_cell(dm, a, 12),
+            io_writes: detail_cell(dm, a, 13),
+            session_s: detail_cell(dm, a, 14),
+            cpu_time: detail_cell(dm, a, 15),
+            commit: detail_cell(dm, a, 16),
+            paged_pool: detail_cell(dm, a, 17),
+            np_pool: detail_cell(dm, a, 18),
+            path: detail_cell(dm, a, 19)
         })
         a += 1u32
     }
@@ -2758,15 +2787,16 @@ priv fn refresh_services(mut s: App) needs { TmHost } {
     let end_i: u32 = first + page + 1
     let last: u32 = if total < end_i { total } else { end_i }
     let a: u32 = first
+    if a < last { need_icon(mut s.snap, 199) }
     while a < last {
         s.snap.svcs.push(SvcRow {
             pid: c_i64(220u32, a, 0u32).to_u64(),
             running: c_i64(220u32, a, 1u32),
             name: c_str(120u32, a, 0u32),
-            pid_s: c_str(120u32, a, 1u32),
-            desc: c_str(120u32, a, 2u32),
-            status: c_str(120u32, a, 3u32),
-            group: c_str(120u32, a, 4u32)
+            pid_s: if (s.svc_col_mask & (1u32 << 1u32)) != 0 { c_str(120u32, a, 1u32) } else { "" },
+            desc: if (s.svc_col_mask & (1u32 << 2u32)) != 0 { c_str(120u32, a, 2u32) } else { "" },
+            status: if (s.svc_col_mask & (1u32 << 3u32)) != 0 { c_str(120u32, a, 3u32) } else { "" },
+            group: if (s.svc_col_mask & 16) != 0 { c_str(120, a, 4) } else { "" }
         })
         a += 1u32
     }
@@ -2791,15 +2821,17 @@ priv fn refresh_startup(mut s: App) needs { TmHost } {
     while a < last {
         let knd0: str = if (sm & (1u32 << 4u32)) != 0u32 { c_str(130u32, a, 4u32) } else { "" }
         let scmd0: str = if (sm & (1u32 << 5u32)) != 0u32 { c_str(130u32, a, 5u32) } else { "" }
+        let icon_slot = c_i64(230u32, a, 2u32)
+        need_icon(mut s.snap, icon_slot)
         s.snap.startups.push(StartupRow {
             enabled: c_i64(230u32, a, 0u32) != 0i64,
             impact: c_i64(230u32, a, 1u32),
-            icon_slot: c_i64(230u32, a, 2u32),
+            icon_slot,
             orig_idx: c_i64(230u32, a, 3u32).to_u64(),
             name: c_str(130u32, a, 0u32),
-            publisher: c_str(130u32, a, 1u32),
-            status: c_str(130u32, a, 2u32),
-            impact_s: c_str(130u32, a, 3u32),
+            publisher: if (sm & 2) != 0 { c_str(130, a, 1) } else { "" },
+            status: if (sm & (1u32 << 2u32)) != 0 { c_str(130u32, a, 2u32) } else { "" },
+            impact_s: if (sm & 8) != 0 { c_str(130, a, 3) } else { "" },
             kind_s: knd0,
             cmdline: scmd0
         })
@@ -2827,17 +2859,19 @@ priv fn refresh_users(mut s: App) needs { TmHost } {
         let gpu0: str = if (um & (1u32 << 6u32)) != 0u32 { c_str(140u32, a, 6u32) } else { "" }
         let ses1: str = if (um & (1u32 << 7u32)) != 0u32 { c_str(140u32, a, 7u32) } else { "" }
         let cli0: str = if (um & (1u32 << 8u32)) != 0u32 { c_str(140u32, a, 8u32) } else { "" }
+        let icon_slot = c_i64(240u32, a, 4u32)
+        need_icon(mut s.snap, icon_slot)
         s.snap.users.push(UserRow {
             kind: c_i64(240u32, a, 0u32),
             id: c_i64(240u32, a, 1u32).to_u64(),
             expanded: c_i64(240u32, a, 2u32) != 0i64,
-            icon_slot: c_i64(240u32, a, 4u32),
+            icon_slot,
             name: c_str(140u32, a, 0u32),
-            status: c_str(140u32, a, 1u32),
-            cpu: c_str(140u32, a, 2u32),
-            mem: c_str(140u32, a, 3u32),
-            disk: c_str(140u32, a, 4u32),
-            net: c_str(140u32, a, 5u32),
+            status: if (um & (1u32 << 1u32)) != 0 { c_str(140u32, a, 1u32) } else { "" },
+            cpu: if (um & (1u32 << 2u32)) != 0 { c_str(140u32, a, 2u32) } else { "" },
+            mem: if (um & (1u32 << 3u32)) != 0 { c_str(140u32, a, 3u32) } else { "" },
+            disk: if (um & (1u32 << 4u32)) != 0 { c_str(140u32, a, 4u32) } else { "" },
+            net: if (um & (1u32 << 5u32)) != 0 { c_str(140u32, a, 5u32) } else { "" },
             gpu: gpu0,
             session_s: ses1,
             client: cli0
@@ -2865,14 +2899,16 @@ priv fn refresh_history(mut s: App) needs { TmHost } {
     while a < last {
         let til0: str = if (hm & (1u32 << 4u32)) != 0u32 { c_str(150u32, a, 4u32) } else { "" }
         let dwn0: str = if (hm & (1u32 << 5u32)) != 0u32 { c_str(150u32, a, 5u32) } else { "" }
+        let icon_slot = c_i64(250u32, a, 0u32)
+        need_icon(mut s.snap, icon_slot)
         s.snap.hists.push(HistRow {
-            icon_slot: c_i64(250u32, a, 0u32),
+            icon_slot,
             cpu_heat: c_i64(250u32, a, 1u32),
             net_heat: c_i64(250u32, a, 2u32),
             name: c_str(150u32, a, 0u32),
-            cpu_time: c_str(150u32, a, 1u32),
-            net: c_str(150u32, a, 2u32),
-            notifications: c_str(150u32, a, 3u32),
+            cpu_time: if (hm & 2) != 0 { c_str(150, a, 1) } else { "" },
+            net: if (hm & (1u32 << 2u32)) != 0 { c_str(150u32, a, 2u32) } else { "" },
+            notifications: if (hm & 8) != 0 { c_str(150, a, 3) } else { "" },
             tile: til0,
             downloads: dwn0
         })
@@ -2881,7 +2917,7 @@ priv fn refresh_history(mut s: App) needs { TmHost } {
 }
 
 priv fn sync_selection_flags(mut s: App) {
-    if s.proc_sel_pid != 0u64 {
+    if (s.tab is Tab.Processes) && s.proc_sel_pid != 0u64 {
         let n: u64 = s.snap.procs.len()
         let i: u64 = 0u64
         while i < n {
@@ -2895,7 +2931,7 @@ priv fn sync_selection_flags(mut s: App) {
             i += 1u64
         }
     }
-    if s.svc_sel_name.len > 0u64 {
+    if (s.tab is Tab.Services) && s.svc_sel_name.len > 0u64 {
         let n2: u64 = s.snap.svcs.len()
         let j: u64 = 0u64
         while j < n2 {
@@ -2906,7 +2942,7 @@ priv fn sync_selection_flags(mut s: App) {
             j += 1u64
         }
     }
-    if s.startup_sel_idx != 0xFFFFFFFFu64 {
+    if (s.tab is Tab.Startup) && s.startup_sel_idx != 0xFFFFFFFFu64 {
         let n3: u64 = s.snap.startups.len()
         let k: u64 = 0u64
         while k < n3 {
@@ -2922,36 +2958,56 @@ priv fn sync_selection_flags(mut s: App) {
 // Icon uploader + option sync + effectful event loop
 // ============================================================================
 
-priv fn sync_icons(mut sh: ui.Window, mut s: App, mut revs: Vec<u32>) -> u32 needs { ui.WindowHost, TmHost } {
-    let changed: bool = false
-    let done: u32 = 0u32
-    let slot: u32 = 1u32
-    while slot < 200u32 && done < 64u32 {
-        let rev_now: u32 = TmHost.get_i64(119u32, slot, 0u32).to_u32()
-        if rev_now != revs[slot.to_u64()] {
-            let rgba: [u8; 2304] = [0u8; 2304]
-            let packed: u64 = TmHost.get_icon(slot, mut rgba)
-            if packed != 0u64 {
-                let pw: u64 = packed & 0xFFFFu64
-                let ph: u64 = (packed >> 16u64) & 0xFFFFu64
-                let rev: u32 = (packed >> 32u64).to_u32()
-                let nbytes: u64 = pw * ph * 4u64
-                if pw > 0u64 && ph > 0u64 && nbytes <= 2304u64 {
-                    let cur: ui.ImageId = s.icons[slot.to_u64()]
-                    let id: ui.ImageId = sh.replace_image(cur, rgba[0u64..nbytes], pw, ph)
-                    s.icons[slot.to_u64()] = id
-                    revs[slot.to_u64()] = rev
-                    changed = true
-                    done += 1u32
-                }
-            } else {
-                revs[slot.to_u64()] = 0u32
-            }
-        }
-        slot += 1u32
+const ICON_BATCH: u32 = 64
+
+struct IconCache {
+    generation: i64 = 0
+    checked: [u64; 4] = [0u64; 4]
+    revision: [u32; 200] = [0u32; 200]
+}
+
+// Slot 0 is the change counter, not an image. The title and fallback use 1 and 2.
+fn need_icon(mut snap: Snap, slot: i64) {
+    if slot < 1 || slot >= 200 { return }
+    let i = slot.to_u64()
+    let word = i >> 6
+    snap.icon_mask[word] = snap.icon_mask[word] | (1u64 << (i & 63))
+}
+
+// Slots checked in this generation survive scrolling and tab changes. Hidden
+// slots are only examined when a visible row actually starts using them.
+priv fn sync_icons(mut sh: ui.Window, mut s: App, mut cache: IconCache, gen: i64, limit: u32) -> u32 needs { ui.WindowHost, TmHost } {
+    if gen != cache.generation || gen == 0 {
+        cache.checked = [0u64; 4]
+        cache.generation = gen
     }
-    let ret: u32 = done * 2u32
-    if changed { ret + 1u32 } else { ret }
+    let done = 0u32
+    for word in 0u64..4u64 {
+        let missing = s.snap.icon_mask[word] & (0xFFFF_FFFF_FFFF_FFFFu64 ^ cache.checked[word])
+        while missing != 0 {
+            let bit = missing.trailing_zeros()
+            let idx = (word << 6) + bit
+            missing = missing & (missing - 1)
+            let slot = idx.to_u32()
+            let rev = c_i64(119, slot, 0).to_u32()
+            if rev != cache.revision[idx] {
+                let rgba = [0u8; 2304]
+                let packed = TmHost.get_icon(slot, mut rgba)
+                let pw = packed & 0xFFFFu64
+                let ph = (packed >> 16) & 0xFFFFu64
+                let bytes = pw * ph * 4
+                if bytes == 0 || bytes > 2304 { continue }
+                let id = sh.replace_image(s.icons[idx], rgba[0u64..bytes], pw, ph)
+                if id.is_none() { continue }
+                s.icons[idx] = id
+                cache.revision[idx] = (packed >> 32).to_u32()
+                done += 1
+            }
+            cache.checked[word] = cache.checked[word] | (1u64 << bit)
+            if done == limit { return done }
+        }
+    }
+    done
 }
 
 priv fn hk_clamp(x: f32, lo: f32, hi: f32) -> f32 {
@@ -3238,14 +3294,8 @@ pub fn run() -> u8 needs { ui.WindowHost, TmHost } {
         return 0u8
     }
 
-    let app = App {}
-    let icon_revs: Vec<u32> = Vec.new<u32>()
-    let fi: u64 = 0u64
-    while fi < 200u64 {
-        app.icons.push(ui.ImageId.none())
-        icon_revs.push(0u32)
-        fi += 1u64
-    }
+    let app = App { icons: Vec.filled<ui.ImageId>(200, ui.ImageId.none()) }
+    let icon_cache = IconCache {}
 
     let saved_loaded: bool = c_i64(400u32, 100u32, 0u32) == 1i64
     let mock_on: bool = c_i64(500u32, 0u32, 0u32) == 1i64
@@ -3382,19 +3432,9 @@ pub fn run() -> u8 needs { ui.WindowHost, TmHost } {
         }
     }
     sync_selection_flags(mut app)
-    let si0: u32 = sync_icons(mut sh, mut app, mut icon_revs)
-    let pending_icons: bool = (si0 / 2u32) >= 16u32
-    if mock_on {
-        // Drain every mock icon before frame 0 so no icon loads late.
-        let icon_guard: u32 = 0u32
-        while pending_icons && icon_guard < 32u32 {
-            let sr_m: u32 = sync_icons(mut sh, mut app, mut icon_revs)
-            pending_icons = (sr_m / 2u32) >= 16u32
-            icon_guard += 1u32
-        }
-    }
-    let ig0: i64 = c_i64(118u32, 0u32, 0u32)
-    let last_icon_gen: i64 = if pending_icons { -1i64 } else { ig0 }
+    // Captures must contain every visible icon on the first frame.
+    let upload_limit: u32 = if headless || mock_on { 200 } else { ICON_BATCH }
+    let pending_icons = sync_icons(mut sh, mut app, mut icon_cache, c_i64(118, 0, 0), upload_limit) == upload_limit
     let last_tab_v: u32 = tab_to_u32(app.tab)
     app.want_refresh = false
     let last_hover = hover_key(app, app.mouse_x, app.mouse_y)
@@ -3659,27 +3699,20 @@ pub fn run() -> u8 needs { ui.WindowHost, TmHost } {
             app.opts_dirty = false
             dirty = true
         }
-        let gen_now: u64 = TmHost.poll_gen()
-        let snap_changed: bool = gen_now != app.snap_gen || app.want_refresh
+        // Settings only needs the OS label. Input, external commands, toasts,
+        // and explicit refreshes still invalidate independently of sampler ticks.
+        let live_data = !(app.tab is Tab.Settings) || app.snap.os_ver.len == 0
+        let snap_changed = app.want_refresh || (live_data && TmHost.poll_gen() != app.snap_gen)
         if snap_changed {
             refresh_snap(mut app, false)
             app.want_refresh = false
             dirty = true
         }
         let ig: i64 = c_i64(118u32, 0u32, 0u32)
-        let do_icons: bool = pending_icons || (ig != 0i64 && ig != last_icon_gen) || (ig == 0i64 && snap_changed)
-        if do_icons {
-            let sr: u32 = sync_icons(mut sh, mut app, mut icon_revs)
-            let done_n: u32 = sr / 2u32
-            if done_n >= 16u32 {
-                pending_icons = true
-            } else {
-                pending_icons = false
-                last_icon_gen = ig
-            }
-            if (sr % 2u32) != 0u32 {
-                dirty = true
-            }
+        if pending_icons || snap_changed || ig != icon_cache.generation {
+            let uploaded = sync_icons(mut sh, mut app, mut icon_cache, ig, upload_limit)
+            pending_icons = uploaded == upload_limit
+            if uploaded > 0 { dirty = true }
         }
         if dirty {
             app.mouse_x = mx

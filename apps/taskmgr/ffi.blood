@@ -16,25 +16,17 @@ pub extern service TmHost {
     fn action(act: u32, a: u64, b: u64, text: [u8]) -> i64 = "tm_action"
 }
 
+// The host returns bytes actually written, excluding its NUL terminator. Decode
+// only those bytes; no arena or intermediate byte buffer per visible cell.
 pub fn c_str(cat: u32, a: u32, b: u32) -> str needs { TmHost } {
-    provide { std.mem.Arena } {
-        let scratch: [u8] = std.slice.new<u8>(2048u64, 0u8)
-        let n = TmHost.get_str(cat, a, b, mut scratch)
-        if n == 0u64 {
-            ""
-        } else {
-            let clamped = if n > 2048u64 { 2048u64 } else { n }
-            std.text.from_utf8_lossy(scratch[0u64..clamped])
-        }
-    }
+    let scratch: [u8; 2048] = [0u8; 2048]
+    let n = TmHost.get_str(cat, a, b, mut scratch)
+    if n == 0 { return "" }
+    std.text.from_utf8_lossy(scratch[0..n])
 }
 
 pub fn c_i64(cat: u32, a: u32, b: u32) -> i64 needs { TmHost } {
     TmHost.get_i64(cat, a, b)
-}
-
-pub fn c_f64(cat: u32, a: u32, b: u32) -> f64 needs { TmHost } {
-    TmHost.get_f64(cat, a, b)
 }
 
 pub fn c_hist60(cat: u32, a: u32, b: u32) -> [f32; 60] needs { TmHost } {
@@ -43,12 +35,8 @@ pub fn c_hist60(cat: u32, a: u32, b: u32) -> [f32; 60] needs { TmHost } {
     out
 }
 
-pub fn c_set_opt(key: u32, val: i64) needs { TmHost } {
-    TmHost.set_opt(key, val)
-}
-
 pub fn c_set_str(key: u32, s: str) needs { TmHost } {
-    let bytes = ui.engine.shell_bytes(s)
+    let bytes: [u8] = s
     TmHost.set_str(key, bytes)
 }
 
@@ -58,6 +46,6 @@ pub fn c_action(act: u32, a: u64, b: u64) -> i64 needs { TmHost } {
 }
 
 pub fn c_action_str(act: u32, a: u64, b: u64, s: str) -> i64 needs { TmHost } {
-    let bytes = ui.engine.shell_bytes(s)
+    let bytes: [u8] = s
     TmHost.action(act, a, b, bytes)
 }
