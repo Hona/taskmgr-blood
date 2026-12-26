@@ -6247,14 +6247,20 @@ static int parse_pid_from_instance(const char *inst) {
     return n ? (int)v : -1;
 }
 
-static int parse_gpu_engine_bucket(const char *inst) {
+// Graph slot of an engine instance, matched to the names this adapter's four graphs carry.
+static int parse_gpu_engine_bucket(const char *inst, const TmGpu *g) {
     const char *p = strstr(inst, "engtype_");
     if (!p) return -1;
     p += 8;
     if (_strnicmp(p, "3D", 2) == 0 || _strnicmp(p, "HighPriority3D", 14) == 0) return 0;
     if (_strnicmp(p, "Copy", 4) == 0) return 1;
-    if (_strnicmp(p, "VideoDecode", 11) == 0) return 2;
-    if (_strnicmp(p, "VideoProcessing", 15) == 0) return 3;
+    static const char *kinds[] = { "VideoEncode", "VideoDecode", "VideoProcessing" };
+    static const char *names[] = { "Video Encode", "Video Decode", "Video Processing" };
+    for (int k = 0; k < 3; k++) {
+        if (_strnicmp(p, kinds[k], strlen(kinds[k])) != 0) continue;
+        for (int slot = 2; slot < 4; slot++)
+            if (strcmp(g->eng_name[slot], names[k]) == 0) return slot;
+    }
     return -1;
 }
 
@@ -6292,7 +6298,7 @@ static void sample_gpus(TmSnap *b) {
         const char *inst = util->items[i].name;
         int gi = map_pdh_gpu(inst);
         if (gi < 0) continue;
-        int eng = parse_gpu_engine_bucket(inst);
+        int eng = parse_gpu_engine_bucket(inst, &g_s.gpu_defs[gi]);
         if (eng < 0) continue;
         eng_sum[gi][eng] += val;
         int pid = parse_pid_from_instance(inst);
@@ -6352,7 +6358,6 @@ static void sample_gpus(TmSnap *b) {
         hist_push(g_s.h_gpu_shr[gi], (float)g->shared_used);
     }
 
-    static const char *eng_labels[4] = { "3D", "Copy", "Video Decode", "Video Processing" };
     g_s.proc_gpu_count = 0;
     for (int k = 0; k < acc_n && g_s.proc_gpu_count < 512; k++) {
         double pct = acc_total[k];
@@ -6365,7 +6370,7 @@ static void sample_gpus(TmSnap *b) {
         pg->pct = pct;
         int eng = acc_eng[k];
         if (eng < 0 || eng > 3) eng = 0;
-        snprintf(pg->label, sizeof(pg->label), "GPU %u - %s", label_idx, eng_labels[eng]);
+        snprintf(pg->label, sizeof(pg->label), "GPU %u - %s", label_idx, g_s.gpu_defs[gi].eng_name[eng]);
     }
 
     b->gpu_count = ng;
