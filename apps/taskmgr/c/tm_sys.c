@@ -6769,8 +6769,10 @@ static void sample_tick_ex(bool fast_start, bool force) {
     ReleaseSRWLockShared(&g_lock);
     bool perf_tab = (active_tab == 1);
 
-    // PDH, GPU engine counters are only touched while the Performance tab is visible.
-    if (perf_tab) {
+    // GPU engine counters feed Processes, Performance and Users. The fast sample runs on the UI thread before the
+    // first frame, and opening those counters takes a few hundred milliseconds, so it leaves them to the sampler.
+    bool gpu_tab = !fast_start && (perf_tab || active_tab == 0 || active_tab == 4);
+    if (gpu_tab) {
         pdh_init();
         pdh_collect();
     }
@@ -6780,9 +6782,9 @@ static void sample_tick_ex(bool fast_start, bool force) {
     double total_phys = 0.0;
     sample_disks(b, dt, valid_dt, &total_phys, perf_tab);
     sample_nets(b, dt, valid_dt, perf_tab);
-    if (perf_tab) {
+    if (gpu_tab) {
         sample_gpus(b);
-        g_s.perf_sampled = true;
+        if (perf_tab) g_s.perf_sampled = true;
     } else {
         g_s.proc_gpu_count = 0;
         uint32_t ng = g_s.gpu_count < TM_MAX_GPUS ? g_s.gpu_count : TM_MAX_GPUS;
