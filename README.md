@@ -4,6 +4,38 @@ A native Windows 11 Task Manager replica built in [Blood](https://github.com/ano
 
 > **Build:** Blood `v0.0.23` on Windows, with `git` on the path: `./build.ps1` writes `taskmgr-blood.exe`. `pkg/` is not vendored here: `fetch-pkg.ps1` takes `abi` and `ui` from Blood `v0.0.19` and lays `pkg_ui_sw/` over them.
 
+![Processes tab](docs/processes.png)
+
+![Performance: CPU](docs/performance-cpu.png)
+
+## Run
+
+`./build.ps1` writes `taskmgr-blood.exe`; run it. It is a single file for 64-bit Windows 11.
+
+## Command line
+
+| Option | Effect |
+|---|---|
+| `--tab <name>` | Open on `processes`, `performance`, `app-history`, `startup`, `users`, `details`, `services` or `settings` |
+| `--sub <n>` | Performance page: `0` CPU, `1` Memory, `2`+ disks, `18`+ networks, `34`+ GPUs |
+| `--screenshot <file>` | Save a PNG of the chosen view without showing a window, then exit |
+| `--delay <samples>` | One-second readings to collect before `--screenshot` (default 4) |
+| `--admin` | Restart as administrator |
+| `--version` | Print the version |
+| `--help` | Print the options |
+
+```powershell
+.\taskmgr-blood.exe --tab performance --sub 34 --screenshot gpu.png --delay 20
+```
+
+A screenshot shows your own process names and, on network pages, your IP addresses. Look before sharing one.
+
+## Live readings
+
+CPU, memory, disk, network and GPU are read from Windows each second; the GPU engine graphs, per-process GPU and temperature come from the display driver's own counters.
+
+Per-process **network** is the one reading Windows only gives administrators. Start the app as administrator (`--admin`, or right-click, Run as administrator) to fill that column; otherwise it shows a dash.
+
 ## Benchmarks
 
 Paired measurements from [`bench.json`](./bench.json) on Windows 11 Pro 25H2 (build 26200), Intel Core i7-12800H, 32 GB RAM (5-run median for launch):
