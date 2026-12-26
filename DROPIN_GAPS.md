@@ -1,8 +1,8 @@
-# DROPIN_GAPS.md — Blood Task Manager vs. Windows 11 Task Manager
+# Windows Task Manager parity audit (historical)
 
-Snapshot: 2026-12-20 ~20:55 local. The swarm is editing `apps/taskmgr/` concurrently, so line numbers can
-shift by a few lines; every entry also names the function / anchor text. Verified against the real C source
-and the Blood UI files at that time.
+> This audit describes the Blood 0.0.12 build on 2026-12-20. Its line numbers, status labels and machine-specific commands are historical. Use the [current build and verification steps](README.md#build-on-windows) instead.
+
+The Blood 0.0.23 port uses pinned snapshots, samples GPU engine counters on demand, and supports expanded groups up to the process limit. It also handles empty search results and keyboard paging. The remaining findings below have not all been retested.
 
 ---
 
