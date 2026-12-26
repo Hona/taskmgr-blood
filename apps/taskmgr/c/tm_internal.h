@@ -34,6 +34,42 @@ void     tm_win_get_last_msg(char *out, size_t cap);
 void     tm_win_set_browse_result(const char *path);
 void     tm_win_get_browse_result(char *out, size_t cap);
 
+// Shared native sample record; never exposed over the Blood FFI.
+typedef struct TmProc {
+    uint32_t pid, ppid, session_id;
+    uint64_t create_time;
+    int64_t  cpu_time_100ns;
+    uint32_t threads, handles;
+    int32_t  base_priority;
+    uint32_t status;          // 0 Running, 1 Suspended, 2 Not responding
+    uint32_t status_flags;    // bit0 efficiency, bit1 suspended
+    uint32_t priority_class;  // 0 Realtime .. 5 Low
+    uint32_t is_app;
+    uint32_t section_id;
+    uint32_t icon_slot;
+    uint32_t exe_icon_slot;
+    uint32_t is_uwp;
+    uint32_t gdi_objects, user_objects;
+    double   cpu_pct;
+    uint64_t mem_private, mem_ws, mem_peak_ws, mem_commit;
+    uint64_t paged_pool, nonpaged_pool, page_faults, page_faults_delta;
+    uint64_t io_reads, io_writes, io_other;
+    uint64_t io_read_bytes, io_write_bytes, io_other_bytes;
+    uint64_t mem_ws_delta;
+    double   disk_bps, net_bps, gpu_pct;
+    char name[64];
+    char display[96];
+    char pkg[96];
+    char pkg_desc[96];
+    char win_title[128];
+    char desc[96];
+    char pub[64];
+    char exe_path[260];
+    char user[64];
+    char arch[12];
+    char gpu_engine[32];
+} TmProc;
+
 // Provided by tm_meta.c
 void     tm_meta_init(void);
 void     tm_meta_stop(void);
@@ -41,19 +77,13 @@ void     tm_meta_request(uint32_t pid, const wchar_t *exe_name);
 bool     tm_meta_try_request(uint32_t pid, const wchar_t *exe_name);
 uint32_t tm_meta_icon_for_aumid(const wchar_t *aumid);
 void     tm_meta_get_cmd_w(uint32_t pid, wchar_t *out, size_t cap);
-uint32_t tm_meta_get_info(uint32_t pid, char *desc_out, size_t desc_cap,
-                          char *pub_out, size_t pub_cap,
-                          char *path_out, size_t path_cap,
-                          char *cmd_out, size_t cmd_cap,
-                          char *arch_out, size_t arch_cap); // returns icon_slot
+void     tm_meta_fill_proc(TmProc *p);
+void     tm_meta_get_command(uint32_t pid, char *out, size_t cap);
 uint32_t tm_meta_icon_for_path(const wchar_t *path);
 uint32_t tm_meta_icon_for_path_small(const wchar_t *path);
 uint32_t tm_meta_icon_rev(uint32_t slot);
 void     tm_meta_get_path_w(uint32_t pid, wchar_t *out, size_t cap);
-void     tm_meta_get_pkg(uint32_t pid, char *pkg_out, size_t pkg_cap);
 void     tm_meta_prioritize(uint32_t pid);
-void     tm_meta_get_pkg_desc(uint32_t pid, char *out, size_t cap);
-uint32_t tm_meta_get_exe_icon(uint32_t pid);
 bool     tm_meta_aumid_display(const wchar_t *aumid, char *out, size_t cap);
 typedef void (*TmUwpAppCb)(const char *name, uint32_t icon_slot, void *ctx);
 void     tm_meta_enum_uwp_apps(TmUwpAppCb cb, void *ctx);

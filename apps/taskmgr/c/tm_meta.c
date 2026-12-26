@@ -1102,7 +1102,8 @@ static void query_pkg_family(HANDLE h, const wchar_t *aumid, char *out, size_t c
         }
     }
     if (!h) return;
-    FnGetPackageFamilyName fn = (FnGetPackageFamilyName)load_proc_once(&g_fn_get_pfn, L"kernel32.dll", "GetPackageFamilyName");
+    FnGetPackageFamilyName fn = (FnGetPackageFamilyName)load_proc_once(&g_fn_get_pfn,
+        GetModuleHandleW(L"kernel32.dll"), "GetPackageFamilyName");
     if (!fn) return;
     wchar_t buf[160];
     UINT32 len = 160;
@@ -1992,12 +1993,6 @@ uint32_t tm_meta_icon_for_aumid(const wchar_t *aumid) {
     return icon_lookup_common_ex(NULL, aumid, false);
 }
 
-// Internal worker variant that also supplies the process's Application User
-// Model ID so packaged apps resolve via shell:AppsFolder<AUMID>.
-static uint32_t icon_lookup_common(const wchar_t *path, const wchar_t *aumid) {
-    return icon_lookup_common_ex(path, aumid, false);
-}
-
 static uint32_t tm_meta_icon_for_exe_only(const wchar_t *path) {
     return icon_lookup_common_ex(path, NULL, true);
 }
@@ -2287,60 +2282,59 @@ void tm_meta_request(uint32_t pid, const wchar_t *exe_name) {
 
 static void fetch_command_line_pid(uint32_t pid, char *out, size_t cap);
 
-uint32_t tm_meta_get_info(uint32_t pid, char *desc_out, size_t desc_cap,
-                          char *pub_out, size_t pub_cap,
-                          char *path_out, size_t path_cap,
-                          char *cmd_out, size_t cmd_cap,
-                          char *arch_out, size_t arch_cap) {
-    if (desc_out && desc_cap) desc_out[0] = 0;
-    if (pub_out && pub_cap) pub_out[0] = 0;
-    if (path_out && path_cap) path_out[0] = 0;
-    if (cmd_out && cmd_cap) cmd_out[0] = 0;
-    if (arch_out && arch_cap) arch_out[0] = 0;
-
-    if (pid == 0 || pid == 4) {
-        copy_z(desc_out, desc_cap, pid == 0 ? "System Idle Process" : "System");
-        copy_z(pub_out, pub_cap, "Microsoft Windows");
-        return TM_ICON_DEFAULT_EXE;
+// Sample an entry once under a shared lock. Never mix labels from different
+// cache generations, or replace a known path/architecture with an empty one.
+void tm_meta_fill_proc(TmProc *p) {
+    p->icon_slot = p->exe_icon_slot = TM_ICON_DEFAULT_EXE;
+    if (p->pid == 0) return;
+    if (p->pid == 4) {
+        copy_z(p->desc, sizeof(p->desc), "System");
+        copy_z(p->pub, sizeof(p->pub), "Microsoft Windows");
+        return;
     }
-
-    uint32_t slot = TM_ICON_DEFAULT_EXE;
-    uint32_t pid_fetch = 0;
-    uint32_t fetch_gen = 0;
     AcquireSRWLockShared(&g_meta_lock);
-    TmProcMeta *e = meta_find_locked(pid);
+    const TmProcMeta *e = meta_find_locked(p->pid);
     if (e) {
-        if (e->ready && e->icon_slot > 0 && e->icon_slot < TM_ICON_SLOTS) slot = e->icon_slot;
-        copy_z(desc_out, desc_cap, e->desc);
-        copy_z(pub_out, pub_cap, e->pub);
-        copy_z(path_out, path_cap, e->path);
-        copy_z(cmd_out, cmd_cap, e->cmd);
-        copy_z(arch_out, arch_cap, e->arch);
-        // Command line is fetched only when the caller asks for it (cmd_out != NULL)
-        // and only once per process; the background scan never reads it.
-        if (cmd_out && cmd_cap > 0 && e->ready && e->cmd[0] == 0 && e->cmd_state == 0) {
-            pid_fetch = pid;
-            fetch_gen = e->gen;
+        if (e->desc[0] && e->desc[1]) copy_z(p->desc, sizeof(p->desc), e->desc);
+        if (e->pub[0]) copy_z(p->pub, sizeof(p->pub), e->pub);
+        if (e->path[0]) copy_z(p->exe_path, sizeof(p->exe_path), e->path);
+        if (e->arch[0]) copy_z(p->arch, sizeof(p->arch), e->arch);
+        if (e->pkg[0]) {
+            copy_z(p->pkg, sizeof(p->pkg), e->pkg);
+            p->is_uwp = 1;
         }
+        if (e->pkg_desc[0]) copy_z(p->pkg_desc, sizeof(p->pkg_desc), e->pkg_desc);
+        if (e->ready && e->icon_slot > 0 && e->icon_slot < TM_ICON_SLOTS)
+            p->icon_slot = e->icon_slot;
+        if (e->ready && e->exe_icon_slot > 0 && e->exe_icon_slot < TM_ICON_SLOTS)
+            p->exe_icon_slot = e->exe_icon_slot;
     }
     ReleaseSRWLockShared(&g_meta_lock);
+}
 
-    if (pid_fetch != 0) {
-        char cmd[1024];
-        cmd[0] = 0;
-        fetch_command_line_pid(pid_fetch, cmd, sizeof cmd);
-        AcquireSRWLockExclusive(&g_meta_lock);
-        TmProcMeta *e2 = meta_find_locked(pid_fetch);
-        // Only latch cmd_state when a command line was actually retrieved so
-        // transient failures (access denied, process starting) retry later.
-        if (e2 && e2->gen == fetch_gen && cmd[0]) {
-            e2->cmd_state = 1;
-            copy_z(e2->cmd, sizeof e2->cmd, cmd);
-            copy_z(cmd_out, cmd_cap, cmd);
-        }
-        ReleaseSRWLockExclusive(&g_meta_lock);
+void tm_meta_get_command(uint32_t pid, char *out, size_t cap) {
+    out[0] = 0;
+    if (pid <= 4) return;
+    AcquireSRWLockShared(&g_meta_lock);
+    TmProcMeta *e = meta_find_locked(pid);
+    if (e && e->cmd[0]) copy_z(out, cap, e->cmd);
+    bool fetch = e && e->ready && !e->cmd[0] && e->cmd_state == 0;
+    uint32_t gen = fetch ? e->gen : 0;
+    ReleaseSRWLockShared(&g_meta_lock);
+    if (!fetch) return;
+
+    // Read lazily and out of lock; an exiting process can recycle its PID.
+    char cmd[1024] = "";
+    fetch_command_line_pid(pid, cmd, sizeof(cmd));
+    if (!cmd[0]) return;
+    AcquireSRWLockExclusive(&g_meta_lock);
+    e = meta_find_locked(pid);
+    if (e && e->gen == gen) {
+        e->cmd_state = 1;
+        copy_z(e->cmd, sizeof(e->cmd), cmd);
+        copy_z(out, cap, cmd);
     }
-    return slot;
+    ReleaseSRWLockExclusive(&g_meta_lock);
 }
 
 void tm_meta_get_path_w(uint32_t pid, wchar_t *out, size_t cap) {
@@ -2473,8 +2467,7 @@ static void query_command_line(HANDLE h, char *out, size_t cap) {
     w2u(wtmp, out, cap);
 }
 
-// On-demand command-line fetch (only called from tm_meta_get_info when the
-// caller provides cmd_out). Uses PROCESS_QUERY_LIMITED_INFORMATION only.
+// On-demand command-line fetch. Uses PROCESS_QUERY_LIMITED_INFORMATION only.
 static void fetch_command_line_pid(uint32_t pid, char *out, size_t cap) {
     if (!out || cap == 0) return;
     out[0] = 0;
@@ -2637,7 +2630,7 @@ static void meta_process_item(TmQueueItem item) {
         query_aumid(h, aumid, TM_AUMID_MAX);
         query_pkg_family(h, aumid, pkg_fam, sizeof pkg_fam);
         // Command line is NOT read here: it is fetched on demand by
-        // tm_meta_get_info() only when the caller passes a cmd_out buffer.
+        // tm_meta_get_command() on demand.
         CloseHandle(h);
     }
 
@@ -2722,25 +2715,6 @@ static void meta_process_item(TmQueueItem item) {
         e->queued = 0;
     }
     ReleaseSRWLockExclusive(&g_meta_lock);
-}
-
-void tm_meta_get_pkg_desc(uint32_t pid, char *out, size_t cap) {
-    if (out && cap) out[0] = 0;
-    if (pid == 0 || pid == 4 || !out || cap == 0) return;
-    AcquireSRWLockShared(&g_meta_lock);
-    TmProcMeta *e = meta_find_locked(pid);
-    if (e && e->pkg_desc[0]) copy_z(out, cap, e->pkg_desc);
-    ReleaseSRWLockShared(&g_meta_lock);
-}
-
-uint32_t tm_meta_get_exe_icon(uint32_t pid) {
-    if (pid == 0 || pid == 4) return TM_ICON_DEFAULT_EXE;
-    uint32_t slot = TM_ICON_DEFAULT_EXE;
-    AcquireSRWLockShared(&g_meta_lock);
-    TmProcMeta *e = meta_find_locked(pid);
-    if (e && e->ready && e->exe_icon_slot > 0 && e->exe_icon_slot < TM_ICON_SLOTS) slot = e->exe_icon_slot;
-    ReleaseSRWLockShared(&g_meta_lock);
-    return slot;
 }
 
 bool tm_meta_aumid_display(const wchar_t *aumid, char *out, size_t cap) {
@@ -2889,15 +2863,6 @@ bool tm_meta_find_aumid_by_pfn(const wchar_t *pfn, wchar_t *aumid_out, size_t ac
     }
     ReleaseSRWLockShared(&g_uwp_lock);
     return found;
-}
-
-void tm_meta_get_pkg(uint32_t pid, char *pkg_out, size_t pkg_cap) {
-    if (pkg_out && pkg_cap) pkg_out[0] = 0;
-    if (pid == 0 || pid == 4 || !pkg_out || pkg_cap == 0) return;
-    AcquireSRWLockShared(&g_meta_lock);
-    TmProcMeta *e = meta_find_locked(pid);
-    if (e && e->pkg[0]) copy_z(pkg_out, pkg_cap, e->pkg);
-    ReleaseSRWLockShared(&g_meta_lock);
 }
 
 void tm_meta_prioritize(uint32_t pid) {

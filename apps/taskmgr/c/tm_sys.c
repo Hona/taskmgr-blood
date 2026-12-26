@@ -434,40 +434,6 @@ typedef struct TmOpt {
     uint32_t expanded_users[TM_MAX_USERS];
 } TmOpt;
 
-typedef struct TmProc {
-    uint32_t pid, ppid, session_id;
-    uint64_t create_time;
-    int64_t  cpu_time_100ns;
-    uint32_t threads, handles;
-    int32_t  base_priority;
-    uint32_t status;          // 0 Running, 1 Suspended, 2 Not responding
-    uint32_t status_flags;    // bit0 efficiency, bit1 suspended
-    uint32_t priority_class;  // 0 Realtime .. 5 Low
-    uint32_t is_app;
-    uint32_t section_id;
-    uint32_t icon_slot;
-    uint32_t exe_icon_slot;
-    uint32_t is_uwp;
-    uint32_t gdi_objects, user_objects;
-    double   cpu_pct;
-    uint64_t mem_private, mem_ws, mem_peak_ws, mem_commit;
-    uint64_t paged_pool, nonpaged_pool, page_faults, page_faults_delta;
-    uint64_t io_reads, io_writes, io_other;
-    uint64_t io_read_bytes, io_write_bytes, io_other_bytes;
-    uint64_t mem_ws_delta;
-    double   disk_bps, net_bps, gpu_pct;
-    char name[64];
-    char display[96];
-    char pkg[96];
-    char pkg_desc[96];
-    char win_title[128];
-    char desc[96];
-    char pub[64];
-    char exe_path[260];
-    char user[64];
-    char arch[12];
-    char gpu_engine[32];
-} TmProc;
 
 typedef struct TmGroup {
     uint64_t group_id;
@@ -1070,8 +1036,8 @@ static void section_title(const TmSnap *s, int sec, char *out, size_t cap) {
 static int detail_cmdline_cmp(const TmProc *a, const TmProc *b) {
     char ca[512], cb[512];
     ca[0] = cb[0] = 0;
-    if (a->pid > 0) tm_meta_get_info(a->pid, NULL, 0, NULL, 0, NULL, 0, ca, sizeof(ca), NULL, 0);
-    if (b->pid > 0) tm_meta_get_info(b->pid, NULL, 0, NULL, 0, NULL, 0, cb, sizeof(cb), NULL, 0);
+    if (a->pid > 0) tm_meta_get_command(a->pid, ca, sizeof(ca));
+    if (b->pid > 0) tm_meta_get_command(b->pid, cb, sizeof(cb));
     return ci_cmp(ca, cb);
 }
 
@@ -1307,7 +1273,7 @@ static void rebuild_detail_view(TmSnap *s, const TmOpt *o) {
             if (!match && p->pid > 0) {
                 char cmdbuf[512];
                 cmdbuf[0] = 0;
-                tm_meta_get_info(p->pid, NULL, 0, NULL, 0, NULL, 0, cmdbuf, sizeof(cmdbuf), NULL, 0);
+                tm_meta_get_command(p->pid, cmdbuf, sizeof(cmdbuf));
                 if (ci_contains(cmdbuf, qs)) match = true;
             }
             if (!match) continue;
@@ -2132,7 +2098,7 @@ static uint64_t get_str_locked(const TmSnap *s, uint32_t cat, uint32_t a, uint32
                     char cmdbuf[512];
                     cmdbuf[0] = 0;
                     if (prim && prim->pid > 0) {
-                        tm_meta_get_info(prim->pid, NULL, 0, NULL, 0, NULL, 0, cmdbuf, sizeof(cmdbuf), NULL, 0);
+                        tm_meta_get_command(prim->pid, cmdbuf, sizeof(cmdbuf));
                     }
                     return out_copy(cmdbuf, out, cap);
                 }
@@ -2195,7 +2161,7 @@ static uint64_t get_str_locked(const TmSnap *s, uint32_t cat, uint32_t a, uint32
                     char cmdbuf[512];
                     cmdbuf[0] = 0;
                     if (p->pid > 0) {
-                        tm_meta_get_info(p->pid, NULL, 0, NULL, 0, NULL, 0, cmdbuf, sizeof(cmdbuf), NULL, 0);
+                        tm_meta_get_command(p->pid, cmdbuf, sizeof(cmdbuf));
                     }
                     return out_copy(cmdbuf, out, cap);
                 }
@@ -6633,7 +6599,6 @@ static void sample_processes(TmSnap *b, double dt, bool valid_dt, double total_p
         p->io_write_bytes = io_w;
         p->io_other_bytes = spi.OtherTransferCount > 0 ? (uint64_t)spi.OtherTransferCount : 0;
         p->disk_bps = raw_disk_bps;
-        p->icon_slot = TM_ICON_DEFAULT_EXE;
         scopy(p->name, sizeof(p->name), name);
         scopy(p->exe_path, sizeof(p->exe_path), pe->path);
         scopy(p->user, sizeof(p->user), pe->user);
@@ -6697,28 +6662,8 @@ static void sample_processes(TmSnap *b, double dt, bool valid_dt, double total_p
         else p->section_id = 1;
 
         PrevProc *pe = pe_of[i];
-        char mdesc[96] = "", mpub[64] = "", mpath[260] = "", march[12] = "";
-        uint32_t slot = 0;
-        if (p->pid > 0) {
-            // Command line is fetched on demand in TM_S_DETAIL_ROW / TM_S_PROC_ROW; skip it here.
-            slot = tm_meta_get_info(p->pid, mdesc, sizeof(mdesc), mpub, sizeof(mpub), mpath, sizeof(mpath), NULL, 0, march, sizeof(march));
-        }
-        if (mpath[0]) scopy(p->exe_path, sizeof(p->exe_path), mpath);
-        else if (pe->path[0] && !p->exe_path[0]) scopy(p->exe_path, sizeof(p->exe_path), pe->path);
-        if (march[0]) scopy(p->arch, sizeof(p->arch), march);
-        if (mdesc[0] && !mdesc[1]) mdesc[0] = 0;
-        if (mdesc[0]) scopy(p->desc, sizeof(p->desc), mdesc);
-        if (mpub[0]) scopy(p->pub, sizeof(p->pub), mpub);
-        p->pkg[0] = 0;
-        p->pkg_desc[0] = 0;
-        if (p->pid > 4) {
-            tm_meta_get_pkg(p->pid, p->pkg, sizeof(p->pkg));
-            tm_meta_get_pkg_desc(p->pid, p->pkg_desc, sizeof(p->pkg_desc));
-            if (p->pkg[0]) p->is_uwp = 1;
-        }
-
-        p->icon_slot = (slot != 0 && slot < TM_ICON_SLOTS) ? slot : TM_ICON_DEFAULT_EXE;
-        p->exe_icon_slot = (p->pid > 4) ? tm_meta_get_exe_icon(p->pid) : TM_ICON_DEFAULT_EXE;
+        tm_meta_fill_proc(p);
+        bool have_desc = p->desc[0] != 0;
         if (!fast_baseline && p->exe_icon_slot == TM_ICON_DEFAULT_EXE && _stricmp(p->name, "conhost.exe") == 0) {
             static _Atomic(uint32_t) s_conhost_slot = 0;
             uint32_t cs = atomic_load_explicit(&s_conhost_slot, memory_order_relaxed);
@@ -6730,7 +6675,7 @@ static void sample_processes(TmSnap *b, double dt, bool valid_dt, double total_p
             p->icon_slot = TM_ICON_APP_LOGO;
             p->exe_icon_slot = TM_ICON_APP_LOGO;
         }
-        if (p->pid > 4 && !mdesc[0] && !pe->meta_requested) {
+        if (p->pid > 4 && !have_desc && !pe->meta_requested) {
             wchar_t wname[128];
             utf8_to_utf16(p->name, wname, 128);
             if (tm_meta_try_request(p->pid, wname)) pe->meta_requested = 1;
