@@ -13,12 +13,17 @@ extern "C" {
 #endif
 
 // TextRun.face slots 0..3 are system sans (regular/medium/semibold/bold), 4 mono, 5 light sans,
-// 6 tabular-digits mono; UI_FACE_USER..UI_FACE_SLOTS-1 are app-registered faces.
+// 6 tabular-digits mono, 7 internal Windows icon font (lowered IconRuns); UI_FACE_USER..UI_FACE_SLOTS-1 are app-registered faces.
 #define UI_FACE_MONO         4u
 #define UI_FACE_LIGHT        5u
 #define UI_FACE_TABULAR_MONO 6u
+#define UI_FACE_ICON         7u
 #define UI_FACE_USER         16u
 #define UI_FACE_SLOTS        256u
+static inline uint32_t ui_win_sanitize_caller_face(uint32_t face) {
+    if (face > UI_FACE_TABULAR_MONO && face < UI_FACE_USER) return 0u;
+    return face < UI_FACE_SLOTS ? face : 0u;
+}
 // TextRun.align: bits 0..1 horizontal align (0..2), bits 4..5 backdrop polarity, bit 7 overlay.
 #ifndef UI_RUN_ON_LIGHT
 #define UI_RUN_ON_LIGHT      0x10u
@@ -29,7 +34,7 @@ extern "C" {
 #define UI_RUN_OVERLAY       0x80u
 // QuadInst.flags, ImageInst.flags, TriInst.meta[1], and StrokeInst.meta[2] overlay bit.
 #define UI_FLAG_OVERLAY      4u
-#define UI_ATLAS_DIM         1024u
+#define UI_ATLAS_DIM         2048u
 #ifndef UI_NO_CLIP
 #define UI_NO_CLIP           0xFFFFFFFFu
 #endif
@@ -79,7 +84,7 @@ static inline float ui_win_srgb_to_lin(uint8_t c) {
 }
 
 // -----------------------------------------------------------------------------
-// DirectWrite R8 1024x1024 grayscale 1x1 subpixel glyph atlas (text_win.c)
+// DirectWrite R8 2048x2048 grayscale 1x1 subpixel glyph atlas (text_win.c)
 // -----------------------------------------------------------------------------
 typedef struct UiText UiText;
 
@@ -88,6 +93,7 @@ void           ui_text_destroy(UiText *t);
 void           ui_text_set_scale(UiText *t, float scale);
 void           ui_text_begin_frame(UiText *t);
 bool           ui_text_register_face(UiText *t, uint32_t face, const uint8_t *spec, uint64_t spec_len, uint32_t weight);
+bool           ui_text_has_icon_face(const UiText *t);
 uint32_t       ui_text_shape(
     UiText *t,
     const TextRun *runs, uint32_t run_count,
@@ -96,11 +102,16 @@ uint32_t       ui_text_shape(
     GlyphInst *out, uint32_t start, uint32_t cap,
     ClipRect *clips, uint32_t *clip_count, uint32_t clip_cap, uint32_t frame_clips
 );
+uint32_t       ui_text_shape_band(
+    UiText *t,
+    const TextRun *runs, uint32_t run_count,
+    const uint8_t *text_bytes, uint64_t text_len,
+    bool overlay, uint32_t want_band,
+    GlyphInst *out, uint32_t start, uint32_t cap,
+    ClipRect *clips, uint32_t *clip_count, uint32_t clip_cap, uint32_t frame_clips
+);
 bool           ui_text_take_dirty(UiText *t, uint32_t *y0, uint32_t *y1);
 const uint8_t *ui_text_atlas(const UiText *t);
-// Companion 3x1 ClearType RGB atlas (1024x1024x3 bytes) for the most recently shaped UiText.
-const uint8_t *ui_text_active_atlas_rgb(void);
-void           ui_gpu_refresh_cleartype(void);
 // Forces the entire atlas dirty (e.g., after D3D12 device-removed recovery rebuilds the GPU atlas).
 void           ui_text_mark_all_dirty(UiText *t);
 // Restores a dirty row span [y0, y1) when an atlas upload command list aborts before submission.
@@ -138,6 +149,10 @@ void     ui_gpu_destroy(UiGpu *g);
 bool     ui_gpu_resize(UiGpu *g, uint32_t width_pt, uint32_t height_pt, float scale);
 uint64_t ui_gpu_pending_fence(UiGpu *g, uint64_t token);
 // Renders one full frame (quads, vibrancy, tris, images, strokes, text) and returns encode+submit us.
+// Marks the leading `count` TextRuns of the next ui_gpu_render call as lowered icon runs:
+// caller runs [count..run_count) are shaped first (preserving MAX_GLYPHS priority), while
+// lowered icon glyphs still draw before caller glyphs within each layer and draw band.
+void     ui_gpu_set_icon_run_prefix(UiGpu *g, uint32_t count);
 uint64_t ui_gpu_render(
     UiGpu *g,
     const QuadInst *quads, uint32_t quad_count,
@@ -160,13 +175,13 @@ bool     ui_gpu_upload_external_pixels(
 );
 bool     ui_gpu_clear_external_texture(UiGpu *g, uint32_t slot);
 UiText  *ui_gpu_text(UiGpu *g);
+// Blits the premultiplied BGRA8 frame region onto an HDC (WM_PAINT).
+void     ui_gpu_paint_hwnd(UiGpu *g, void *hdc, int x, int y, int w, int h);
 // Pixel size query & offscreen readback: dst == NULL || dst_cap == 0 returns ((px_w << 32) | px_h)
 // (even on a live windowed surface before offscreen render); otherwise copies tight BGRA8 rows
 // (px_w * 4 bytes/row) and returns bytes written.
 uint64_t ui_gpu_read_pixels(UiGpu *g, uint8_t *dst, uint64_t dst_cap);
 bool     ui_gpu_save_png(UiGpu *g, const char *path);
-// Software GDI DIB blit hook (sw_win.c): blits the premultiplied BGRA8 frame region onto an HDC.
-void     ui_gpu_paint_hwnd(UiGpu *g, void *hdc, int x, int y, int w, int h);
 // DirectComposition hook: returns IDXGISwapChain3* (opaque void*) and monotonic generation.
 void    *ui_gpu_swapchain(UiGpu *g);
 uint64_t ui_gpu_swapchain_gen(const UiGpu *g);
@@ -212,13 +227,29 @@ typedef enum UiWinCursor {
 uint64_t ui_win_post_wake(uint64_t host);
 // Sets the window's active Win32 cursor shape (applied on WM_SETCURSOR).
 uint64_t ui_win_set_cursor(uint64_t host, uint32_t cursor);
+// Clamps outer window rect (x, y, w, h) into [work_l, work_r) x [work_t, work_b) using int64
+// arithmetic. Returns false on NULL outputs or non-positive/inverted dimensions.
+bool     ui_win_clamp_rect_to_work(
+    int32_t *x, int32_t *y, int32_t *w, int32_t *h,
+    int32_t work_l, int32_t work_t, int32_t work_r, int32_t work_b
+);
 // Maps a Win32 VK_* virtual-key code to a UI_KEY_* wire code (else 0).
 int32_t  ui_win_vk_to_key(uint32_t vk);
+// Returns UI_MOD_REPEAT when WM_KEYDOWN/WM_CHAR lParam has bit 30 (previous state down) set
+// and bit 31 (transition state / released) clear; 0 otherwise.
+uint32_t ui_win_repeat_mod(uint64_t lparam_bits);
 // Returns whether WM_CHAR / WM_UNICHAR should emit text for the current modifier/AltGr state.
 bool     ui_win_should_accept_char(uint32_t mods, bool is_altgr);
 // Decodes one WM_CHAR UTF-16 code unit with surrogate-pair assembly across calls.
-// Returns the decoded Unicode scalar (> 0x20, != 0x7F, outside private function-key range) or 0.
+// Returns the decoded Unicode scalar (>= 0x20, != 0x7F, outside private function-key range) or 0.
 uint32_t ui_win_decode_wm_char(uint16_t *pending_high, uint32_t wparam);
+// How pump_win_messages routes a WM_KEYDOWN(VK_SPACE) after peeking ToUnicodeEx(0x4u).
+typedef enum UiWinSpaceAction {
+    UI_WIN_SPACE_PASS           = 0,
+    UI_WIN_SPACE_SKIP_TRANSLATE = 1,
+    UI_WIN_SPACE_SKIP_DISPATCH  = 2,
+} UiWinSpaceAction;
+UiWinSpaceAction ui_win_classify_space_key(uint32_t mods, bool altgr, bool kbd_ok, int rc, const uint16_t *wbuf, int wbuf_len);
 // Win32 UTF-8 <-> UTF-16 clipboard helpers (CF_UNICODETEXT), owned by host's HWND when windowed.
 bool     ui_win_clipboard_set_utf8(uint64_t host, const uint8_t *utf8, uint64_t len);
 uint64_t ui_win_clipboard_get_utf8(uint64_t host, uint8_t *out, uint64_t out_cap);
@@ -233,18 +264,24 @@ void    *ui_win_hwnd_for_host(uint64_t host);
 // C23 UI Automation provider (uia_win.c)
 // -----------------------------------------------------------------------------
 typedef struct UiWinA11y UiWinA11y;
+// Invoked while holding UiWinA11y's shared SRWLock so ui_win_a11y_destroy drains in-flight
+// callbacks before teardown frees ctx. Must be non-blocking and never re-enter ui_win_a11y_*.
 typedef void (*UiWinA11yActionFn)(void *ctx, uint32_t action, uint64_t node_id);
 
 UiWinA11y *ui_win_a11y_create(const char *title_utf8, UiWinA11yActionFn on_action, void *action_ctx);
 void       ui_win_a11y_set_hwnd(UiWinA11y *a, void *hwnd);
 void       ui_win_a11y_set_scale(UiWinA11y *a, float dpi_scale, float ui_scale);
+// When focus_changed is true, updates focus to focus_id (or clears on 0 / unknown ID).
+// When focus_changed is false, preserves existing focus unless the focused node was removed.
 bool       ui_win_a11y_update(
     UiWinA11y *a,
     const UiA11yNode *nodes, uint64_t node_count,
     const uint64_t *removed, uint64_t removed_count,
     const uint8_t *text_bytes, uint64_t text_len,
-    uint64_t focus_id, bool has_focus
+    uint64_t focus_id, bool focus_changed
 );
+// Returns true only when UiaRaiseNotificationEvent actually succeeds (false when detached,
+// headless/no HWND, empty, or no UIA client is listening).
 bool       ui_win_a11y_announce(UiWinA11y *a, const uint8_t *text, uint64_t text_len, bool polite);
 // Handles WM_GETOBJECT (lParam == UiaRootObjectId) via dynamically loaded UiaReturnRawElementProvider.
 intptr_t   ui_win_a11y_handle_get_object(UiWinA11y *a, void *hwnd, uintptr_t wparam, intptr_t lparam);
