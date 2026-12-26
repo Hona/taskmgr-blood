@@ -145,6 +145,7 @@ static char g_browse_result[2048] = {0};
 
 static SRWLOCK g_ui_lock = SRWLOCK_INIT;
 static bool   g_tray_added = false;
+static bool tm_capturing(void);
 static HICON  g_tray_icon = NULL;
 static int    g_tray_last_px = -1;
 static int    g_tray_last_pct = -1;
@@ -429,10 +430,10 @@ static SavedSettings g_saved = {{
     1,              // 14 mem_values
     1,              // 15 disk_values
     1,              // 16 net_values
-    0x3F,           // 17 proc_col_mask
+    0x7F,           // 17 proc_col_mask
     0x0F,           // 18 hist_col_mask
     0x0F,           // 19 startup_col_mask
-    0x3F,           // 20 user_col_mask
+    0x7F,           // 20 user_col_mask
     0x1F,           // 21 svc_col_mask
     0, 1200, 900,   // 22..24 win_y, win_w, win_h
     0,              // 25 win_max
@@ -1222,6 +1223,7 @@ static void remove_tray_icon(void) {
 }
 
 void tm_win_update_tray(double cpu_pct) {
+    if (tm_capturing()) return;
     if (g_headless || tm_mock_active()) return;
     HWND hwnd = tm_win_hwnd();
     if (!hwnd) return;
@@ -2119,6 +2121,206 @@ static bool parse_two_ints_w(const wchar_t *s, const wchar_t *seps, int *a, int 
     return true;
 }
 
+// ---------------------------------------------------------------------------
+// Command line
+// ---------------------------------------------------------------------------
+#define TM_VERSION "0.1.0"
+
+static char g_shot_path[1024];  // --screenshot destination (UTF-8); empty = normal run
+static int g_shot_samples = 4;  // one-second readings to collect before capturing
+static uint64_t g_shot_start;
+
+static const wchar_t *const k_tab_names[] = {
+    L"processes", L"performance", L"app-history", L"startup", L"users", L"details", L"services", L"settings"
+};
+
+static bool tm_capturing(void) { return g_shot_path[0] != 0; }
+
+static int tab_from_arg(const wchar_t *v) {
+    for (int i = 0; i < 8; i++)
+        if (_wcsicmp(v, k_tab_names[i]) == 0) return i;
+    int n;
+    return parse_int_w(v, &n) && n >= 0 && n <= 7 ? n : -1;
+}
+
+static const char k_help[] =
+    "taskmgr-blood " TM_VERSION " - Task Manager that draws on the CPU only\n"
+    "\n"
+    "usage: taskmgr-blood [options]\n"
+    "  --tab <name>          processes, performance, app-history, startup, users, details, services, settings\n"
+    "  --sub <n>             Performance page: 0 CPU, 1 Memory, 2+ disks, 18+ networks, 34+ GPUs\n"
+    "  --screenshot <file>   save a PNG of the chosen view without showing a window, then exit\n"
+    "  --delay <samples>     readings to collect before --screenshot (default 4, one per second)\n"
+    "  --admin               restart as administrator (adds per-process network)\n"
+    "  --replace-task-manager  open this instead of Windows Task Manager (asks for administrator)\n"
+    "  --restore-task-manager  go back to Windows Task Manager\n"
+    "  --version             print the version\n"
+    "  --help                print this help\n";
+
+// Writes to redirected output, or to the console that started this GUI program.
+static void cli_print(const char *text) {
+    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    bool attached = false;
+    if (!out || out == INVALID_HANDLE_VALUE) {
+        if (!AttachConsole(ATTACH_PARENT_PROCESS)) return;
+        attached = true;
+        out = CreateFileW(L"CONOUT$", GENERIC_WRITE, FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+        if (out == INVALID_HANDLE_VALUE) return;
+    }
+    DWORD n = 0;
+    WriteFile(out, text, (DWORD)strlen(text), &n, NULL);
+    if (attached) {
+        CloseHandle(out);
+        FreeConsole();
+    }
+}
+
+// ---- Opening instead of Windows Task Manager ----
+// Windows runs the "Debugger" set for taskmgr.exe in its place; that covers Ctrl+Shift+Esc, Ctrl+Alt+Del and the
+// taskbar menu. It may start elevated, so it points at a copy in Program Files that only administrators can change.
+
+#define TM_IFEO L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\taskmgr.exe"
+
+static bool installed_paths(wchar_t *dir, wchar_t *exe) {
+    wchar_t root[MAX_PATH];
+    DWORD n = GetEnvironmentVariableW(L"ProgramW6432", root, MAX_PATH);
+    if (!n || n >= MAX_PATH) return false;
+    swprintf(dir, MAX_PATH, L"%ls\\taskmgr-blood", root);
+    swprintf(exe, MAX_PATH, L"%ls\\taskmgr-blood.exe", dir);
+    return true;
+}
+
+// The registry value is exactly our installed copy, quoted.
+uint64_t tm_replaces_windows(void) {
+    wchar_t dir[MAX_PATH], exe[MAX_PATH], want[MAX_PATH + 2], have[MAX_PATH + 2];
+    DWORD size = sizeof(have);
+    if (!installed_paths(dir, exe)) return 0;
+    swprintf(want, MAX_PATH + 2, L"\"%ls\"", exe);
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, TM_IFEO, L"Debugger", RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, NULL, have, &size) != ERROR_SUCCESS)
+        return 0;
+    return _wcsicmp(want, have) == 0;
+}
+
+static bool replace_windows_taskmgr(void) {
+    wchar_t dir[MAX_PATH], exe[MAX_PATH], old[MAX_PATH + 8], self[1024], value[MAX_PATH + 2];
+    if (!installed_paths(dir, exe) || !GetModuleFileNameW(NULL, self, 1024)) return false;
+    if (_wcsicmp(self, exe) != 0) {
+        CreateDirectoryW(dir, NULL);
+        // A running copy cannot be overwritten, but it can be moved out of the way.
+        swprintf(old, MAX_PATH + 8, L"%ls.old", exe);
+        DeleteFileW(old);
+        MoveFileW(exe, old);
+        if (!CopyFileW(self, exe, FALSE)) return false;
+        DeleteFileW(old);
+    }
+    swprintf(value, MAX_PATH + 2, L"\"%ls\"", exe);
+    HKEY key;
+    if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, TM_IFEO, 0, NULL, 0, KEY_SET_VALUE | KEY_WOW64_64KEY, NULL, &key, NULL) != ERROR_SUCCESS)
+        return false;
+    LSTATUS s = RegSetValueExW(key, L"Debugger", 0, REG_SZ, (const BYTE *)value, (DWORD)((wcslen(value) + 1) * sizeof(wchar_t)));
+    RegCloseKey(key);
+    return s == ERROR_SUCCESS;
+}
+
+// Removes the redirect only when it is ours, so another replacement is left alone.
+static bool restore_windows_taskmgr(void) {
+    wchar_t dir[MAX_PATH], exe[MAX_PATH];
+    if (!installed_paths(dir, exe)) return false;
+    if (tm_replaces_windows()) {
+        HKEY key;
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, TM_IFEO, 0, KEY_SET_VALUE | KEY_WOW64_64KEY, &key) != ERROR_SUCCESS) return false;
+        LSTATUS s = RegDeleteValueW(key, L"Debugger");
+        RegCloseKey(key);
+        if (s != ERROR_SUCCESS) return false;
+    }
+    if (!DeleteFileW(exe)) MoveFileExW(exe, NULL, MOVEFILE_DELAY_UNTIL_REBOOT);
+    RemoveDirectoryW(dir);
+    return true;
+}
+
+static bool is_elevated(void) {
+    HANDLE token;
+    TOKEN_ELEVATION e = { 0 };
+    DWORD n = 0;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return false;
+    GetTokenInformation(token, TokenElevation, &e, sizeof(e), &n);
+    CloseHandle(token);
+    return e.TokenIsElevated != 0;
+}
+
+static bool run_self_as_admin(const wchar_t *args) {
+    wchar_t self[1024];
+    return GetModuleFileNameW(NULL, self, 1024) &&
+           (INT_PTR)ShellExecuteW(NULL, L"runas", self, args, NULL, SW_SHOWNORMAL) > 32;
+}
+
+// The Settings checkbox. The elevated copy does the change; the checkbox follows the registry.
+void tm_set_replaces_windows(uint64_t on) {
+    (void)run_self_as_admin(on ? L"--replace-task-manager" : L"--restore-task-manager");
+}
+
+// Before any window exists: 0 = run the app, 1 = handled, 2 = bad usage.
+uint64_t tm_cli(void) {
+    const wchar_t *p = GetCommandLineW();
+    wchar_t arg[2048], val[2048];
+    wchar_t rest[2048] = L"";
+    bool first = true, admin = false;
+    while (p && next_cmd_arg(&p, arg, 2048)) {
+        if (first) { first = false; continue; }
+        if (!wcscmp(arg, L"--help") || !wcscmp(arg, L"-?") || !wcscmp(arg, L"/?")) { cli_print(k_help); return 1; }
+        if (!wcscmp(arg, L"--version")) { cli_print("taskmgr-blood " TM_VERSION "\n"); return 1; }
+        if (!wcscmp(arg, L"--admin")) { admin = true; continue; }
+        bool replace = !wcscmp(arg, L"--replace-task-manager");
+        if (replace || !wcscmp(arg, L"--restore-task-manager")) {
+            if (!is_elevated()) return run_self_as_admin(arg) ? 1 : 2;
+            bool ok = replace ? replace_windows_taskmgr() : restore_windows_taskmgr();
+            cli_print(!ok ? "taskmgr-blood: could not change what opens as Task Manager\n"
+                      : replace ? "taskmgr-blood now opens instead of Windows Task Manager\n"
+                                : "Windows Task Manager is back\n");
+            return ok ? 1 : 2;
+        }
+        if (wcslen(rest) + wcslen(arg) + 4 < 2048) { wcscat(rest, L"\""); wcscat(rest, arg); wcscat(rest, L"\" "); }
+        bool is_tab = !wcscmp(arg, L"--tab"), is_shot = !wcscmp(arg, L"--screenshot"), is_delay = !wcscmp(arg, L"--delay");
+        if (!is_tab && !is_shot && !is_delay) continue;
+        int n = 0;
+        if (!next_cmd_arg(&p, val, 2048) || (is_tab && tab_from_arg(val) < 0) ||
+            (is_delay && (!parse_int_w(val, &n) || n < 1 || n > 600))) {
+            cli_print("taskmgr-blood: bad or missing value; see --help\n");
+            return 2;
+        }
+        if (wcslen(rest) + wcslen(val) + 4 < 2048) { wcscat(rest, L"\""); wcscat(rest, val); wcscat(rest, L"\" "); }
+        if (is_delay) g_shot_samples = n;
+        if (is_shot && !WideCharToMultiByte(CP_UTF8, 0, val, -1, g_shot_path, (int)sizeof(g_shot_path), NULL, NULL)) {
+            cli_print("taskmgr-blood: screenshot path is too long\n");
+            return 2;
+        }
+    }
+    g_shot_start = GetTickCount64();
+    if (!admin) return 0;
+    wchar_t self[1024];
+    if (!GetModuleFileNameW(NULL, self, 1024) ||
+        (INT_PTR)ShellExecuteW(NULL, L"runas", self, rest, NULL, SW_SHOWNORMAL) <= 32) {
+        cli_print("taskmgr-blood: could not restart as administrator\n");
+        return 2;
+    }
+    return 1;
+}
+
+uint64_t tm_shot_path(uint8_t *out, uint64_t cap) {
+    size_t n = strlen(g_shot_path);
+    if (n > cap) return 0;
+    memcpy(out, g_shot_path, n);
+    return n;
+}
+
+uint64_t tm_shot_due(void) { return GetTickCount64() - g_shot_start >= (uint64_t)g_shot_samples * 1000u + 500u; }
+
+void tm_shot_done(uint64_t ok) {
+    cli_print(ok ? "saved screenshot: " : "taskmgr-blood: could not save screenshot: ");
+    cli_print(g_shot_path);
+    cli_print("\n");
+}
+
 static void parse_launch_cfg(LaunchCfg *cfg, uint32_t w_pt) {
     memset(cfg, 0, sizeof(*cfg));
     cfg->nav_open = (w_pt >= 1000);
@@ -2175,13 +2377,19 @@ static void parse_launch_cfg(LaunchCfg *cfg, uint32_t w_pt) {
         } else if (_wcsicmp(arg, L"/n") == 0 || _wcsicmp(arg, L"-n") == 0) {
             cfg->open_run_new = true;
         } else if (wcsncmp(arg, L"--tab=", 6) == 0) {
-            int v;
-            if (parse_int_w(arg + 6, &v) && v >= 0 && v <= 7) { cfg->tab = v; cfg->tab_set = true; }
+            int v = tab_from_arg(arg + 6);
+            if (v >= 0) { cfg->tab = v; cfg->tab_set = true; }
         } else if (wcscmp(arg, L"--tab") == 0) {
             if (next_cmd_arg(&p, val, 2048)) {
-                int v;
-                if (parse_int_w(val, &v) && v >= 0 && v <= 7) { cfg->tab = v; cfg->tab_set = true; }
+                int v = tab_from_arg(val);
+                if (v >= 0) { cfg->tab = v; cfg->tab_set = true; }
             }
+        } else if (wcscmp(arg, L"--screenshot") == 0) {
+            // A capture must not touch saved settings or hand off to a running copy.
+            (void)next_cmd_arg(&p, val, 2048);
+            cfg->opaque = true;
+            cfg->no_persist = true;
+            cfg->allow_multi = true;
         } else if (wcsncmp(arg, L"--sub=", 6) == 0) {
             int v;
             if (parse_int_w(arg + 6, &v) && v >= 0 && v <= 65535) { cfg->sub = v; cfg->sub_set = true; }

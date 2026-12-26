@@ -146,8 +146,8 @@ priv fn set_exp_check(mut v: ui.View<Msg>, key: str, s: App, label: str, checked
             set_check_visual(mut v, "cb", checked)
             draw_txt(mut v, "lb", label, set_f_label(), c_text())
         })
-        v.button_box("hit", "", .Fill, .Fill, f_small(), move msg)
-        v.style(ui.Style { fill_color: .Some(ui.Color.clear()), border_w: 0.0, border_color: .Some(ui.Color.clear()) })
+        v.button_font("hit", "", .Fill, .Fill, f_small(), move msg)
+        v.patch(ui.Patch { fill_color: .Some(ui.Color.clear()), border_w: 0.0, border_color: .Some(ui.Color.clear()) })
     })
 }
 
@@ -174,8 +174,8 @@ priv fn set_dropdown(mut v: ui.View<Msg>, key: str, label: str, hovered: bool, x
             draw_txt_fill(mut v, "val", label, set_f_label(), c_text())
             draw_glyph(mut v, "chev", IC_CHEV_DOWN, 12.0, 10.0, rgb(0xCFCFCFu32))
         })
-        v.button_box("hit", "", .Fill, .Fill, f_cmd(), Msg.OpenMenu { kind: menu_kind, x: x_hint, y: y_hint, pid: 0u64, idx: 0u32, text: "" })
-        v.style(ui.Style { fill_color: .Some(ui.Color.clear()), border_w: 0.0, border_color: .Some(ui.Color.clear()) })
+        v.button_font("hit", "", .Fill, .Fill, f_cmd(), Msg.OpenMenu { kind: menu_kind, x: x_hint, y: y_hint, pid: 0u64, idx: 0u32, text: "" })
+        v.patch(ui.Patch { fill_color: .Some(ui.Color.clear()), border_w: 0.0, border_color: .Some(ui.Color.clear()) })
     })
 }
 
@@ -187,8 +187,8 @@ priv fn set_action_btn(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg)
         v.row("in", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets.xy(12.0, 0.0), align: .Center }, |mut v| {
             draw_txt(mut v, "lb", label, f_cmd(), c_text())
         })
-        v.button_box("hit", "", .Fill, .Fill, f_cmd(), move msg)
-        v.style(ui.Style { fill_color: .Some(ui.Color.clear()), border_w: 0.0, border_color: .Some(ui.Color.clear()) })
+        v.button_font("hit", "", .Fill, .Fill, f_cmd(), move msg)
+        v.patch(ui.Patch { fill_color: .Some(ui.Color.clear()), border_w: 0.0, border_color: .Some(ui.Color.clear()) })
     })
 }
 
@@ -245,6 +245,8 @@ priv fn set_blk_win(mut v: ui.View<Msg>, key: str, s: App, cw: f32, y_abs: f32) 
         set_exp_check(mut v, "cb_minuse", s, "Minimize on use", s.min_on_use, y0 + step, Msg.ToggleMinOnUse)
         set_div(mut v, "d2")
         set_exp_check(mut v, "cb_hidemin", s, "Hide when minimized", s.hide_min, y0 + step * 2.0, Msg.ToggleHideMin)
+        set_div(mut v, "d3")
+        set_exp_check(mut v, "cb_replace", s, "Open instead of Windows Task Manager (Ctrl+Shift+Esc and taskbar)", s.replaces_windows, y0 + step * 3.0, Msg.ToggleReplaceWindows)
     })
 }
 
@@ -400,7 +402,7 @@ pub fn draw_settings(s: App, mut v: ui.View<Msg>) {
     let dd_x: f32 = set_dd_x(s)
     let set_top: f32 = set_view_top()
     let h_dd: f32 = SET_DD_CARD_H
-    let h_win: f32 = SET_EXP_HDR_H + 3.0 * (SET_CHECK_H + SET_DIV_H)
+    let h_win: f32 = SET_EXP_HDR_H + 4.0 * (SET_CHECK_H + SET_DIV_H)
     let h_other: f32 = SET_EXP_HDR_H + 3.0 * (SET_CHECK_H + SET_DIV_H)
     let h_dump: f32 = SET_EXP_HDR_H
     let h_extra: f32 = SET_EXP_HDR_H + 6.0 * (SET_CHECK_H + SET_DIV_H)
