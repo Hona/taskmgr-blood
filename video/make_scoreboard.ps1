@@ -22,13 +22,7 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 
 if ([string]::IsNullOrWhiteSpace($OutPng)) { $OutPng = Join-Path $PSScriptRoot 'scoreboard.png' }
-if ([string]::IsNullOrWhiteSpace($BenchPath)) {
-    foreach ($cand in @(
-        (Join-Path $PSScriptRoot 'bench.json'),
-        'C:\tmp\tm-blade-final\bench.json',
-        (Join-Path (Split-Path $PSScriptRoot -Parent) 'bench.json')
-    )) { if (Test-Path -LiteralPath $cand) { $BenchPath = $cand; break } }
-}
+if ([string]::IsNullOrWhiteSpace($BenchPath)) { $BenchPath = Join-Path $PSScriptRoot '..\bench.json' }
 if ([string]::IsNullOrWhiteSpace($BenchPath) -or -not (Test-Path -LiteralPath $BenchPath)) {
     throw 'bench.json was not found.'
 }
@@ -43,6 +37,7 @@ if ([string]::IsNullOrWhiteSpace($MockDiffPath)) {
 $Inv = [System.Globalization.CultureInfo]::InvariantCulture
 $bench = Get-Content -LiteralPath $BenchPath -Raw -Encoding UTF8 | ConvertFrom-Json
 
+$hasStock = $null -ne $bench.launch.stock -and $null -ne $bench.steady.stock
 $pOurs = if ($PaintedOursMs -gt 0) { $PaintedOursMs } else { [double]$bench.launch.ours.painted_median_ms }
 $pStock = if ($PaintedStockMs -gt 0) { $PaintedStockMs } else { [double]$bench.launch.stock.painted_median_ms }
 $hOurs = [double]$bench.launch.ours.hwnd_median_ms
@@ -75,12 +70,18 @@ $fmtPS = if ($pStock -ge 100) { '0' } else { '0.0' }
 $fmtH = if ($hOurs -ge 100) { '0' } else { '0.0' }
 $fmtHS = if ($hStock -ge 100) { '0' } else { '0.0' }
 
-$paintRatio = ($pStock / [math]::Max(0.1, $pOurs)).ToString('0.0', $Inv) + 'x faster'
-$binRatio = ($exeStockB / [math]::Max(1.0, $exeOursB)).ToString('0.0', $Inv) + 'x smaller'
-$memRatio = ($memStock / [math]::Max(0.1, $memOurs)).ToString('0.0', $Inv) + 'x less'
-$cpuRatio = ($cpuStock / [math]::Max(0.1, $cpuOurs)).ToString('0.0', $Inv) + 'x lower'
-$maeStr = if ($null -ne $maeMean) { $maeMean.ToString('0.00', $Inv) } else { '0.53' }
-$maePct = if ($null -ne $maeMean) { ($maeMean / 2.55).ToString('0.00', $Inv) + '%' } else { '0.21%' }
+function Compare-Stock([double]$value, [double]$stock) {
+    if ($stock -le 0) { return 'n/a' }
+    $percent = 100 * ($value / $stock - 1)
+    if ([math]::Abs($percent) -lt 0.05) { return 'same' }
+    $percent.ToString('+0.0;-0.0', $Inv) + '%'
+}
+$paintRatio = Compare-Stock $pOurs $pStock
+$binRatio = Compare-Stock $exeOursB $exeStockB
+$memRatio = Compare-Stock $memOurs $memStock
+$cpuRatio = Compare-Stock $cpuOurs $cpuStock
+$maeStr = if ($null -ne $maeMean) { $maeMean.ToString('0.00', $Inv) } else { 'n/a' }
+$maePct = if ($null -ne $maeMean) { ($maeMean / 2.55).ToString('0.00', $Inv) + '%' } else { '' }
 
 $FontDir = Join-Path $PSScriptRoot 'fonts'
 $Dot = [string][char]0x00B7
@@ -173,7 +174,7 @@ public static class AnomalyScoreboardMono {
                 float padX = 112f;
 
                 DrawTracked(g, "Blood Task Manager", fHdr, bWhite, padX, 72f, -0.8f, sf);
-                string rhs = "vs Windows 11";
+                string rhs = baselines[0].Length > 0 ? "vs Windows 11" : "Windows 11";
                 float rw = MeasureTracked(g, rhs, fHdrSub, -0.4f, sf);
                 DrawTracked(g, rhs, fHdrSub, bMuted, W - padX - rw, 76f, -0.4f, sf);
 
@@ -201,7 +202,7 @@ public static class AnomalyScoreboardMono {
 
                     float sy = ny + 278f;
                     float dw = DrawTracked(g, deltas[i], fDelta, bLight, x, sy, -0.4f, sf);
-                    DrawTracked(g, "  " + dot + "  " + baselines[i], fBase, bMuted, x + dw, sy, -0.4f, sf);
+                    if (!string.IsNullOrEmpty(baselines[i])) DrawTracked(g, "  " + dot + "  " + baselines[i], fBase, bMuted, x + dw, sy, -0.4f, sf);
                 }
 
                 DrawTracked(g, footerText, fFoot, bFaint, padX, 1334f, -0.2f, sf);
@@ -213,7 +214,7 @@ public static class AnomalyScoreboardMono {
 "@
 }
 
-$labels = @('First paint', 'Binary', 'Memory', 'CPU', 'Pixel diff', 'GPU')
+$labels = @('First paint', 'Binary', 'Private WS', 'CPU', 'Pixel diff', 'GPU')
 $vals = @(
     $pOurs.ToString($fmtP, $Inv),
     $exeOursM.ToString('0.00', $Inv),
@@ -222,21 +223,29 @@ $vals = @(
     $maeStr,
     '0'
 )
-$units = @('ms', 'MiB', 'MB', 'ms/s', '/ 255', 'DLLs')
+$units = @('ms', 'MiB', 'MiB', 'ms/s', '/ 255', 'DLLs')
 $deltas = @($paintRatio, $binRatio, $memRatio, $cpuRatio, $maePct, 'pure CPU')
 $baselines = @(
     ($pStock.ToString($fmtPS, $Inv) + ' ms stock'),
     ($exeStockM.ToString('0.00', $Inv) + ' MiB stock'),
-    ($memStock.ToString('0.0', $Inv) + ' MB stock'),
+    ($memStock.ToString('0.0', $Inv) + ' MiB stock'),
     ($cpuStock.ToString('0.0', $Inv) + ' ms/s stock'),
-    'same data',
+    $(if ($null -ne $maeMean) { 'same data' } else { '' }),
     'native Mica'
 )
 $footer = $hOurs.ToString($fmtH, $Inv) + ' ms window (' + $hStock.ToString($fmtHS, $Inv) + ' ms)  ' + $Dot + '  ' +
           $thrOurs + ' threads (' + $thrStock + ')  ' + $Dot + '  ' +
-          $hndOurs.ToString('N0', $Inv) + ' handles (' + $hndStock.ToString('N0', $Inv) + ')  ' + $Dot + '  ' +
-          '89/89 E2E  ' + $Dot + '  35/35 DPI'
+          $hndOurs.ToString('N0', $Inv) + ' handles (' + $hndStock.ToString('N0', $Inv) + ')'
 
+if (!$hasStock) {
+    $deltas[0] = 'Median of ' + $bench.launch.ours.painted_runs_ms.Count + ' launches'
+    $deltas[1] = 'GUI executable'
+    $deltas[2] = 'Private working set'
+    $deltas[3] = 'Process CPU time'
+    foreach ($i in 0..3) { $baselines[$i] = '' }
+    $footer = $hOurs.ToString($fmtH, $Inv) + ' ms window  ' + $Dot + '  ' + $thrOurs + ' threads  ' + $Dot + '  ' + $hndOurs + ' handles'
+}
+if ($null -eq $maeMean) { $units[4] = ''; $deltas[4] = 'Not measured' }
 $outDir = Split-Path -Parent $OutPng
 if (-not [string]::IsNullOrWhiteSpace($outDir) -and -not (Test-Path -LiteralPath $outDir)) {
     New-Item -ItemType Directory -Force -Path $outDir | Out-Null

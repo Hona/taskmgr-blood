@@ -1,9 +1,9 @@
 Package {
     name: "taskmgr"
     entry: "taskmgr.main"
+    caps: []
     deps: [
-        Dep { name: "abi", allow_ffi: true },
-        Dep { name: "ui_tokens" },
+        Dep { name: "ui.tokens" },
         Dep { name: "ui", allow_ffi: true },
     ]
     ffi: .Some { value: Ffi {
@@ -11,7 +11,7 @@ Package {
         windows: Link {
             c_sources: ["c/tm_sys.c", "c/tm_meta.c", "c/tm_actions.c", "c/tm_win.c", "c/tm_mock.c"]
             include_dirs: ["c"]
-            c_flags: ["-std=c23", "-Oz", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE", "-DCOBJMACROS", "-Wno-unused-parameter"]
+            c_flags: ["-std=c23", "-O2", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE", "-DCOBJMACROS", "-Wno-unused-parameter"]
             libs: [
                 "ntdll",
                 "user32",

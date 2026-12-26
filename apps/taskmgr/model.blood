@@ -204,7 +204,7 @@ pub enum Msg {
     SelectColumnsOk
     SelectColumnsCancel
     DismissToast
-    ScrollToFrac { tab_id: i64, frac: f32 }
+    ScrollDrag { tab_id: i64, y: f32, top: f32, height: f32, travel: f32, start: bool }
     AboutOpen
     EndTaskNow { pid: u64 }
     // Columns & horizontal scroll
@@ -218,28 +218,28 @@ pub fn on_run_task_change(move ch: ui.FieldChange) -> Msg { Msg.RunTaskChange { 
 
 // Snapshot row structs (populated in main.blood from TmHost; read purely in draw())
 pub struct ProcRow {
-    kind: i64          // 0=section, 1=group, 2=child
-    pid: u64
-    child_count: i64
-    expanded: bool
-    icon_slot: i64
-    status_flags: i64  // 1=efficiency, 2=suspended
-    group_id: u64
-    cpu_heat: i64
-    mem_heat: i64
-    disk_heat: i64
-    net_heat: i64
-    gpu_heat: i64
-    name: str
-    status: str
-    cpu: str
-    mem: str
-    disk: str
-    net: str
-    gpu: str
-    gpu_eng: str
-    sec_title: str
-    section_id: i64
+    kind: i64 = 0      // 0=section, 1=group, 2=child
+    pid: u64 = 0
+    child_count: i64 = 0
+    expanded: bool = false
+    icon_slot: i64 = 0
+    status_flags: i64 = 0 // 1=efficiency, 2=suspended
+    group_id: u64 = 0
+    cpu_heat: i64 = 0
+    mem_heat: i64 = 0
+    disk_heat: i64 = 0
+    net_heat: i64 = 0
+    gpu_heat: i64 = 0
+    name: str = ""
+    status: str = ""
+    cpu: str = ""
+    mem: str = ""
+    disk: str = ""
+    net: str = ""
+    gpu: str = ""
+    gpu_eng: str = ""
+    sec_title: str = ""
+    section_id: i64 = 0
     exe_name: str = ""
     cmdline: str = ""
     publisher: str = ""
@@ -334,12 +334,13 @@ pub struct PerfSide {
 }
 
 pub struct Snap {
+    icon_mask: [u64; 4] = [0u64; 4]
     hdr_cpu: str = "0%"
     hdr_mem: str = "0%"
     hdr_disk: str = "0%"
     hdr_net: str = "0%"
     hdr_gpu: str = "0%"
-    os_ver: str = "Windows 11"
+    os_ver: str = ""
     last_msg: str = ""
     bios_time: str = ""
     hist_since: str = ""
@@ -385,7 +386,7 @@ pub struct Snap {
     perf_h5: [f32; 60] = [0.0f32; 60]
     perf_h6: [f32; 60] = [0.0f32; 60]
     mem_comp: [f32; 4] = [0.25f32, 0.02f32, 0.30f32, 0.43f32]
-    cpu_cores: Vec<f32> = Vec.new<f32>() // flattened logical_count * 60
+    cpu_cores: Vec<[f32; 60]> = Vec.new<[f32; 60]>()
     wait_chain: Vec<str> = Vec.new<str>()
     wait_deadlock: bool = false
     net_is_wifi: bool = false
@@ -496,8 +497,8 @@ pub struct App {
     search_focused: bool = false
     toast_msg: str = ""
     toast_is_err: bool = false
-    toast_ticks: u32 = 0u32
-    sb_drag_tab: i64 = -1i64
+    toast_until_ns: u64 = 0
+    scroll_grab: f32 = 0.0
     send_msg_sid: u64 = 0u64
     send_msg_title: ui.TextField = ui.TextField {}
     send_msg_body: ui.TextField = ui.TextField {}
@@ -807,60 +808,56 @@ pub fn col_vis_id(s: App, tab_id: i64, slot: u32) -> u32 {
     0xFFFFFFFFu32
 }
 
-pub fn col_vis_x(s: App, tab_id: i64, slot: u32) -> f32 {
-    let n: u32 = col_count_for(tab_id)
-    let mask: u32 = col_mask_for(s, tab_id)
-    let div: f32 = col_div_w(tab_id)
-    let x: f32 = 0.0
-    let seen: u32 = 0u32
-    let pos: u32 = 0u32
-    while pos < n {
-        let col: u32 = col_order_at(s, tab_id, pos)
-        if col < n && ((mask >> col) & 1u32) != 0u32 {
-            if seen == slot { return x }
-            x += col_width_for(s, tab_id, col) + div
-            seen += 1u32
+// Up to 20 columns (Details). Build once per draw; rows borrow the same geometry
+// as the header and pointer hit tests. Slots refer to the order before scrolling.
+struct TableColumns {
+    ids: [u32; 20] = [0u32; 20]
+    widths: [f32; 20] = [0.0f32; 20]
+    first_scroll: u32 = 0
+    len: u64 = 0
+    total_w: f32 = 0.0
+    shown_w: f32 = 0.0
+    fill: u32 = 20
+}
+
+fn table_columns(s: App, tab_id: i64) -> TableColumns {
+    let cols = TableColumns {}
+    let n = col_count_for(tab_id)
+    let mask = col_mask_for(s, tab_id)
+    let div = col_div_w(tab_id)
+    let slot: u32 = 0
+    let scroll_x: f32 = 0.0
+    for pos in 0u32..n {
+        let id = col_order_at(s, tab_id, pos)
+        if id >= n || ((mask >> id) & 1u32) == 0u32 { continue }
+        let w = col_width_for(s, tab_id, id)
+        // The first column stays pinned while the others scroll in whole cells.
+        if slot == 0 || scroll_x >= s.hscroll {
+            cols.ids[cols.len] = id
+            cols.widths[cols.len] = w
+            if cols.len == 1 { cols.first_scroll = slot }
+            cols.len += 1
+            cols.shown_w += w + div
+            if tab_id == 6 && id == 2 && s.svc_col_w[2] <= 0.0 { cols.fill = id }
         }
-        pos += 1u32
+        if slot != 0 { scroll_x += w + div }
+        cols.total_w += w + div
+        slot += 1
+    }
+    if tab_id == 5 && slot <= 9 && cols.len > 0 {
+        let last = cols.ids[cols.len - 1]
+        if s.detail_col_w[last.to_u64()] <= 0.0 { cols.fill = last }
+    }
+    cols
+}
+
+fn column_left(cols: TableColumns, slot: u32, div: f32) -> f32 {
+    let x: f32 = 0.0
+    for i in 0u64..cols.len {
+        if (i == 0 && slot == 0) || (i > 0 && cols.first_scroll + i.to_u32() - 1u32 >= slot) { break }
+        x += cols.widths[i] + div
     }
     x
-}
-
-// The flexible (.Fill) column for a tab: the last visible Details column
-// (Description by default) or Services column 2 (Description).
-priv fn model_col_is_fill(s: App, tab_id: i64, col: u32) -> bool {
-    if tab_id == 5i64 {
-        let cnt: u32 = col_vis_count(s, tab_id)
-        if cnt == 0u32 { return false }
-        return col == col_vis_id(s, tab_id, cnt - 1u32)
-    }
-    if tab_id == 6i64 {
-        return col == 2u32
-    }
-    false
-}
-
-// Effective drawn width of a column inside avail_w (card interior minus scrollbar).
-// The last .Fill column expands to the remaining space only while it has no custom width.
-pub fn col_eff_w(s: App, tab_id: i64, col: u32, avail_w: f32) -> f32 {
-    let base: f32 = col_width_for(s, tab_id, col)
-    let cw: f32 = model_col_custom_w(s, tab_id, col)
-    if cw > 0.0 || avail_w <= 0.0 { return base }
-    if !model_col_is_fill(s, tab_id, col) { return base }
-    let n: u32 = col_count_for(tab_id)
-    let mask: u32 = col_mask_for(s, tab_id)
-    let div: f32 = col_div_w(tab_id)
-    let other: f32 = 0.0
-    let pos: u32 = 0u32
-    while pos < n {
-        let c: u32 = col_order_at(s, tab_id, pos)
-        if c < n && c != col && ((mask >> c) & 1u32) != 0u32 {
-            other += col_width_for(s, tab_id, c) + div
-        }
-        pos += 1u32
-    }
-    let rem: f32 = avail_w - other
-    if rem > base { rem } else { base }
 }
 
 pub fn rail_w(s: App) -> f32 {
@@ -883,7 +880,7 @@ pub fn proc_selected_group_count(s: App) -> i64 {
     let n = s.snap.procs.len()
     let i: u64 = 0u64
     while i < n {
-        let r: ProcRow = s.snap.procs[i].clone()
+        let r = s.snap.procs[i]
         if r.kind == 1i64 && r.pid == s.proc_sel_pid && r.group_id == s.proc_sel_grp {
             return r.child_count
         }
@@ -892,8 +889,16 @@ pub fn proc_selected_group_count(s: App) -> i64 {
     0i64
 }
 
-pub fn visible_rows_for(h_pt: f32, row_h: f32) -> u32 {
-    if h_pt <= 0.0 || row_h <= 0.0 { return 10u32 }
-    let n = (h_pt / row_h).to_u32() + 2u32
-    if n < 5u32 { 5u32 } else if n > 80u32 { 80u32 } else { n }
+// Page size counts only fully visible rows. The draw slice also carries one
+// clipped row; that extra row must not change End, PageDown or thumb travel.
+fn page_rows(body_h: f32, row_h: f32) -> u32 {
+    if body_h < row_h { 1u32 } else { ((body_h + 0.001) / row_h).to_u32() }
+}
+
+fn last_first(total: u32, page: u32) -> u32 {
+    if total > page { total - page } else { 0u32 }
+}
+
+fn process_page_rows(s: App) -> u32 {
+    page_rows(s.win_h - 156.0 - 1.3333, PROC_ROW_H)
 }

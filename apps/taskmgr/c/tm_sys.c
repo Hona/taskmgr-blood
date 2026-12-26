@@ -48,9 +48,11 @@ extern uint64_t tm_win_get_col_order(uint32_t tab_id, uint8_t *out, uint64_t cap
 #endif
 
 #define TM_MAX_PROCS         640
-#define TM_MAX_PROC_ROWS     1024
-#define TM_MAX_GROUPS        512
-#define TM_MAX_GROUP_MEMBERS 256
+#define TM_SEARCH_CAP        128
+// A filtered process belongs to one group. At most one group row per process,
+// one child row per process and three section headers can be visible together.
+#define TM_MAX_GROUPS        TM_MAX_PROCS
+#define TM_MAX_PROC_ROWS     (2 * TM_MAX_PROCS + 3)
 #define TM_MAX_DETAILS       640
 #define TM_MAX_SVCS          512
 #define TM_MAX_SVC_ROWS      512
@@ -63,7 +65,6 @@ extern uint64_t tm_win_get_col_order(uint32_t tab_id, uint8_t *out, uint64_t cap
 #define TM_MAX_HIST_ROWS     256
 #define TM_PREV_CAP          1024
 #define TM_FMETA_CAP         128
-#define TM_HIST_PREV_CAP     1024
 #define TM_SVC_GRP_CAP       1024
 
 #define TM_HIST_LEN_         60
@@ -106,32 +107,29 @@ static void scopy(char *dst, size_t cap, const char *src) {
     dst[n] = 0;
 }
 
+static unsigned char ascii_lower(unsigned char c) {
+    return (c >= 'A' && c <= 'Z') ? c + 32 : c;
+}
+
 static int ci_cmp(const char *a, const char *b) {
     for (;;) {
-        unsigned char ca = (unsigned char)*a++;
-        unsigned char cb = (unsigned char)*b++;
-        if (ca >= 'A' && ca <= 'Z') ca += 32;
-        if (cb >= 'A' && cb <= 'Z') cb += 32;
-        if (ca != cb) return (int)ca - (int)cb;
+        unsigned char ca = *a++, cb = *b++;
+        if (ca != cb) {
+            int diff = (int)ascii_lower(ca) - (int)ascii_lower(cb);
+            if (diff) return diff;
+        }
         if (!ca) return 0;
     }
 }
 
 static bool ci_contains(const char *hay, const char *needle) {
     if (!hay || !needle || !*needle) return true;
-    size_t nl = strlen(needle);
-    for (const char *p = hay; *p; p++) {
-        size_t i = 0;
-        while (i < nl) {
-            unsigned char a = (unsigned char)p[i];
-            if (!a) break;
-            unsigned char b = (unsigned char)needle[i];
-            if (a >= 'A' && a <= 'Z') a += 32;
-            if (b >= 'A' && b <= 'Z') b += 32;
-            if (a != b) break;
-            i++;
-        }
-        if (i == nl) return true;
+    unsigned char first = ascii_lower(*needle);
+    for (; *hay; hay++) {
+        if (ascii_lower(*hay) != first) continue;
+        size_t i = 1;
+        while (needle[i] && ascii_lower(hay[i]) == ascii_lower(needle[i])) i++;
+        if (!needle[i]) return true;
     }
     return false;
 }
@@ -141,9 +139,7 @@ static void lower_copy(char *dst, size_t cap, const char *src) {
     size_t i = 0;
     if (src) {
         for (; src[i] && i + 1 < cap; i++) {
-            unsigned char c = (unsigned char)src[i];
-            if (c >= 'A' && c <= 'Z') c += 32;
-            dst[i] = (char)c;
+            dst[i] = (char)ascii_lower(src[i]);
         }
     }
     dst[i] = 0;
@@ -326,17 +322,11 @@ static void fmt_net_common(double bps, int mode, char *out, size_t cap) {
         else fmt_f1s(bits / 1e6, " Mbps", out, cap);
         return;
     }
-    if (mode == 2) {
-        if (bits >= 1e3) fmt_f0s(bits / 1e3, " Kbps", out, cap);
-        else scopy(out, cap, "0 Kbps");
-        return;
-    }
     if (bits >= 100e3) fmt_f0s(bits / 1e3, " Kbps", out, cap);
     else if (bits >= 100.0) fmt_f1s(bits / 1e3, " Kbps", out, cap);
     else if (bits >= 1.0 || (mode == 1 && bits > 0.0)) fmt_f1s(bits / 1e3, " Kbps", out, cap);
     else scopy(out, cap, "0 Kbps");
 }
-static void fmt_net_rate_short(double bps, char *out, size_t cap) { fmt_net_common(bps, 2, out, cap); }
 static void fmt_net_rate_auto(double bps, char *out, size_t cap) { fmt_net_common(bps, 0, out, cap); }
 
 // Processes tab value formatters
@@ -428,60 +418,25 @@ typedef struct TmOpt {
     int32_t show_kernel_times, show_logical_cpu;
     int32_t minimize_on_use, hide_minimized;
     bool mem_values, disk_values, net_values;
+    uint32_t proc_col_mask, user_col_mask;
     uint32_t svc_highlight_pid;
-    char search[128];
+    char search[TM_SEARCH_CAP];
     uint64_t expanded_grps[64];
     uint32_t expanded_users[TM_MAX_USERS];
 } TmOpt;
 
-typedef struct TmProc {
-    uint32_t pid, ppid, session_id;
-    uint64_t create_time;
-    int64_t  cpu_time_100ns;
-    uint32_t threads, handles;
-    int32_t  base_priority;
-    uint32_t status;          // 0 Running, 1 Suspended, 2 Not responding
-    uint32_t status_flags;    // bit0 efficiency, bit1 suspended
-    uint32_t priority_class;  // 0 Realtime .. 5 Low
-    uint32_t is_app;
-    uint32_t section_id;
-    uint32_t icon_slot;
-    uint32_t exe_icon_slot;
-    uint32_t is_uwp;
-    uint32_t gdi_objects, user_objects;
-    double   cpu_pct;
-    uint64_t mem_private, mem_ws, mem_peak_ws, mem_commit;
-    uint64_t paged_pool, nonpaged_pool, page_faults, page_faults_delta;
-    uint64_t io_reads, io_writes, io_other;
-    uint64_t io_read_bytes, io_write_bytes, io_other_bytes;
-    uint64_t mem_ws_delta;
-    double   disk_bps, net_bps, gpu_pct;
-    char name[64];
-    char display[96];
-    char pkg[96];
-    char pkg_desc[96];
-    char win_title[128];
-    char desc[96];
-    char pub[64];
-    char exe_path[260];
-    char user[64];
-    char arch[12];
-    char gpu_engine[32];
-} TmProc;
 
 typedef struct TmGroup {
     uint64_t group_id;
     uint32_t section_id, is_app, count;
     uint32_t primary_pid, primary_proc;
-    uint32_t icon_slot, status, status_flags, priority_class, expanded;
+    uint32_t icon_slot, status, status_flags, priority_class;
     double   cpu_pct;
     uint64_t mem_private;
     double   disk_bps, net_bps, gpu_pct;
-    uint16_t members[TM_MAX_GROUP_MEMBERS];
+    uint16_t first_member, last_member;
     char title[96];
-    char exe_name[64];
     char gpu_engine[32];
-    char desc[96];
 } TmGroup;
 
 typedef struct TmProcRow {
@@ -498,9 +453,6 @@ typedef struct TmProcRow {
     int32_t  proc_idx;
 } TmProcRow;
 
-typedef struct TmDetailRow {
-    int32_t proc_idx;
-} TmDetailRow;
 
 typedef struct TmService {
     uint32_t orig_idx;
@@ -510,9 +462,9 @@ typedef struct TmService {
     char desc[160];        // display name (also used as service description)
     char status_s[20];
     char group[48];
+    uint16_t next_running;
 } TmService;
 
-typedef struct TmSvcRow { int32_t idx; } TmSvcRow;
 
 typedef struct TmStartup {
     uint32_t orig_idx;
@@ -531,7 +483,6 @@ typedef struct TmStartup {
     wchar_t reg_name[128];
     wchar_t reg_path[384];
 } TmStartup;
-typedef struct TmStartupRow { int32_t idx; } TmStartupRow;
 
 typedef struct TmUser {
     uint32_t session_id;
@@ -553,7 +504,6 @@ typedef struct TmHist {
     uint8_t is_uwp;
     uint32_t icon_slot;
 } TmHist;
-typedef struct TmHistRow { int32_t idx; } TmHistRow;
 
 typedef struct TmDisk {
     uint32_t index;
@@ -651,25 +601,29 @@ typedef struct TmSnap {
     TmGpu gpus[TM_MAX_GPUS];
     uint32_t gpu_count;
     double disk_total_pct, net_total_pct, gpu_total_pct;
-    // Processes
-    TmProc procs[TM_MAX_PROCS];
+    // Only a full sample changes the prefix through procs[] and advances seq.
     uint32_t proc_count;
+    TmProc procs[TM_MAX_PROCS];
+    // Groups depend on the raw processes and normalized query, not sort or expansion.
     TmGroup groups[TM_MAX_GROUPS];
     uint32_t group_count;
+    uint16_t next_member[TM_MAX_PROCS]; // process indices, in sample order
+    uint64_t group_seq;
+    char group_query[TM_SEARCH_CAP];
     TmProcRow proc_rows[TM_MAX_PROC_ROWS];
     uint32_t proc_row_count;
     uint32_t sec_item_count[3]; // per section top-level item count after filter
     uint32_t apps_count, bg_count, win_count;
     uint32_t proc_total_filtered;
-    TmDetailRow detail_rows[TM_MAX_DETAILS];
+    int32_t detail_rows[TM_MAX_DETAILS];
     uint32_t detail_count;
     // Services (rows reference g_s.svc_all)
     uint32_t svc_total;
-    TmSvcRow svc_rows[TM_MAX_SVC_ROWS];
+    int32_t svc_rows[TM_MAX_SVC_ROWS];
     uint32_t svc_count;
     // Startup (rows reference g_s.startup_all)
     uint32_t startup_total;
-    TmStartupRow startup_rows[TM_MAX_STARTUP_ROWS];
+    int32_t startup_rows[TM_MAX_STARTUP_ROWS];
     uint32_t startup_count;
     uint64_t last_bios_ms;
     uint8_t  has_bios_ms;
@@ -679,11 +633,11 @@ typedef struct TmSnap {
     TmUserRow user_rows[TM_MAX_USER_ROWS];
     uint32_t user_row_count;
     // App history
-    TmHist history[TM_MAX_HISTORY];
     uint32_t hist_total;
-    TmHistRow hist_rows[TM_MAX_HIST_ROWS];
+    int32_t hist_rows[TM_MAX_HIST_ROWS];
     uint32_t hist_count;
     char history_since[96];
+    TmHist history[TM_MAX_HISTORY]; // Last: copy_for_view stops after hist_total entries.
 } TmSnap;
 
 // Snapshot buffers are reference-counted so a thread that pins a snapshot in tm_snap_begin()
@@ -730,7 +684,6 @@ static atomic_int g_show_full_user = 0;
 static atomic_int g_mem_values = 1;
 static atomic_int g_disk_values = 1;
 static atomic_int g_net_values = 1;
-static uint64_t g_host = 0;
 
 // Caller must hold g_lock exclusively.
 static TmSnap *snap_new_locked(void) {
@@ -832,15 +785,6 @@ static double dbl_cmp(double a, double b) {
     return (a > b) - (a < b);
 }
 
-static void fnv1a_key(const char *key, uint64_t *out) {
-    uint64_t h = 1469598103934665603ULL;
-    for (const unsigned char *p = (const unsigned char *)key; *p; p++) {
-        h ^= (uint64_t)*p;
-        h *= 1099511628211ULL;
-    }
-    if (!h) h = 1;
-    *out = h;
-}
 
 static bool is_core_windows_name_lower(const char *ln) {
     static const char *names[] = {
@@ -883,6 +827,55 @@ static bool is_keep_separate_exe(const char *lower_name) {
            strcmp(lower_name, "rust-lld.exe") == 0 || strcmp(lower_name, "wmiprvse.exe") == 0;
 }
 
+// Preserve the original FNV-1a IDs (e.g. "b|1|2|display") without formatting
+// a temporary key for every matching process.
+static uint64_t group_hash_byte(uint64_t h, unsigned char c) {
+    return (h ^ c) * 1099511628211ULL;
+}
+
+static uint64_t group_hash_number(uint64_t h, uint32_t number) {
+    char digits[10];
+    size_t n = 0;
+    do {
+        digits[n++] = (char)('0' + number % 10);
+        number /= 10;
+    } while (number);
+    h = group_hash_byte(h, '|');
+    while (n) h = group_hash_byte(h, digits[--n]);
+    return h;
+}
+
+static uint64_t proc_group_id(const TmProc *p) {
+    uint64_t h = 1469598103934665603ULL;
+    const char *suffix;
+    if (p->pkg[0]) {
+        h = group_hash_byte(h, 'u');
+        if (!p->pkg_desc[0]) h = group_hash_number(h, p->session_id);
+        suffix = p->pkg_desc[0] ? p->pkg_desc : p->pkg;
+    } else if (p->section_id == 0) {
+        h = group_hash_number(group_hash_byte(h, 'a'), p->session_id);
+        suffix = p->name[0] ? p->name : p->display;
+    } else {
+        char name[sizeof(p->name)];
+        lower_copy(name, sizeof(name), p->name);
+        if (is_keep_separate_exe(name)) {
+            h = group_hash_number(group_hash_byte(h, 'p'), p->section_id);
+            h = group_hash_number(h, p->pid);
+            suffix = p->name;
+        } else if (strcmp(name, "codex-windows-sandbox-service.exe") == 0) {
+            h = group_hash_byte(h, 'u');
+            suffix = "chatgpt";
+        } else {
+            h = group_hash_number(group_hash_byte(h, 'b'), p->section_id);
+            h = group_hash_number(h, p->session_id);
+            suffix = p->display[0] ? p->display : p->name;
+        }
+    }
+    h = group_hash_byte(h, '|');
+    for (; *suffix; suffix++) h = group_hash_byte(h, ascii_lower(*suffix));
+    return h ? h : 1;
+}
+
 static void friendly_group_title(const TmProc *p, char *out, size_t cap) {
     if (p->pkg_desc[0]) { scopy(out, cap, p->pkg_desc); return; }
     if (_stricmp(p->name, "msedgewebview2.exe") == 0 || _stricmp(p->desc, "Microsoft Edge WebView2") == 0) { scopy(out, cap, "WebView2 Manager"); return; }
@@ -903,7 +896,7 @@ static void friendly_group_title(const TmProc *p, char *out, size_t cap) {
 
 static int detail_cmdline_cmp(const TmProc *a, const TmProc *b);
 
-static int cmp_groups(const TmSnap *s, const TmOpt *o, uint32_t ai, uint32_t bi) {
+static int cmp_groups(const TmSnap *s, const TmOpt *o, int32_t ai, int32_t bi) {
     const TmGroup *a = &s->groups[ai];
     const TmGroup *b = &s->groups[bi];
     int ord = 0;
@@ -923,7 +916,7 @@ static int cmp_groups(const TmSnap *s, const TmOpt *o, uint32_t ai, uint32_t bi)
             ord = ci_cmp(pa ? pa->pub : "", pb ? pb->pub : "");
             break;
         }
-        case 10: ord = ci_cmp(a->exe_name, b->exe_name); break;
+        case 10: ord = ci_cmp(s->procs[a->first_member].name, s->procs[b->first_member].name); break;
         case 11: {
             const TmProc *pa = (a->primary_proc < s->proc_count) ? &s->procs[a->primary_proc] : NULL;
             const TmProc *pb = (b->primary_proc < s->proc_count) ? &s->procs[b->primary_proc] : NULL;
@@ -941,16 +934,28 @@ static int cmp_groups(const TmSnap *s, const TmOpt *o, uint32_t ai, uint32_t bi)
     return ord;
 }
 
-static void shell_sort_group_ids(const TmSnap *s, const TmOpt *o, uint32_t *arr, uint32_t n) {
-    for (uint32_t gap = n / 2; gap > 0; gap /= 2) {
-        for (uint32_t i = gap; i < n; i++) {
-            uint32_t v = arr[i];
-            uint32_t j = i;
-            while (j >= gap && cmp_groups(s, o, arr[j - gap], v) > 0) {
-                arr[j] = arr[j - gap];
-                j -= gap;
-            }
-            arr[j] = v;
+typedef int (*IndexCompare)(const TmSnap *, const TmOpt *, int32_t, int32_t);
+
+// Stable, bounded merges of row indices. Copy just the left run, and skip pairs
+// that are already ordered (especially common for names and idle counters).
+static void sort_rows(const TmSnap *s, const TmOpt *o, int32_t *ids, uint32_t n, IndexCompare cmp) {
+    static_assert(TM_MAX_PROCS >= TM_MAX_DETAILS && TM_MAX_PROCS >= TM_MAX_GROUPS &&
+                  TM_MAX_PROCS >= TM_MAX_SVC_ROWS && TM_MAX_PROCS >= TM_MAX_STARTUP_ROWS &&
+                  TM_MAX_PROCS >= TM_MAX_HIST_ROWS);
+    uint32_t i = 1;
+    while (i < n && cmp(s, o, ids[i - 1], ids[i]) <= 0) i++;
+    if (i >= n) return;
+    int32_t left[TM_MAX_PROCS];
+    for (uint32_t width = 1; width < n; width *= 2) {
+        for (uint32_t start = 0; start + width < n; start += 2 * width) {
+            uint32_t mid = start + width, end = mid + width;
+            if (cmp(s, o, ids[mid - 1], ids[mid]) <= 0) continue;
+            if (end > n) end = n;
+            memcpy(left, ids + start, width * sizeof(*ids));
+            uint32_t i = 0, j = mid, dst = start;
+            while (i < width && j < end)
+                ids[dst++] = cmp(s, o, left[i], ids[j]) <= 0 ? left[i++] : ids[j++];
+            if (i < width) memcpy(ids + dst, left + i, (width - i) * sizeof(*ids));
         }
     }
 }
@@ -1012,19 +1017,14 @@ static void proc_row_heats_from_group(const TmGroup *g, TmProcRow *r) {
 
 static void append_group_children(TmSnap *s, const TmOpt *o, uint32_t gidx, uint32_t sec) {
     const TmGroup *g = &s->groups[gidx];
-    uint32_t mcount = g->count < TM_MAX_GROUP_MEMBERS ? g->count : TM_MAX_GROUP_MEMBERS;
-    int32_t kids[TM_MAX_GROUP_MEMBERS];
-    for (uint32_t m = 0; m < mcount; m++) kids[m] = (int32_t)g->members[m];
-    // insertion sort children by current proc sort
-    for (uint32_t m = 1; m < mcount; m++) {
-        int32_t v = kids[m];
-        uint32_t j = m;
-        while (j > 0 && cmp_child_procs(s, o, kids[j - 1], v) > 0) {
-            kids[j] = kids[j - 1];
-            j--;
-        }
-        kids[j] = v;
+    uint32_t mcount = g->count;
+    int32_t kids[TM_MAX_PROCS];
+    uint16_t pi = g->first_member;
+    for (uint32_t m = 0; m < mcount; m++) {
+        kids[m] = pi;
+        pi = s->next_member[pi];
     }
+    sort_rows(s, o, kids, mcount, cmp_child_procs);
     for (uint32_t m = 0; m < mcount && s->proc_row_count < TM_MAX_PROC_ROWS; m++) {
         const TmProc *p = &s->procs[kids[m]];
         TmProcRow *cr = &s->proc_rows[s->proc_row_count++];
@@ -1050,7 +1050,7 @@ static void push_group_row(TmSnap *s, const TmOpt *o, uint32_t gidx, uint32_t se
     row->section_id = (uint8_t)sec;
     row->group_idx = (int32_t)gidx;
     row->proc_idx = g->primary_proc;
-    row->child_count = (uint16_t)(g->count > 65535u ? 65535u : ((g->count == 1u && sec != 0u) ? 0u : g->count));
+    row->child_count = (uint16_t)(g->count == 1 && sec != 0 ? 0 : g->count);
     row->icon_slot = (uint16_t)g->icon_slot;
     row->status_flags = (uint16_t)g->status_flags;
     row->pid = g->primary_pid;
@@ -1070,8 +1070,8 @@ static void section_title(const TmSnap *s, int sec, char *out, size_t cap) {
 static int detail_cmdline_cmp(const TmProc *a, const TmProc *b) {
     char ca[512], cb[512];
     ca[0] = cb[0] = 0;
-    if (a->pid > 0) tm_meta_get_info(a->pid, NULL, 0, NULL, 0, NULL, 0, ca, sizeof(ca), NULL, 0);
-    if (b->pid > 0) tm_meta_get_info(b->pid, NULL, 0, NULL, 0, NULL, 0, cb, sizeof(cb), NULL, 0);
+    if (a->pid > 0) tm_meta_get_command(a->pid, ca, sizeof(ca));
+    if (b->pid > 0) tm_meta_get_command(b->pid, cb, sizeof(cb));
     return ci_cmp(ca, cb);
 }
 
@@ -1122,14 +1122,13 @@ static int32_t query_pid_from(const char *qs) {
     return atoi(qs);
 }
 
-static void rebuild_proc_view(TmSnap *s, const TmOpt *o) {
-    char q[128];
-    const char *qs = prep_query(o, q, sizeof(q));
+static void rebuild_proc_groups(TmSnap *s, const char *qs) {
     int32_t q_pid = query_pid_from(qs);
-
+    // One-based group indices leave zero free. Even all-unique samples fit.
+    enum { SLOT_COUNT = 2048 };
+    static_assert(SLOT_COUNT >= 2 * TM_MAX_GROUPS && TM_MAX_PROCS < UINT16_MAX);
+    uint16_t slots[SLOT_COUNT] = {0};
     s->group_count = 0;
-    s->proc_row_count = 0;
-    s->sec_item_count[0] = s->sec_item_count[1] = s->sec_item_count[2] = 0;
     s->proc_total_filtered = 0;
 
     for (uint32_t i = 0; i < s->proc_count && i < TM_MAX_PROCS; i++) {
@@ -1138,45 +1137,16 @@ static void rebuild_proc_view(TmSnap *s, const TmOpt *o) {
         if (!proc_matches_query(p, qs, q_pid)) continue;
         s->proc_total_filtered++;
 
-        char ln[96];
-        lower_copy(ln, sizeof(ln), p->name);
-        char key[320];
-        if (p->pkg[0]) {
-            char lpkg[128];
-            if (p->pkg_desc[0]) {
-                lower_copy(lpkg, sizeof(lpkg), p->pkg_desc);
-                snprintf(key, sizeof(key), "u|%s", lpkg);
-            } else {
-                lower_copy(lpkg, sizeof(lpkg), p->pkg);
-                snprintf(key, sizeof(key), "u|%u|%s", p->session_id, lpkg);
-            }
-        } else if (p->section_id != 0 && !is_keep_separate_exe(ln) && _stricmp(p->name, "codex-windows-sandbox-service.exe") == 0) {
-            scopy(key, sizeof(key), "u|chatgpt");
-        } else if (p->section_id == 0) {
-            char lexe[160];
-            if (p->name[0]) lower_copy(lexe, sizeof(lexe), p->name);
-            else lower_copy(lexe, sizeof(lexe), p->display);
-            snprintf(key, sizeof(key), "a|%u|%s", p->session_id, lexe);
-        } else if (is_keep_separate_exe(ln)) {
-            snprintf(key, sizeof(key), "p|%u|%u|%s", p->section_id, p->pid, ln);
-        } else {
-            char lname[160];
-            const char *nm = p->display[0] ? p->display : p->name;
-            lower_copy(lname, sizeof(lname), nm);
-            snprintf(key, sizeof(key), "b|%u|%u|%s", p->section_id, p->session_id, lname);
-        }
-        uint64_t gid = 0;
-        fnv1a_key(key, &gid);
+        s->next_member[i] = UINT16_MAX;
+        uint64_t gid = proc_group_id(p);
 
-        int32_t gi = -1;
-        for (uint32_t g = 0; g < s->group_count; g++) {
-            if (s->groups[g].group_id == gid) { gi = (int32_t)g; break; }
+        uint32_t slot = (uint32_t)(gid % SLOT_COUNT);
+        while (slots[slot] && s->groups[slots[slot] - 1].group_id != gid) {
+            slot = (slot + 1) % SLOT_COUNT;
         }
-        if (gi < 0) {
-            if (s->group_count >= TM_MAX_GROUPS) continue;
-            gi = (int32_t)s->group_count++;
-            TmGroup *g = &s->groups[gi];
-            memset(g, 0, sizeof(*g));
+        if (!slots[slot]) {
+            TmGroup *g = &s->groups[s->group_count++];
+            slots[slot] = (uint16_t)s->group_count;
             g->group_id = gid;
             g->section_id = p->section_id;
             g->is_app = p->is_app;
@@ -1187,22 +1157,19 @@ static void rebuild_proc_view(TmSnap *s, const TmOpt *o) {
             g->status_flags = p->status_flags;
             g->priority_class = p->priority_class;
             friendly_group_title(p, g->title, sizeof(g->title));
-            scopy(g->exe_name, sizeof(g->exe_name), p->name);
             scopy(g->gpu_engine, sizeof(g->gpu_engine), p->gpu_engine);
-            scopy(g->desc, sizeof(g->desc), p->desc);
             g->cpu_pct = p->cpu_pct;
             g->mem_private = p->mem_private;
             g->disk_bps = p->disk_bps;
             g->net_bps = p->net_bps;
             g->gpu_pct = p->gpu_pct;
             g->count = 1;
-            g->members[0] = (uint16_t)i;
+            g->first_member = g->last_member = (uint16_t)i;
         } else {
-            TmGroup *g = &s->groups[gi];
-            if (g->count < TM_MAX_GROUP_MEMBERS) {
-                g->members[g->count] = (uint16_t)i;
-                g->count++;
-            }
+            TmGroup *g = &s->groups[slots[slot] - 1];
+            s->next_member[g->last_member] = (uint16_t)i;
+            g->last_member = (uint16_t)i;
+            g->count++;
             g->cpu_pct += p->cpu_pct;
             if (g->cpu_pct > 100.0) g->cpu_pct = 100.0;
             g->mem_private += p->mem_private;
@@ -1229,7 +1196,7 @@ static void rebuild_proc_view(TmSnap *s, const TmOpt *o) {
             if (!g->gpu_engine[0] && p->gpu_engine[0]) scopy(g->gpu_engine, sizeof(g->gpu_engine), p->gpu_engine);
             if (p->status == 2) { g->status = 2; }
             g->status_flags |= p->status_flags;
-            if (g->is_app && g->desc[0] == 0 && p->desc[0] && !is_generic_desc(p->desc)) {
+            if (g->is_app && !s->procs[g->first_member].desc[0] && p->desc[0] && !is_generic_desc(p->desc)) {
                 char nt[160];
                 friendly_group_title(p, nt, sizeof(nt));
                 scopy(g->title, sizeof(g->title), nt);
@@ -1237,11 +1204,23 @@ static void rebuild_proc_view(TmSnap *s, const TmOpt *o) {
         }
     }
 
-    uint32_t order[TM_MAX_GROUPS];
+    s->group_seq = s->seq;
+    scopy(s->group_query, sizeof(s->group_query), qs);
+}
+
+static void rebuild_proc_view(TmSnap *s, const TmOpt *o) {
+    char q[sizeof(o->search)];
+    const char *qs = prep_query(o, q, sizeof(q));
+    if (!s->seq || s->group_seq != s->seq || strcmp(s->group_query, qs) != 0) {
+        rebuild_proc_groups(s, qs);
+    }
+    s->proc_row_count = 0;
+    s->sec_item_count[0] = s->sec_item_count[1] = s->sec_item_count[2] = 0;
+    int32_t order[TM_MAX_GROUPS];
     for (uint32_t g = 0; g < s->group_count; g++) order[g] = g;
+    sort_rows(s, o, order, s->group_count, cmp_groups);
 
     if (o->group_by_type && o->proc_sort_col == 0) {
-        shell_sort_group_ids(s, o, order, s->group_count);
         for (int sec = 0; sec < 3; sec++) {
             uint32_t ids[TM_MAX_GROUPS];
             uint32_t n = 0;
@@ -1258,16 +1237,15 @@ static void rebuild_proc_view(TmSnap *s, const TmOpt *o) {
                 hr->section_id = (uint8_t)sec;
                 hr->group_idx = -1;
                 hr->proc_idx = -1;
-                hr->child_count = (uint16_t)(n > 65535u ? 65535u : n);
+                hr->child_count = (uint16_t)n;
             }
-            for (uint32_t k = 0; k < n && s->proc_row_count + 1 < TM_MAX_PROC_ROWS; k++) {
+            for (uint32_t k = 0; k < n; k++) {
                 const TmGroup *g = &s->groups[ids[k]];
                 bool expanded = o->group_by_type && g->count > 1 && expanded_group_has(o, g->group_id);
                 push_group_row(s, o, ids[k], (uint32_t)sec, expanded);
             }
         }
     } else {
-        shell_sort_group_ids(s, o, order, s->group_count);
         for (uint32_t k = 0; k < s->group_count; k++) {
             s->sec_item_count[s->groups[order[k]].section_id]++;
         }
@@ -1294,8 +1272,6 @@ static void rebuild_detail_view(TmSnap *s, const TmOpt *o) {
     char q[128];
     const char *qs = prep_query(o, q, sizeof(q));
     int32_t q_pid = query_pid_from(qs);
-    s->detail_count = 0;
-    int32_t dord[TM_MAX_DETAILS];
     uint32_t dn = 0;
     for (uint32_t i = 0; i < s->proc_count && i < TM_MAX_DETAILS; i++) {
         const TmProc *p = &s->procs[i];
@@ -1307,26 +1283,15 @@ static void rebuild_detail_view(TmSnap *s, const TmOpt *o) {
             if (!match && p->pid > 0) {
                 char cmdbuf[512];
                 cmdbuf[0] = 0;
-                tm_meta_get_info(p->pid, NULL, 0, NULL, 0, NULL, 0, cmdbuf, sizeof(cmdbuf), NULL, 0);
+                tm_meta_get_command(p->pid, cmdbuf, sizeof(cmdbuf));
                 if (ci_contains(cmdbuf, qs)) match = true;
             }
             if (!match) continue;
         }
-        dord[dn++] = (int32_t)i;
+        s->detail_rows[dn++] = (int32_t)i;
     }
-    for (uint32_t i = 1; i < dn; i++) {
-        int32_t v = dord[i];
-        uint32_t j = i;
-        while (j > 0 && cmp_detail_procs(s, o, dord[j - 1], v) > 0) {
-            dord[j] = dord[j - 1];
-            j--;
-        }
-        dord[j] = v;
-    }
-    for (uint32_t i = 0; i < dn && i < TM_MAX_DETAILS; i++) {
-        s->detail_rows[i].proc_idx = dord[i];
-    }
-    s->detail_count = dn < TM_MAX_DETAILS ? dn : TM_MAX_DETAILS;
+    sort_rows(s, o, s->detail_rows, dn, cmp_detail_procs);
+    s->detail_count = dn;
 }
 
 
@@ -1356,8 +1321,6 @@ static int cmp_services(const TmSnap *s, const TmOpt *o, int32_t ai, int32_t bi)
 static void rebuild_service_view(TmSnap *s, const TmOpt *o) {
     char q[128]; const char *qs = prep_query(o, q, sizeof(q));
     int32_t q_pid = query_pid_from(qs);
-    s->svc_count = 0;
-    int32_t ord[TM_MAX_SVC_ROWS];
     uint32_t n = 0;
     AcquireSRWLockShared(&g_aux_lock);
     uint32_t total = 0;
@@ -1371,16 +1334,10 @@ static void rebuild_service_view(TmSnap *s, const TmOpt *o) {
                          ci_contains(v->group, qs);
             if (!match) continue;
         }
-        if (n < TM_MAX_SVC_ROWS) ord[n++] = (int32_t)i;
+        if (n < TM_MAX_SVC_ROWS) s->svc_rows[n++] = (int32_t)i;
     }
-    for (uint32_t i = 1; i < n; i++) {
-        int32_t v = ord[i];
-        uint32_t j = i;
-        while (j > 0 && cmp_services(s, o, ord[j - 1], v) > 0) { ord[j] = ord[j - 1]; j--; }
-        ord[j] = v;
-    }
+    sort_rows(s, o, s->svc_rows, n, cmp_services);
     ReleaseSRWLockShared(&g_aux_lock);
-    for (uint32_t i = 0; i < n; i++) s->svc_rows[i].idx = ord[i];
     s->svc_count = n;
 }
 
@@ -1406,8 +1363,6 @@ static int cmp_startup(const TmSnap *s, const TmOpt *o, int32_t ai, int32_t bi) 
 
 static void rebuild_startup_view(TmSnap *s, const TmOpt *o) {
     char q[128]; const char *qs = prep_query(o, q, sizeof(q));
-    s->startup_count = 0;
-    int32_t ord[TM_MAX_STARTUP_ROWS];
     uint32_t n = 0;
     AcquireSRWLockShared(&g_aux_lock);
     uint32_t total = 0;
@@ -1417,16 +1372,10 @@ static void rebuild_startup_view(TmSnap *s, const TmOpt *o) {
         const TmStartup *v = &all[i];
         if (qs[0] && !(ci_contains(v->name, qs) || ci_contains(v->publisher, qs) || ci_contains(v->cmdline, qs)))
             continue;
-        if (n < TM_MAX_STARTUP_ROWS) ord[n++] = (int32_t)i;
+        if (n < TM_MAX_STARTUP_ROWS) s->startup_rows[n++] = (int32_t)i;
     }
-    for (uint32_t i = 1; i < n; i++) {
-        int32_t v = ord[i];
-        uint32_t j = i;
-        while (j > 0 && cmp_startup(s, o, ord[j - 1], v) > 0) { ord[j] = ord[j - 1]; j--; }
-        ord[j] = v;
-    }
+    sort_rows(s, o, s->startup_rows, n, cmp_startup);
     ReleaseSRWLockShared(&g_aux_lock);
-    for (uint32_t i = 0; i < n; i++) s->startup_rows[i].idx = ord[i];
     s->startup_count = n;
 }
 
@@ -1463,6 +1412,12 @@ static bool proc_belongs_to_user(const TmProc *p, const TmUser *u) {
     const char *sl = strchr(pu, '\\');
     if (sl && sl[1]) pu = sl + 1;
     return _stricmp(pu, u->user) == 0;
+}
+
+static int cmp_user_children(const TmSnap *s, const TmOpt *o, int32_t ai, int32_t bi) {
+    (void)o;
+    const TmProc *a = &s->procs[ai], *b = &s->procs[bi];
+    return ci_cmp(a->display[0] ? a->display : a->name, b->display[0] ? b->display : b->name);
 }
 
 static void rebuild_user_view(TmSnap *s, const TmOpt *o) {
@@ -1534,18 +1489,7 @@ static void rebuild_user_view(TmSnap *s, const TmOpt *o) {
                 if (!user_match && !user_proc_matches(p, qs)) continue;
                 cidx[cn++] = (int32_t)i;
             }
-            for (uint32_t i = 1; i < cn; i++) {
-                int32_t v = cidx[i];
-                uint32_t j = i;
-                const char *vn = s->procs[v].display[0] ? s->procs[v].display : s->procs[v].name;
-                while (j > 0) {
-                    const char *jn = s->procs[cidx[j - 1]].display[0] ? s->procs[cidx[j - 1]].display : s->procs[cidx[j - 1]].name;
-                    if (ci_cmp(jn, vn) <= 0) break;
-                    cidx[j] = cidx[j - 1];
-                    j--;
-                }
-                cidx[j] = v;
-            }
+            sort_rows(s, o, cidx, cn, cmp_user_children);
             for (uint32_t i = 0; i < cn && s->user_row_count < TM_MAX_USER_ROWS; i++) {
                 TmUserRow *r = &s->user_rows[s->user_row_count++];
                 r->kind = 1; r->expanded = 0; r->ref = ui; r->proc_idx = cidx[i];
@@ -1574,22 +1518,14 @@ static int cmp_history(const TmSnap *s, const TmOpt *o, int32_t ai, int32_t bi) 
 
 static void rebuild_history_view(TmSnap *s, const TmOpt *o) {
     char q[128]; const char *qs = prep_query(o, q, sizeof(q));
-    s->hist_count = 0;
-    int32_t ord[TM_MAX_HIST_ROWS];
     uint32_t n = 0;
     for (uint32_t i = 0; i < s->hist_total && i < TM_MAX_HISTORY; i++) {
         const TmHist *h = &s->history[i];
         if (!o->show_all_hist && !h->is_uwp) continue;
         if (qs[0] && !(ci_contains(h->name, qs) || ci_contains(h->account, qs))) continue;
-        if (n < TM_MAX_HIST_ROWS) ord[n++] = (int32_t)i;
+        if (n < TM_MAX_HIST_ROWS) s->hist_rows[n++] = (int32_t)i;
     }
-    for (uint32_t i = 1; i < n; i++) {
-        int32_t v = ord[i];
-        uint32_t j = i;
-        while (j > 0 && cmp_history(s, o, ord[j - 1], v) > 0) { ord[j] = ord[j - 1]; j--; }
-        ord[j] = v;
-    }
-    for (uint32_t i = 0; i < n; i++) s->hist_rows[i].idx = ord[i];
+    sort_rows(s, o, s->hist_rows, n, cmp_history);
     s->hist_count = n;
 }
 
@@ -1605,16 +1541,31 @@ static void rebuild_view(TmSnap *s, const TmOpt *o) {
     }
 }
 
-// Caller must hold g_lock exclusively. Copies the immutable published snapshot into the private
-// scratch buffer, rebuilds only the view arrays, then swaps it into place under g_snap_lock.
-// The published snapshot is never mutated in place, so readers under g_snap_lock never see a
-// half-written row and never consult tls state.
+// Copy into a private writer buffer only. Full samples advance seq; setters and
+// paused refreshes can change secondary data and views without advancing it.
+static void copy_for_view(TmSnap *dst, const TmSnap *src, bool rebuild_procs) {
+    if (dst->seq != src->seq) {
+        memcpy(dst, src, offsetof(TmSnap, procs) + src->proc_count * sizeof(TmProc));
+    }
+    // Processes rebuilds its rows and can reuse the destination's own group cache.
+    // Other tabs must preserve the published process rows (including group actions).
+    size_t start = offsetof(TmSnap, detail_rows);
+    if (!rebuild_procs) {
+        memcpy(dst->groups, src->groups, src->group_count * sizeof(TmGroup));
+        start = offsetof(TmSnap, group_count);
+    }
+    size_t end = offsetof(TmSnap, history) + src->hist_total * sizeof(TmHist);
+    memcpy((char *)dst + start, (const char *)src + start, end - start);
+}
+
+// Caller holds g_lock exclusively. Readers can keep their immutable snapshot
+// pinned throughout the rebuild and the subsequent swap under g_snap_lock.
 static bool publish_rebuilt_view_locked(const TmOpt *o) {
     if (!o || !g_snap_c) return false;
     TmSnap *pub = atomic_load(&g_ui_ptr);
     if (!pub) return false;
     TmSnap *scratch = g_snap_c;
-    memcpy(scratch, pub, sizeof(TmSnap));
+    copy_for_view(scratch, pub, o->active_tab == 0);
     rebuild_view(scratch, o);
     AcquireSRWLockExclusive(&g_snap_lock);
     atomic_store(&g_ui_ptr, scratch); // scratch's scratch ref becomes the published ref
@@ -1652,8 +1603,9 @@ static atomic_bool g_freeze_flag = false;
 static atomic_bool g_paused_tab_refresh = false;
 static atomic_bool g_unfreeze_refresh = false;
 
-// Caller holds g_snap_lock shared. A thread that pinned via tm_snap_begin() reads its pinned
-// immutable snapshot; otherwise it reads the current published snapshot.
+// tm_snap_begin holds a reference to immutable data until the next pin. Pinned
+// scalar getters therefore need no lock. Unpinned lookups and actions protect
+// the current publication with g_snap_lock.
 static const TmSnap *snap_read_locked(void) {
     return tls_snap ? tls_snap : atomic_load(&g_ui_ptr);
 }
@@ -1769,7 +1721,7 @@ static int64_t get_i64_locked(const TmSnap *s, uint32_t cat, uint32_t a, uint32_
         // ---- Cross-tab goto row indices ----
         case TM_I_DETAIL_ROW_IDX: {
             for (uint32_t i = 0; i < s->detail_count && i < TM_MAX_DETAILS; i++) {
-                int32_t pi = s->detail_rows[i].proc_idx;
+                int32_t pi = s->detail_rows[i];
                 if (pi >= 0 && pi < (int32_t)s->proc_count && s->procs[pi].pid == a) return (int64_t)i;
             }
             return -1;
@@ -1782,7 +1734,7 @@ static int64_t get_i64_locked(const TmSnap *s, uint32_t cat, uint32_t a, uint32_
             const TmService *svcs = aux_svcs(&cnt);
             if (cnt > TM_MAX_SVCS) cnt = TM_MAX_SVCS;
             for (uint32_t i = 0; i < s->svc_count && i < TM_MAX_SVC_ROWS; i++) {
-                int32_t si = s->svc_rows[i].idx;
+                int32_t si = s->svc_rows[i];
                 if (si >= 0 && (uint32_t)si < cnt && svcs[si].pid == a) { res = (int64_t)i; break; }
             }
             ReleaseSRWLockShared(&g_aux_lock);
@@ -1792,7 +1744,7 @@ static int64_t get_i64_locked(const TmSnap *s, uint32_t cat, uint32_t a, uint32_
         // ---- Details rows ----
         case TM_I_DETAIL_ROW: {
             if (a >= s->detail_count) return 0;
-            int32_t pi = s->detail_rows[a].proc_idx;
+            int32_t pi = s->detail_rows[a];
             if (pi < 0 || pi >= (int32_t)s->proc_count) return 0;
             const TmProc *p = &s->procs[pi];
             switch (b) {
@@ -1810,7 +1762,7 @@ static int64_t get_i64_locked(const TmSnap *s, uint32_t cat, uint32_t a, uint32_
         // ---- Services rows ----
         case TM_I_SERVICE_ROW: {
             if (a >= s->svc_count) return 0;
-            int32_t si = s->svc_rows[a].idx;
+            int32_t si = s->svc_rows[a];
             if (si < 0 || si >= TM_MAX_SVCS) return 0;
             int64_t res = 0;
             AcquireSRWLockShared(&g_aux_lock);
@@ -1828,7 +1780,7 @@ static int64_t get_i64_locked(const TmSnap *s, uint32_t cat, uint32_t a, uint32_
         // ---- Startup rows ----
         case TM_I_STARTUP_ROW: {
             if (a >= s->startup_count) return 0;
-            int32_t si = s->startup_rows[a].idx;
+            int32_t si = s->startup_rows[a];
             if (si < 0 || si >= TM_MAX_STARTUP) return 0;
             int64_t res = 0;
             AcquireSRWLockShared(&g_aux_lock);
@@ -1880,7 +1832,7 @@ static int64_t get_i64_locked(const TmSnap *s, uint32_t cat, uint32_t a, uint32_
         // ---- App history rows ----
         case TM_I_HISTORY_ROW: {
             if (a >= s->hist_count) return 0;
-            int32_t hi = s->hist_rows[a].idx;
+            int32_t hi = s->hist_rows[a];
             if (hi < 0 || hi >= (int32_t)s->hist_total) return 0;
             const TmHist *h = &s->history[hi];
             switch (b) {
@@ -1951,15 +1903,16 @@ static int64_t get_i64_locked(const TmSnap *s, uint32_t cat, uint32_t a, uint32_
 
 int64_t tm_get_i64_sys(uint32_t cat, uint32_t a, uint32_t b) {
     if (tm_mock_active()) return tm_mock_get_i64(cat, a, b);
+    if (tls_snap) return get_i64_locked(tls_snap, cat, a, b);
     AcquireSRWLockShared(&g_snap_lock);
-    const TmSnap *s = snap_read_locked();
+    const TmSnap *s = atomic_load(&g_ui_ptr);
     int64_t r = s ? get_i64_locked(s, cat, a, b)
                   : ((cat == TM_I_DETAIL_ROW_IDX || cat == TM_I_SVC_ROW_IDX_PID) ? -1 : 0);
     ReleaseSRWLockShared(&g_snap_lock);
     return r;
 }
 
-static double get_f64_locked(const TmSnap *s, uint32_t cat, uint32_t a, uint32_t b) {
+static double get_f64_locked(const TmSnap *s, uint32_t cat, uint32_t a) {
     switch (cat) {
         case TM_F_CPU_TOTAL: return s->cpu_total;
         case TM_F_CPU_KERNEL: return s->cpu_kernel;
@@ -1999,9 +1952,10 @@ static double get_f64_locked(const TmSnap *s, uint32_t cat, uint32_t a, uint32_t
 
 double tm_get_f64(uint32_t cat, uint32_t a, uint32_t b) {
     if (tm_mock_active()) return tm_mock_get_f64(cat, a, b);
+    if (tls_snap) return get_f64_locked(tls_snap, cat, a);
     AcquireSRWLockShared(&g_snap_lock);
-    const TmSnap *s = snap_read_locked();
-    double r = s ? get_f64_locked(s, cat, a, b) : 0.0;
+    const TmSnap *s = atomic_load(&g_ui_ptr);
+    double r = s ? get_f64_locked(s, cat, a) : 0.0;
     ReleaseSRWLockShared(&g_snap_lock);
     return r;
 }
@@ -2126,13 +2080,13 @@ static uint64_t get_str_locked(const TmSnap *s, uint32_t cat, uint32_t a, uint32
                     if (is_group) return out_copy(g->gpu_engine, out, cap);
                     return out_copy(p->gpu_engine, out, cap);
                 case 8:
-                    if (is_group) return out_copy(g->exe_name, out, cap);
+                    if (is_group) return out_copy(s->procs[g->first_member].name, out, cap);
                     return out_copy(p->name, out, cap);
                 case 9: {
                     char cmdbuf[512];
                     cmdbuf[0] = 0;
                     if (prim && prim->pid > 0) {
-                        tm_meta_get_info(prim->pid, NULL, 0, NULL, 0, NULL, 0, cmdbuf, sizeof(cmdbuf), NULL, 0);
+                        tm_meta_get_command(prim->pid, cmdbuf, sizeof(cmdbuf));
                     }
                     return out_copy(cmdbuf, out, cap);
                 }
@@ -2151,7 +2105,7 @@ static uint64_t get_str_locked(const TmSnap *s, uint32_t cat, uint32_t a, uint32
         // ---- Details rows ----
         case TM_S_DETAIL_ROW: {
             if (a >= s->detail_count) return 0;
-            int32_t pi = s->detail_rows[a].proc_idx;
+            int32_t pi = s->detail_rows[a];
             if (pi < 0 || pi >= (int32_t)s->proc_count) return 0;
             const TmProc *p = &s->procs[pi];
             switch (b) {
@@ -2195,7 +2149,7 @@ static uint64_t get_str_locked(const TmSnap *s, uint32_t cat, uint32_t a, uint32
                     char cmdbuf[512];
                     cmdbuf[0] = 0;
                     if (p->pid > 0) {
-                        tm_meta_get_info(p->pid, NULL, 0, NULL, 0, NULL, 0, cmdbuf, sizeof(cmdbuf), NULL, 0);
+                        tm_meta_get_command(p->pid, cmdbuf, sizeof(cmdbuf));
                     }
                     return out_copy(cmdbuf, out, cap);
                 }
@@ -2242,7 +2196,7 @@ static uint64_t get_str_locked(const TmSnap *s, uint32_t cat, uint32_t a, uint32
         // ---- Services rows ----
         case TM_S_SERVICE_ROW: {
             if (a >= s->svc_count) return 0;
-            int32_t si = s->svc_rows[a].idx;
+            int32_t si = s->svc_rows[a];
             if (si < 0 || si >= TM_MAX_SVCS) return 0;
             uint64_t res = 0;
             AcquireSRWLockShared(&g_aux_lock);
@@ -2271,7 +2225,7 @@ static uint64_t get_str_locked(const TmSnap *s, uint32_t cat, uint32_t a, uint32
         // ---- Startup rows ----
         case TM_S_STARTUP_ROW: {
             if (a >= s->startup_count) return 0;
-            int32_t si = s->startup_rows[a].idx;
+            int32_t si = s->startup_rows[a];
             if (si < 0 || si >= TM_MAX_STARTUP) return 0;
             uint64_t res = 0;
             AcquireSRWLockShared(&g_aux_lock);
@@ -2339,7 +2293,7 @@ static uint64_t get_str_locked(const TmSnap *s, uint32_t cat, uint32_t a, uint32
         // ---- App history rows ----
         case TM_S_HISTORY_ROW: {
             if (a >= s->hist_count) return 0;
-            int32_t hi = s->hist_rows[a].idx;
+            int32_t hi = s->hist_rows[a];
             if (hi < 0 || hi >= (int32_t)s->hist_total) return 0;
             const TmHist *h = &s->history[hi];
             switch (b) {
@@ -2452,7 +2406,6 @@ static uint64_t get_str_locked(const TmSnap *s, uint32_t cat, uint32_t a, uint32
 
         // ---- Performance CPU page ----
         case TM_S_PERF_CPU: {
-            char nb[32];
             switch (a) {
                 case 0: fmt_pct_int(s->cpu_total, buf, sizeof(buf)); return out_copy(buf, out, cap);
                 case 1: fmt_ghz(s->cpu_ghz, buf, sizeof(buf)); return out_copy(buf, out, cap);
@@ -2631,8 +2584,9 @@ uint64_t tm_get_str(uint32_t cat, uint32_t a, uint32_t b, uint8_t *out, uint64_t
     int mem_values = atomic_load_explicit(&g_mem_values, memory_order_relaxed);
     int disk_values = atomic_load_explicit(&g_disk_values, memory_order_relaxed);
     int net_values = atomic_load_explicit(&g_net_values, memory_order_relaxed);
+    if (tls_snap) return get_str_locked(tls_snap, cat, a, b, out, cap, show_values, show_full_user, mem_values, disk_values, net_values);
     AcquireSRWLockShared(&g_snap_lock);
-    const TmSnap *s = snap_read_locked();
+    const TmSnap *s = atomic_load(&g_ui_ptr);
     uint64_t r = s ? get_str_locked(s, cat, a, b, out, cap, show_values, show_full_user, mem_values, disk_values, net_values) : 0;
     ReleaseSRWLockShared(&g_snap_lock);
     return r;
@@ -2729,8 +2683,9 @@ static uint64_t get_f32s_locked(const TmSnap *s, uint32_t cat, uint32_t a, uint3
 uint64_t tm_get_f32s(uint32_t cat, uint32_t a, uint32_t b, float *out, uint64_t cap) {
     if (tm_mock_active()) return tm_mock_get_f32s(cat, a, b, out, cap);
     if (!out) return 0;
+    if (tls_snap) return get_f32s_locked(tls_snap, cat, a, b, out, cap);
     AcquireSRWLockShared(&g_snap_lock);
-    const TmSnap *s = snap_read_locked();
+    const TmSnap *s = atomic_load(&g_ui_ptr);
     uint64_t r = s ? get_f32s_locked(s, cat, a, b, out, cap) : 0;
     ReleaseSRWLockShared(&g_snap_lock);
     return r;
@@ -2760,6 +2715,12 @@ uint64_t tm_snap_begin(void) {
 // Option / string setters and view actions
 // ============================================================================
 
+static bool set_option(int32_t *dst, int32_t value) {
+    if (*dst == value) return false;
+    *dst = value;
+    return true;
+}
+
 void tm_set_opt_sys(uint32_t key, int64_t val) {
     if (tm_mock_active()) { tm_mock_set_opt(key, val); return; }
     bool view_dirty = false;
@@ -2768,27 +2729,28 @@ void tm_set_opt_sys(uint32_t key, int64_t val) {
     bool paused_now = false;
     bool unfreeze = false;
     AcquireSRWLockExclusive(&g_lock);
+    // sync_opts resends the complete settings block. Normalize at the setter
+    // and publish only when the effective value changes.
     switch (key) {
-        case TM_OPT_PROC_SORT_COL: g_opt.proc_sort_col = (int32_t)val; view_dirty = true; break;
-        case TM_OPT_PROC_SORT_ASC: g_opt.proc_sort_asc = val ? 1 : 0; view_dirty = true; break;
-        case TM_OPT_GROUP_BY_TYPE: g_opt.group_by_type = val ? 1 : 0; view_dirty = true; break;
+        case TM_OPT_PROC_SORT_COL: view_dirty = set_option(&g_opt.proc_sort_col, (int32_t)val); break;
+        case TM_OPT_PROC_SORT_ASC: view_dirty = set_option(&g_opt.proc_sort_asc, (val != 0)); break;
+        case TM_OPT_GROUP_BY_TYPE: view_dirty = set_option(&g_opt.group_by_type, (val != 0)); break;
         case TM_OPT_UPDATE_SPEED_MS:
             if (val < 0) val = 0;
             if (val > 60000) val = 60000;
-            g_opt.update_speed_ms = (int32_t)val;
-            wake = true;
+            wake = set_option(&g_opt.update_speed_ms, (int32_t)val);
             break;
         case TM_OPT_ALWAYS_ON_TOP: g_opt.always_on_top = val ? 1 : 0; break;
-        case TM_OPT_DETAIL_SORT_COL: g_opt.detail_sort_col = (int32_t)val; view_dirty = true; break;
-        case TM_OPT_DETAIL_SORT_ASC: g_opt.detail_sort_asc = val ? 1 : 0; view_dirty = true; break;
-        case TM_OPT_SVC_SORT_COL: g_opt.svc_sort_col = (int32_t)val; view_dirty = true; break;
-        case TM_OPT_SVC_SORT_ASC: g_opt.svc_sort_asc = val ? 1 : 0; view_dirty = true; break;
-        case TM_OPT_STARTUP_SORT_COL: g_opt.startup_sort_col = (int32_t)val; view_dirty = true; break;
-        case TM_OPT_STARTUP_SORT_ASC: g_opt.startup_sort_asc = val ? 1 : 0; view_dirty = true; break;
-        case TM_OPT_USER_SORT_COL: g_opt.user_sort_col = (int32_t)val; view_dirty = true; break;
-        case TM_OPT_USER_SORT_ASC: g_opt.user_sort_asc = val ? 1 : 0; view_dirty = true; break;
-        case TM_OPT_HIST_SORT_COL: g_opt.hist_sort_col = (int32_t)val; view_dirty = true; break;
-        case TM_OPT_HIST_SORT_ASC: g_opt.hist_sort_asc = val ? 1 : 0; view_dirty = true; break;
+        case TM_OPT_DETAIL_SORT_COL: view_dirty = set_option(&g_opt.detail_sort_col, (int32_t)val); break;
+        case TM_OPT_DETAIL_SORT_ASC: view_dirty = set_option(&g_opt.detail_sort_asc, (val != 0)); break;
+        case TM_OPT_SVC_SORT_COL: view_dirty = set_option(&g_opt.svc_sort_col, (int32_t)val); break;
+        case TM_OPT_SVC_SORT_ASC: view_dirty = set_option(&g_opt.svc_sort_asc, (val != 0)); break;
+        case TM_OPT_STARTUP_SORT_COL: view_dirty = set_option(&g_opt.startup_sort_col, (int32_t)val); break;
+        case TM_OPT_STARTUP_SORT_ASC: view_dirty = set_option(&g_opt.startup_sort_asc, (val != 0)); break;
+        case TM_OPT_USER_SORT_COL: view_dirty = set_option(&g_opt.user_sort_col, (int32_t)val); break;
+        case TM_OPT_USER_SORT_ASC: view_dirty = set_option(&g_opt.user_sort_asc, (val != 0)); break;
+        case TM_OPT_HIST_SORT_COL: view_dirty = set_option(&g_opt.hist_sort_col, (int32_t)val); break;
+        case TM_OPT_HIST_SORT_ASC: view_dirty = set_option(&g_opt.hist_sort_asc, (val != 0)); break;
         case TM_OPT_ACTIVE_TAB:
             if (g_opt.active_tab != (int32_t)val) {
                 g_opt.active_tab = (int32_t)val;
@@ -2800,36 +2762,37 @@ void tm_set_opt_sys(uint32_t key, int64_t val) {
         case TM_OPT_SEARCH_X: g_opt.search_x = (int32_t)val; break;
         case TM_OPT_SEARCH_W: g_opt.search_w = (int32_t)val; break;
         case TM_OPT_SHOW_FULL_USER:
-            g_opt.show_full_user = val ? 1 : 0;
+            if (!set_option(&g_opt.show_full_user, val != 0)) break;
             atomic_store_explicit(&g_show_full_user, g_opt.show_full_user, memory_order_relaxed);
             view_dirty = true;
             break;
-        case TM_OPT_SHOW_ALL_HIST: g_opt.show_all_hist = val ? 1 : 0; view_dirty = true; break;
+        case TM_OPT_SHOW_ALL_HIST: view_dirty = set_option(&g_opt.show_all_hist, (val != 0)); break;
         case TM_OPT_MINIMIZE_ON_USE: g_opt.minimize_on_use = val ? 1 : 0; break;
         case TM_OPT_HIDE_MINIMIZED: g_opt.hide_minimized = val ? 1 : 0; break;
         case TM_OPT_SHOW_KERNEL_TIMES: g_opt.show_kernel_times = val ? 1 : 0; break;
         case TM_OPT_SHOW_LOGICAL_CPU: g_opt.show_logical_cpu = val ? 1 : 0; break;
+        case TM_OPT_PROC_COL_MASK: g_opt.proc_col_mask = (uint32_t)val; break;
+        case TM_OPT_USER_COL_MASK: g_opt.user_col_mask = (uint32_t)val; break;
         case TM_OPT_DEFAULT_TAB:
         case TM_OPT_DETAIL_COL_MASK:
         case TM_OPT_NAV_OPEN:
         case TM_OPT_SEARCH_VISIBLE:
         case TM_OPT_TEXT_FOCUSED:
-        case TM_OPT_PROC_COL_MASK:
         case TM_OPT_HIST_COL_MASK:
         case TM_OPT_STARTUP_COL_MASK:
-        case TM_OPT_USER_COL_MASK:
         case TM_OPT_SVC_COL_MASK:
         case TM_OPT_RESIZE_CURSOR:
             break; // persisted UI-only state: accepted as a no-op
         case TM_OPT_PROC_SHOW_VALUES:
             // Legacy Memory alias: 0 = values, 1 = percents.
-            g_opt.show_values = val ? 1 : 0;
+            if (!set_option(&g_opt.show_values, val != 0)) break;
             g_opt.mem_values = (g_opt.show_values == 0);
             atomic_store_explicit(&g_show_values, g_opt.show_values, memory_order_relaxed);
             atomic_store_explicit(&g_mem_values, g_opt.mem_values ? 1 : 0, memory_order_relaxed);
             view_dirty = true;
             break;
         case TM_OPT_MEM_VALUES:
+            if (g_opt.mem_values == (val != 0)) break;
             g_opt.mem_values = val != 0;
             g_opt.show_values = g_opt.mem_values ? 0 : 1;
             atomic_store_explicit(&g_show_values, g_opt.show_values, memory_order_relaxed);
@@ -2837,16 +2800,19 @@ void tm_set_opt_sys(uint32_t key, int64_t val) {
             view_dirty = true;
             break;
         case TM_OPT_DISK_VALUES:
+            if (g_opt.disk_values == (val != 0)) break;
             g_opt.disk_values = val != 0;
             atomic_store_explicit(&g_disk_values, g_opt.disk_values ? 1 : 0, memory_order_relaxed);
             view_dirty = true;
             break;
         case TM_OPT_NET_VALUES:
+            if (g_opt.net_values == (val != 0)) break;
             g_opt.net_values = val != 0;
             atomic_store_explicit(&g_net_values, g_opt.net_values ? 1 : 0, memory_order_relaxed);
             view_dirty = true;
             break;
         case TM_OPT_SVC_HIGHLIGHT_PID:
+            if (g_opt.svc_highlight_pid == (uint32_t)val) break;
             g_opt.svc_highlight_pid = (uint32_t)val;
             view_dirty = true;
             break;
@@ -2891,15 +2857,13 @@ void tm_set_str(uint32_t key, const uint8_t *s, uint64_t len) {
     }
     if (key != TM_STR_SEARCH) return;
     AcquireSRWLockExclusive(&g_lock);
-    size_t n = 0;
-    if (s && len) {
-        if (len > sizeof(g_opt.search) - 1) len = sizeof(g_opt.search) - 1;
-        for (; n < len; n++) {
-            uint8_t c = s[n];
-            if (c == 0) break;
-            g_opt.search[n] = (char)c;
-        }
+    if (len >= sizeof(g_opt.search)) len = sizeof(g_opt.search) - 1;
+    size_t n = s ? strnlen((const char *)s, (size_t)len) : 0;
+    if (strlen(g_opt.search) == n && (!n || memcmp(g_opt.search, s, n) == 0)) {
+        ReleaseSRWLockExclusive(&g_lock);
+        return;
     }
+    if (n) memcpy(g_opt.search, s, n);
     g_opt.search[n] = 0;
     atomic_fetch_add(&g_opt_ver, 1);
     bool published = publish_rebuilt_view_locked(&g_opt);
@@ -3113,7 +3077,7 @@ int64_t tm_sys_action(uint32_t act, uint64_t a, uint64_t b, const char *text) {
         case TM_ACT_HISTORY_DELETE: tm_sys_delete_history(); return 1;
         case TM_ACT_TOGGLE_EFF_GRP: {
             if (!a) return 0;
-            uint32_t pids[TM_MAX_GROUP_MEMBERS];
+            uint32_t pids[TM_MAX_PROCS];
             uint32_t mcount = 0;
             bool enable = false;
             bool found = false;
@@ -3124,10 +3088,11 @@ int64_t tm_sys_action(uint32_t act, uint64_t a, uint64_t b, const char *text) {
                     if (ui->groups[g].group_id == a) {
                         const TmGroup *grp = &ui->groups[g];
                         enable = (grp->status_flags & 1u) == 0;
-                        mcount = grp->count < TM_MAX_GROUP_MEMBERS ? grp->count : TM_MAX_GROUP_MEMBERS;
+                        mcount = grp->count;
+                        uint16_t pi = grp->first_member;
                         for (uint32_t m = 0; m < mcount; m++) {
-                            uint32_t pi = grp->members[m];
-                            pids[m] = (pi < ui->proc_count) ? ui->procs[pi].pid : 0;
+                            pids[m] = ui->procs[pi].pid;
+                            pi = ui->next_member[pi];
                         }
                         found = true;
                         break;
@@ -3146,7 +3111,7 @@ int64_t tm_sys_action(uint32_t act, uint64_t a, uint64_t b, const char *text) {
         }
         case TM_ACT_END_GROUP: {
             if (!a) return 0;
-            uint32_t pids[TM_MAX_GROUP_MEMBERS];
+            uint32_t pids[TM_MAX_PROCS];
             uint32_t mcount = 0;
             AcquireSRWLockShared(&g_snap_lock);
             const TmSnap *ui = snap_read_locked();
@@ -3154,10 +3119,11 @@ int64_t tm_sys_action(uint32_t act, uint64_t a, uint64_t b, const char *text) {
                 for (uint32_t g = 0; g < ui->group_count; g++) {
                     if (ui->groups[g].group_id == a) {
                         const TmGroup *grp = &ui->groups[g];
-                        mcount = grp->count < TM_MAX_GROUP_MEMBERS ? grp->count : TM_MAX_GROUP_MEMBERS;
+                        mcount = grp->count;
+                        uint16_t pi = grp->first_member;
                         for (uint32_t m = 0; m < mcount; m++) {
-                            uint32_t pi = grp->members[m];
-                            pids[m] = (pi < ui->proc_count) ? ui->procs[pi].pid : 0;
+                            pids[m] = ui->procs[pi].pid;
+                            pi = ui->next_member[pi];
                         }
                         break;
                     }
@@ -3519,7 +3485,14 @@ typedef struct TdxDesc1 {
     uint32_t Flags;
 } TdxDesc1;
 
-typedef struct TmProcGpu { uint32_t pid; double pct; char label[48]; } TmProcGpu;
+typedef struct TmProcGpu {
+    uint32_t pid;
+    uint16_t adapter, engine;
+    double pct, peak;
+} TmProcGpu;
+
+enum { GPU_PID_SLOTS = 2048 };
+static_assert(GPU_PID_SLOTS >= TM_MAX_PROCS * 2);
 typedef struct TmNvmlUtil { uint32_t gpu; uint32_t memory; } TmNvmlUtil;
 typedef struct TmNvmlMem { uint64_t total, free, used; } TmNvmlMem;
 
@@ -3565,13 +3538,6 @@ typedef struct SvcGroupCache {
     uint8_t used;
 } SvcGroupCache;
 
-typedef struct HistPrev {
-    uint32_t pid;
-    uint8_t  used;
-    uint64_t create_time;
-    int64_t  cpu_100ns;
-    uint32_t last_epoch;
-} HistPrev;
 
 typedef struct HistJob { uint64_t luid; uint32_t pid; uint16_t gi; uint8_t eng; double total; } HistJob;
 
@@ -3622,9 +3588,10 @@ static struct {
     uint32_t fmeta_next;
 
     // pdh (lazily loaded from pdh.dll only while the Performance tab is visible)
-    PDH_HQUERY pdh_q;
+    PDH_HQUERY pdh_engines, pdh_perf;
     PDH_HCOUNTER pdh_c[PD_COUNT];
-    bool pdh_ok;
+    PDH_FMT_COUNTERVALUE_ITEM_W *pdh_buffer;
+    DWORD pdh_buffer_bytes;
     bool pdh_failed;
     HMODULE pdh_mod;
     void *pdh_open, *pdh_add, *pdh_collect, *pdh_get_arr, *pdh_close;
@@ -3665,6 +3632,7 @@ static struct {
 
     // services
     TmService svc_all[TM_MAX_SVCS];
+    uint16_t svc_heads[TM_MAX_SVCS];
     uint32_t svc_count;
     bool svc_loaded;
     uint64_t svc_last_ms;
@@ -3688,7 +3656,6 @@ static struct {
     TmHist hist[TM_MAX_HISTORY];
     uint32_t hist_count;
     bool hist_seeded;
-    HistPrev hist_prev[TM_HIST_PREV_CAP];
     char current_user[64];
 
     // process query buffer
@@ -3711,7 +3678,7 @@ static struct {
     float h_gpu_shr[TM_MAX_GPUS][TM_HIST_LEN_];
 
     // per-tick process gpu assignment
-    TmProcGpu proc_gpu[512];
+    TmProcGpu proc_gpu[GPU_PID_SLOTS];
     uint32_t proc_gpu_count;
 
     // perf outputs cached
@@ -4166,30 +4133,29 @@ static void pdh_read_counter(PDH_HCOUNTER c, PdhArr *out) {
     DWORD size = 0, count = 0;
     PDH_STATUS st = ((TmPdhGetFormattedCounterArrayW)g_s.pdh_get_arr)(c, PDH_FMT_DOUBLE, &size, &count, NULL);
     if (st != (PDH_STATUS)PDH_MORE_DATA || size == 0 || count == 0) return;
-    uint8_t *buf = (uint8_t *)malloc((size_t)size + 64);
-    if (!buf) return;
-    PDH_FMT_COUNTERVALUE_ITEM_W *items = (PDH_FMT_COUNTERVALUE_ITEM_W *)buf;
-    st = ((TmPdhGetFormattedCounterArrayW)g_s.pdh_get_arr)(c, PDH_FMT_DOUBLE, &size, &count, items);
-    if (st == ERROR_SUCCESS) {
-        size_t item_sz = sizeof(PDH_FMT_COUNTERVALUE_ITEM_W);
-        uint32_t cap = (uint32_t)(((size_t)size + 64) / (item_sz ? item_sz : 1));
-        uint32_t n = count < cap ? count : cap;
-        for (uint32_t i = 0; i < n; i++) {
-            if (!items[i].szName) continue;
-            DWORD cs = items[i].FmtValue.CStatus;
-            if (cs != PDH_CSTATUS_VALID_DATA && cs != PDH_CSTATUS_NEW_DATA) continue;
-            double v = items[i].FmtValue.doubleValue;
-            if (!isfinite(v)) continue;
-            char nm[192];
-            utf16_to_utf8(items[i].szName, wcslen(items[i].szName), nm, sizeof(nm));
-            pdh_arr_push(out, nm, v);
-        }
+    if (size > g_s.pdh_buffer_bytes) {
+        void *buf = realloc(g_s.pdh_buffer, size);
+        if (!buf) return;
+        g_s.pdh_buffer = buf;
+        g_s.pdh_buffer_bytes = size;
     }
-    free(buf);
+    PDH_FMT_COUNTERVALUE_ITEM_W *items = g_s.pdh_buffer;
+    size = g_s.pdh_buffer_bytes;
+    st = ((TmPdhGetFormattedCounterArrayW)g_s.pdh_get_arr)(c, PDH_FMT_DOUBLE, &size, &count, items);
+    if (st != ERROR_SUCCESS || count > g_s.pdh_buffer_bytes / sizeof(*items)) return;
+    for (DWORD i = 0; i < count; i++) {
+        if (!items[i].szName) continue;
+        DWORD cs = items[i].FmtValue.CStatus;
+        if (cs != PDH_CSTATUS_VALID_DATA && cs != PDH_CSTATUS_NEW_DATA) continue;
+        double v = items[i].FmtValue.doubleValue;
+        if (!isfinite(v) || (out == &g_s.pdh_arr[PD_GPU_UTIL] && v <= 0.0)) continue;
+        char nm[192];
+        utf16_to_utf8(items[i].szName, wcslen(items[i].szName), nm, sizeof(nm));
+        pdh_arr_push(out, nm, v);
+    }
 }
 
 static void pdh_init(void) {
-    if (g_s.pdh_q || g_s.pdh_failed) return;
     HMODULE m = LoadLibraryW(L"pdh.dll");
     if (!m) { g_s.pdh_failed = true; return; }
     TmPdhOpenQueryW fn_open = (TmPdhOpenQueryW)(void *)GetProcAddress(m, "PdhOpenQueryW");
@@ -4210,46 +4176,52 @@ static void pdh_init(void) {
     g_s.pdh_get_arr = (void *)fn_get;
     g_s.pdh_close = (void *)fn_close;
     g_s.pdh_mod = m;
-    if (((TmPdhOpenQueryW)g_s.pdh_open)(NULL, 0, &g_s.pdh_q) != ERROR_SUCCESS || !g_s.pdh_q) {
-        g_s.pdh_q = NULL;
-        FreeLibrary(m);
-        g_s.pdh_mod = NULL;
-        g_s.pdh_open = g_s.pdh_add = g_s.pdh_collect = g_s.pdh_get_arr = g_s.pdh_close = NULL;
-        g_s.pdh_failed = true;
-        return;
-    }
-    static const wchar_t *paths[PD_COUNT] = {
-        L"\\PhysicalDisk(*)\\Disk Read Bytes/sec",
-        L"\\PhysicalDisk(*)\\Disk Write Bytes/sec",
-        L"\\PhysicalDisk(*)\\% Disk Time",
-        L"\\PhysicalDisk(*)\\Avg. Disk sec/Transfer",
-        L"\\GPU Engine(*)\\Utilization Percentage",
-        L"\\GPU Adapter Memory(*)\\Dedicated Usage",
-        L"\\GPU Adapter Memory(*)\\Shared Usage",
-        L"\\Processor Information(_Total)\\% Processor Performance",
-    };
-    for (int i = 0; i < PD_COUNT; i++) {
-        g_s.pdh_c[i] = NULL;
-        if (((TmPdhAddCounterW)g_s.pdh_add)(g_s.pdh_q, paths[i], 0, &g_s.pdh_c[i]) == ERROR_SUCCESS && g_s.pdh_c[i]) {
-            g_s.pdh_ok = true;
-        } else {
-            g_s.pdh_c[i] = NULL;
-        }
-    }
-    ((TmPdhCollectQueryData)g_s.pdh_collect)(g_s.pdh_q);
 }
 
-static void pdh_collect(void) {
-    if (!g_s.pdh_q || !g_s.pdh_collect) return;
-    ((TmPdhCollectQueryData)g_s.pdh_collect)(g_s.pdh_q);
-    for (int i = 0; i < PD_COUNT; i++) pdh_read_counter(g_s.pdh_c[i], &g_s.pdh_arr[i]);
+// The engine query is independent: showing a GPU column must not enable the
+// disk/CPU/adapter-memory counters or NVML outside Performance.
+static void pdh_collect(bool engines) {
+    if (g_s.pdh_failed) return;
+    if (!g_s.pdh_mod) pdh_init();
+    if (!g_s.pdh_mod) return;
+    PDH_HQUERY *q = engines ? &g_s.pdh_engines : &g_s.pdh_perf;
+    if (!*q) {
+        if (((TmPdhOpenQueryW)g_s.pdh_open)(NULL, 0, q) != ERROR_SUCCESS || !*q) {
+            *q = NULL;
+            return;
+        }
+        static const wchar_t *paths[PD_COUNT] = {
+            L"\\PhysicalDisk(*)\\Disk Read Bytes/sec",
+            L"\\PhysicalDisk(*)\\Disk Write Bytes/sec",
+            L"\\PhysicalDisk(*)\\% Disk Time",
+            L"\\PhysicalDisk(*)\\Avg. Disk sec/Transfer",
+            L"\\GPU Engine(*)\\Utilization Percentage",
+            L"\\GPU Adapter Memory(*)\\Dedicated Usage",
+            L"\\GPU Adapter Memory(*)\\Shared Usage",
+            L"\\Processor Information(_Total)\\% Processor Performance",
+        };
+        for (int i = 0; i < PD_COUNT; i++) {
+            if ((i == PD_GPU_UTIL) != engines) continue;
+            if (((TmPdhAddCounterW)g_s.pdh_add)(*q, paths[i], 0, &g_s.pdh_c[i]) != ERROR_SUCCESS)
+                g_s.pdh_c[i] = NULL;
+        }
+        ((TmPdhCollectQueryData)g_s.pdh_collect)(*q);
+    }
+    PDH_STATUS status = ((TmPdhCollectQueryData)g_s.pdh_collect)(*q);
+    for (int i = 0; i < PD_COUNT; i++) {
+        if ((i == PD_GPU_UTIL) != engines) continue;
+        pdh_read_counter(status == ERROR_SUCCESS ? g_s.pdh_c[i] : NULL, &g_s.pdh_arr[i]);
+    }
 }
 
 static void pdh_close(void) {
-    if (g_s.pdh_q && g_s.pdh_close) ((TmPdhCloseQuery)g_s.pdh_close)(g_s.pdh_q);
-    g_s.pdh_q = NULL;
+    if (g_s.pdh_engines) ((TmPdhCloseQuery)g_s.pdh_close)(g_s.pdh_engines);
+    if (g_s.pdh_perf) ((TmPdhCloseQuery)g_s.pdh_close)(g_s.pdh_perf);
+    g_s.pdh_engines = g_s.pdh_perf = NULL;
     for (int i = 0; i < PD_COUNT; i++) { g_s.pdh_c[i] = NULL; pdh_arr_free(&g_s.pdh_arr[i]); }
-    g_s.pdh_ok = false;
+    free(g_s.pdh_buffer);
+    g_s.pdh_buffer = NULL;
+    g_s.pdh_buffer_bytes = 0;
     if (g_s.pdh_mod) { FreeLibrary(g_s.pdh_mod); g_s.pdh_mod = NULL; }
     g_s.pdh_open = g_s.pdh_add = g_s.pdh_collect = g_s.pdh_get_arr = g_s.pdh_close = NULL;
     g_s.pdh_failed = false;
@@ -5031,6 +5003,57 @@ static void svc_group_lookup(const char *name, char *out, size_t cap) {
     }
 }
 
+// Build the PID chains in reverse so the first running service retains the
+// label priority of the original enumeration. Links are one-based indices.
+static uint32_t svc_pid_bucket(uint32_t pid) {
+    return (pid >> 2) % TM_MAX_SVCS;
+}
+
+static void index_running_services_locked(void) {
+    memset(g_s.svc_heads, 0, sizeof(g_s.svc_heads));
+    for (uint32_t i = g_s.svc_count; i; i--) {
+        TmService *v = &g_s.svc_all[i - 1];
+        if (v->status != 1) continue;
+        uint32_t bucket = svc_pid_bucket(v->pid);
+        v->next_running = g_s.svc_heads[bucket];
+        g_s.svc_heads[bucket] = (uint16_t)i;
+    }
+}
+
+static void apply_service_label(TmProc *p) {
+    if (p->pid <= 4) return;
+    bool host = _stricmp(p->name, "svchost.exe") == 0;
+    if (!host && (p->is_app || (p->desc[0] && _stricmp(p->desc, p->name) != 0))) return;
+
+    AcquireSRWLockShared(&g_aux_lock);
+    const TmService *first = NULL;
+    bool multiple = false;
+    uint16_t i = g_s.svc_heads[svc_pid_bucket(p->pid)];
+    while (i) {
+        const TmService *v = &g_s.svc_all[i - 1];
+        i = v->next_running;
+        if (v->pid != p->pid || (!host && !v->desc[0])) continue;
+        if (first) { multiple = true; break; }
+        first = v;
+        if (!host) break;
+    }
+    if (first && host) {
+        const char *label = (multiple || !first->desc[0]) && first->group[0] ? first->group : first->desc;
+        if (label[0]) snprintf(p->display, sizeof(p->display), "Service Host: %s", label);
+        p->icon_slot = TM_ICON_SERVICE;
+    } else if (first) {
+        // Use the full service description for icon lookup, outside the table lock.
+        char desc[sizeof(first->desc)];
+        scopy(desc, sizeof(desc), first->desc);
+        ReleaseSRWLockShared(&g_aux_lock);
+        scopy(p->display, sizeof(p->display), desc);
+        uint32_t slot = tm_meta_uwp_icon_for_name(desc);
+        if (slot > TM_ICON_DEFAULT_EXE) p->icon_slot = slot;
+        return;
+    }
+    ReleaseSRWLockShared(&g_aux_lock);
+}
+
 static void refresh_services(void) {
     SC_HANDLE scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_ENUMERATE_SERVICE);
     if (!scm) { g_s.svc_last_ms = GetTickCount64(); return; }
@@ -5074,6 +5097,7 @@ static void refresh_services(void) {
             outn++;
         }
         g_s.svc_count = outn;
+        index_running_services_locked();
         ReleaseSRWLockExclusive(&g_aux_lock);
         free(buf);
         break;
@@ -5688,23 +5712,6 @@ static void history_reset(void) {
         g_s.hist[i].tile_updates = 0;
         g_s.hist[i].downloads_bytes = 0;
     }
-    memset(g_s.hist_prev, 0, sizeof(g_s.hist_prev));
-}
-
-static HistPrev *hist_prev_lookup(uint32_t pid, uint32_t ep) {
-    uint32_t h = (pid * 2654435761u) & (TM_HIST_PREV_CAP - 1);
-    HistPrev *free_slot = NULL;
-    for (int i = 0; i < 64; i++) {
-        HistPrev *e = &g_s.hist_prev[(h + (uint32_t)i) & (TM_HIST_PREV_CAP - 1)];
-        if (e->used && e->pid == pid) { e->last_epoch = ep; return e; }
-        if (!free_slot && (!e->used || e->last_epoch + 2 < ep)) free_slot = e;
-    }
-    if (!free_slot) free_slot = &g_s.hist_prev[h & (TM_HIST_PREV_CAP - 1)];
-    memset(free_slot, 0, sizeof(*free_slot));
-    free_slot->used = 1;
-    free_slot->pid = pid;
-    free_slot->last_epoch = ep;
-    return free_slot;
 }
 
 static bool history_name_for_proc(const TmProc *p, char *out, size_t cap) {
@@ -5726,8 +5733,17 @@ static bool history_name_for_proc(const TmProc *p, char *out, size_t cap) {
 // ============================================================================
 
 typedef struct WinCap { HWND hwnd; uint32_t pid; char title[192]; bool hung; } WinCap;
-static WinCap g_wincap[256];
-static uint32_t g_wincap_count = 0;
+enum { MAX_CAPTIONS = 256, CAPTION_SLOTS = 2 * MAX_CAPTIONS };
+static WinCap g_wincap[MAX_CAPTIONS];
+static uint32_t g_wincap_count;
+static uint16_t g_caption_slots[CAPTION_SLOTS];
+
+static uint16_t *caption_slot(uint32_t pid) {
+    uint32_t i = ((pid >> 2) ^ (pid >> 11)) % CAPTION_SLOTS;
+    while (g_caption_slots[i] && g_wincap[g_caption_slots[i] - 1].pid != pid)
+        i = (i + 1) % CAPTION_SLOTS;
+    return &g_caption_slots[i];
+}
 
 static BOOL CALLBACK enum_child_probe(HWND hwnd, LPARAM lp) {
     if (IsWindowVisible(hwnd) && GetWindowTextLengthW(hwnd) > 0) {
@@ -5739,13 +5755,16 @@ static BOOL CALLBACK enum_child_probe(HWND hwnd, LPARAM lp) {
 
 static BOOL CALLBACK enum_windows_cb(HWND hwnd, LPARAM lp) {
     (void)lp;
-    if (g_wincap_count >= 256) return FALSE;
+    if (g_wincap_count >= MAX_CAPTIONS) return FALSE;
     if (!IsWindowVisible(hwnd)) return TRUE;
     if (GetWindow(hwnd, GW_OWNER) != NULL) return TRUE;
     LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
     if (ex & WS_EX_TOOLWINDOW) return TRUE;
-    int tl = GetWindowTextLengthW(hwnd);
-    if (tl <= 0) return TRUE;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (!pid) return TRUE;
+    uint16_t *slot = caption_slot((uint32_t)pid);
+    if (*slot) return TRUE;
     DWORD cloaked = 0;
     if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked != 0) return TRUE;
     wchar_t wbuf[256];
@@ -5762,11 +5781,8 @@ static BOOL CALLBACK enum_windows_cb(HWND hwnd, LPARAM lp) {
         EnumChildWindows(hwnd, enum_child_probe, (LPARAM)&has_child);
         if (!has_child) return TRUE;
     }
-    DWORD pid = 0;
-    GetWindowThreadProcessId(hwnd, &pid);
-    if (!pid) return TRUE;
-    for (uint32_t i = 0; i < g_wincap_count; i++) if (g_wincap[i].pid == pid) return TRUE;
     WinCap *c = &g_wincap[g_wincap_count++];
+    *slot = (uint16_t)g_wincap_count;
     c->hwnd = hwnd;
     c->pid = (uint32_t)pid;
     utf16_to_utf8(wbuf, (size_t)n, c->title, sizeof(c->title));
@@ -5776,10 +5792,8 @@ static BOOL CALLBACK enum_windows_cb(HWND hwnd, LPARAM lp) {
 }
 
 static WinCap *find_win_cap(uint32_t pid) {
-    for (uint32_t i = 0; i < g_wincap_count; i++) {
-        if (g_wincap[i].pid == pid) return &g_wincap[i];
-    }
-    return NULL;
+    uint16_t index = *caption_slot(pid);
+    return index ? &g_wincap[index - 1] : NULL;
 }
 
 static bool title_is_pathlike(const char *t) {
@@ -5921,12 +5935,17 @@ static bool is_efficiency_process(HANDLE h) {
 }
 
 static PrevProc *prev_get(uint32_t pid, uint64_t create_time, uint32_t ep, bool *is_new) {
-    uint32_t h = (pid * 2654435761u) & (TM_PREV_CAP - 1);
+    // High bits distribute Windows PIDs even though they are multiples of four.
+    static_assert(TM_PREV_CAP == 1024 && TM_PREV_CAP > TM_MAX_PROCS);
+    uint32_t h = (pid * 2654435761u) >> 22;
     int first_free = -1;
-    for (int i = 0; i < 96; i++) {
+    for (int i = 0; i < TM_PREV_CAP; i++) {
         uint32_t idx = (h + (uint32_t)i) & (TM_PREV_CAP - 1);
         PrevProc *e = &g_s.prev[idx];
-        if (!e->used) { if (first_free < 0) first_free = (int)idx; break; }
+        if (!e->used) {
+            if (first_free < 0 || ep - g_s.prev[first_free].last_epoch < 4) first_free = (int)idx;
+            break;
+        }
         if (e->pid == pid) {
             if (e->create_time == create_time) { *is_new = false; return e; }
             // PID reused by a newer process: reset this slot in place
@@ -5935,9 +5954,10 @@ static PrevProc *prev_get(uint32_t pid, uint64_t create_time, uint32_t ep, bool 
             *is_new = true;
             return e;
         }
-        if (first_free < 0 && e->last_epoch + 4 < ep) first_free = (int)idx;
+        if (e->last_epoch != ep && (first_free < 0 || e->last_epoch < g_s.prev[first_free].last_epoch))
+            first_free = (int)idx;
     }
-    if (first_free < 0) first_free = (int)(h & (TM_PREV_CAP - 1));
+    // The current epoch cannot fill the table: TM_MAX_PROCS < TM_PREV_CAP.
     PrevProc *e = &g_s.prev[first_free];
     memset(e, 0, sizeof(*e));
     e->used = 1;
@@ -6368,7 +6388,33 @@ static int map_pdh_gpu(const char *inst) {
     return -1;
 }
 
-static void sample_gpus(TmSnap *b) {
+static bool table_gpu_needed(const TmOpt *o) {
+    if (o->active_tab == 0)
+        return (o->proc_col_mask & ((1u << 6) | (1u << 7))) || o->proc_sort_col == 6 || o->proc_sort_col == 7;
+    if (o->active_tab == 4)
+        return (o->user_col_mask & (1u << 6)) || o->user_sort_col == 6;
+    return false;
+}
+
+// PID zero denotes an unused slot. Bound the load so lookup always terminates
+// even when counters include more processes than fit in the native snapshot.
+static TmProcGpu *gpu_slot(uint32_t pid) {
+    uint32_t i = ((pid >> 2) ^ (pid >> 13)) % GPU_PID_SLOTS;
+    while (g_s.proc_gpu[i].pid && g_s.proc_gpu[i].pid != pid) i = (i + 1) % GPU_PID_SLOTS;
+    return &g_s.proc_gpu[i];
+}
+
+static void attribute_gpu(TmProc *p) {
+    if (!g_s.proc_gpu_count || !p->pid) return;
+    const TmProcGpu *pg = gpu_slot(p->pid);
+    if (pg->pct < 0.05) return;
+    static const char *eng_labels[] = { "3D", "Copy", "Video Decode", "Video Processing" };
+    p->gpu_pct = pg->pct > 100.0 ? 100.0 : pg->pct;
+    snprintf(p->gpu_engine, sizeof(p->gpu_engine), "GPU %u - %s",
+             g_s.gpu_defs[pg->adapter].index, eng_labels[pg->engine]);
+}
+
+static void sample_gpus(TmSnap *b, bool performance) {
     uint32_t ng = g_s.gpu_count;
     if (ng > TM_MAX_GPUS) ng = TM_MAX_GPUS;
     double eng_sum[TM_MAX_GPUS][4];
@@ -6377,12 +6423,8 @@ static void sample_gpus(TmSnap *b) {
     memset(ded, 0, sizeof(ded));
     memset(shr, 0, sizeof(shr));
 
-    int acc_pid[512];
-    double acc_total[512];
-    int acc_gi[512], acc_eng[512];
-    double acc_best[512];
-    int acc_n = 0;
-
+    memset(g_s.proc_gpu, 0, sizeof(g_s.proc_gpu));
+    g_s.proc_gpu_count = 0;
     PdhArr *util = &g_s.pdh_arr[PD_GPU_UTIL];
     for (uint32_t i = 0; i < util->count; i++) {
         double val = util->items[i].val;
@@ -6395,31 +6437,33 @@ static void sample_gpus(TmSnap *b) {
         eng_sum[gi][eng] += val;
         int pid = parse_pid_from_instance(inst);
         if (pid > 0) {
-            int found = -1;
-            for (int k = 0; k < acc_n; k++) if (acc_pid[k] == pid) { found = k; break; }
-            if (found < 0 && acc_n < 512) {
-                found = acc_n++;
-                acc_pid[found] = pid;
-                acc_total[found] = 0.0;
-                acc_gi[found] = gi; acc_eng[found] = eng; acc_best[found] = 0.0;
+            TmProcGpu *pg = gpu_slot((uint32_t)pid);
+            if (!pg->pid) {
+                if (g_s.proc_gpu_count == TM_MAX_PROCS) continue;
+                pg->pid = (uint32_t)pid;
+                g_s.proc_gpu_count++;
             }
-            if (found >= 0) {
-                acc_total[found] += val;
-                if (val > acc_best[found]) { acc_best[found] = val; acc_gi[found] = gi; acc_eng[found] = eng; }
+            pg->pct += val;
+            if (val > pg->peak) {
+                pg->peak = val;
+                pg->adapter = (uint16_t)gi;
+                pg->engine = (uint16_t)eng;
             }
         }
     }
-    for (uint32_t i = 0; i < g_s.pdh_arr[PD_GPU_DED].count; i++) {
-        double val = g_s.pdh_arr[PD_GPU_DED].items[i].val;
-        if (!isfinite(val) || val <= 0.0) continue;
-        int gi = map_pdh_gpu(g_s.pdh_arr[PD_GPU_DED].items[i].name);
-        if (gi >= 0) ded[gi] += val;
-    }
-    for (uint32_t i = 0; i < g_s.pdh_arr[PD_GPU_SHR].count; i++) {
-        double val = g_s.pdh_arr[PD_GPU_SHR].items[i].val;
-        if (!isfinite(val) || val <= 0.0) continue;
-        int gi = map_pdh_gpu(g_s.pdh_arr[PD_GPU_SHR].items[i].name);
-        if (gi >= 0) shr[gi] += val;
+    if (performance) {
+        for (uint32_t i = 0; i < g_s.pdh_arr[PD_GPU_DED].count; i++) {
+            double val = g_s.pdh_arr[PD_GPU_DED].items[i].val;
+            if (!isfinite(val) || val <= 0.0) continue;
+            int gi = map_pdh_gpu(g_s.pdh_arr[PD_GPU_DED].items[i].name);
+            if (gi >= 0) ded[gi] += val;
+        }
+        for (uint32_t i = 0; i < g_s.pdh_arr[PD_GPU_SHR].count; i++) {
+            double val = g_s.pdh_arr[PD_GPU_SHR].items[i].val;
+            if (!isfinite(val) || val <= 0.0) continue;
+            int gi = map_pdh_gpu(g_s.pdh_arr[PD_GPU_SHR].items[i].name);
+            if (gi >= 0) shr[gi] += val;
+        }
     }
 
     for (uint32_t gi = 0; gi < ng; gi++) {
@@ -6433,10 +6477,12 @@ static void sample_gpus(TmSnap *b) {
             if (pct > max_eng) max_eng = pct;
         }
         g->util_pct = max_eng;
-        g->ded_used = ded[gi] > 0.0 ? (uint64_t)ded[gi] : 0;
-        g->shared_used = shr[gi] > 0.0 ? (uint64_t)shr[gi] : 0;
+        if (performance) {
+            g->ded_used = ded[gi] > 0.0 ? (uint64_t)ded[gi] : 0;
+            g->shared_used = shr[gi] > 0.0 ? (uint64_t)shr[gi] : 0;
+        }
     }
-    nvml_query(g_s.gpu_defs, ng);
+    if (performance) nvml_query(g_s.gpu_defs, ng);
     double max_gpu = 0.0;
     for (uint32_t gi = 0; gi < ng; gi++) {
         TmGpu *g = &g_s.gpu_defs[gi];
@@ -6444,26 +6490,11 @@ static void sample_gpus(TmSnap *b) {
         if (g->util_pct < 0.0) g->util_pct = 0.0;
         if (g->util_pct > 100.0) g->util_pct = 100.0;
         if (g->util_pct > max_gpu) max_gpu = g->util_pct;
+        if (!performance) continue;
         hist_push(g_s.h_gpu_util[gi], (float)g->util_pct);
         for (int e = 0; e < 4; e++) hist_push(g_s.h_gpu_eng[gi][e], (float)g->eng_pct[e]);
         hist_push(g_s.h_gpu_ded[gi], (float)g->ded_used);
         hist_push(g_s.h_gpu_shr[gi], (float)g->shared_used);
-    }
-
-    static const char *eng_labels[4] = { "3D", "Copy", "Video Decode", "Video Processing" };
-    g_s.proc_gpu_count = 0;
-    for (int k = 0; k < acc_n && g_s.proc_gpu_count < 512; k++) {
-        double pct = acc_total[k];
-        if (pct < 0.05) continue;
-        if (pct > 100.0) pct = 100.0;
-        int gi = acc_gi[k];
-        uint32_t label_idx = gi >= 0 && gi < (int)ng ? g_s.gpu_defs[gi].index : (uint32_t)gi;
-        TmProcGpu *pg = &g_s.proc_gpu[g_s.proc_gpu_count++];
-        pg->pid = (uint32_t)acc_pid[k];
-        pg->pct = pct;
-        int eng = acc_eng[k];
-        if (eng < 0 || eng > 3) eng = 0;
-        snprintf(pg->label, sizeof(pg->label), "GPU %u - %s", label_idx, eng_labels[eng]);
     }
 
     b->gpu_count = ng;
@@ -6475,8 +6506,56 @@ static void sample_gpus(TmSnap *b) {
 // Process sampling
 // ============================================================================
 
-static void sample_processes(TmSnap *b, double dt, bool valid_dt, double total_phys_bps, uint32_t ep, bool fast_baseline) {
+enum { APP_SLOTS = 2048 };
+
+// Keep indices rather than copying/truncating full paths. A windowed app can
+// promote siblings only within its session, never another user's instance.
+static const char *app_key(const TmProc *p) {
+    return p->exe_path[0] ? p->exe_path : p->name;
+}
+
+static uint16_t *app_slot(const TmProc *procs, const TmProc *p, uint16_t *slots) {
+    const char *key = app_key(p);
+    uint32_t h = p->session_id;
+    for (const char *s = key; *s; s++) h = h * 33u ^ ascii_lower(*s);
+    uint32_t i = h % APP_SLOTS;
+    while (slots[i]) {
+        const TmProc *other = &procs[slots[i] - 1];
+        if (other->session_id == p->session_id && !_stricmp(app_key(other), key)) break;
+        i = (i + 1) % APP_SLOTS;
+    }
+    return &slots[i];
+}
+
+static void classify_processes(TmProc *procs, uint32_t count) {
+    static_assert(APP_SLOTS >= TM_MAX_PROCS * 2 && TM_MAX_PROCS < UINT16_MAX);
+    uint16_t slots[APP_SLOTS] = {0};
+    for (uint32_t i = 0; i < count; i++) {
+        TmProc *p = &procs[i];
+        if (!p->is_app) continue;
+        char name[sizeof(p->name)];
+        lower_copy(name, sizeof(name), p->name);
+        if (!strcmp(name, "svchost.exe") || !strcmp(name, "conhost.exe") ||
+            !strcmp(name, "dllhost.exe") || !strcmp(name, "runtimebroker.exe") ||
+            !strcmp(name, "explorer.exe")) continue;
+        *app_slot(procs, p, slots) = (uint16_t)(i + 1);
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        TmProc *p = &procs[i];
+        if (!p->is_app && *app_slot(procs, p, slots)) p->is_app = 1;
+        if (p->is_app) p->section_id = 0;
+        else {
+            char name[sizeof(p->name)];
+            lower_copy(name, sizeof(name), p->name);
+            p->section_id = is_core_windows_name_lower(name) ? 2 : 1;
+        }
+    }
+}
+
+static void sample_processes(TmSnap *b, double dt, bool valid_dt, double total_phys_bps,
+                             uint32_t ep, bool fast_baseline, double *cpu_seconds) {
     g_wincap_count = 0;
+    memset(g_caption_slots, 0, sizeof(g_caption_slots));
     EnumWindows(enum_windows_cb, 0);
 
     if (!query_processes()) {
@@ -6484,10 +6563,7 @@ static void sample_processes(TmSnap *b, double dt, bool valid_dt, double total_p
         return;
     }
     const uint8_t *base = g_s.proc_buf;
-    ULONG ret_len = 0;
-    // Re-query ret length not needed; treat buffer as bounded by 64MB, we rely on entries sanity.
     size_t len = g_s.proc_buf_cap;
-    (void)ret_len;
     size_t off = 0;
     uint32_t nprocs = 0;
     double cpus = (double)(g_s.logical ? g_s.logical : 1);
@@ -6538,11 +6614,15 @@ static void sample_processes(TmSnap *b, double dt, bool valid_dt, double total_p
         uint64_t io_w = spi.WriteTransferCount > 0 ? (uint64_t)spi.WriteTransferCount : 0;
         uint64_t io_rw = io_r + io_w;
 
+        // Share the PID + creation-time baseline with App History. Cumulative
+        // time remains useful even when an interval is too short for CPU %.
+        double elapsed = pe->cpu_100ns > 0 && cpu_100ns > pe->cpu_100ns
+            ? (double)(cpu_100ns - pe->cpu_100ns) * 1e-7 : 0.0;
+        cpu_seconds[nprocs] = elapsed;
         double cpu_pct = 0.0, raw_disk_bps = 0.0;
         if (!is_new && pe->last_epoch == ep - 1 && valid_dt && dt > 0.0) {
             if (cpu_100ns > pe->cpu_100ns) {
-                double dsec = (double)(cpu_100ns - pe->cpu_100ns) * 1e-7;
-                cpu_pct = dsec / (dt * cpus) * 100.0;
+                cpu_pct = elapsed / (dt * cpus) * 100.0;
                 if (cpu_pct > 100.0) cpu_pct = 100.0;
             }
             if (io_rw > pe->io_rw_bytes) raw_disk_bps = (double)(io_rw - pe->io_rw_bytes) / dt;
@@ -6633,7 +6713,6 @@ static void sample_processes(TmSnap *b, double dt, bool valid_dt, double total_p
         p->io_write_bytes = io_w;
         p->io_other_bytes = spi.OtherTransferCount > 0 ? (uint64_t)spi.OtherTransferCount : 0;
         p->disk_bps = raw_disk_bps;
-        p->icon_slot = TM_ICON_DEFAULT_EXE;
         scopy(p->name, sizeof(p->name), name);
         scopy(p->exe_path, sizeof(p->exe_path), pe->path);
         scopy(p->user, sizeof(p->user), pe->user);
@@ -6654,71 +6733,12 @@ static void sample_processes(TmSnap *b, double dt, bool valid_dt, double total_p
         off += next;
     }
 
-    // App promotion: any process with the same exe (and session) as a windowed process becomes an app
-    typedef struct { uint32_t session; char key[160]; } AppExe;
-    AppExe appexes[256];
-    int n_appexes = 0;
+    classify_processes(b->procs, nprocs);
     for (uint32_t i = 0; i < nprocs; i++) {
         TmProc *p = &b->procs[i];
-        if (!p->is_app) continue;
-        char ln[96];
-        lower_copy(ln, sizeof(ln), p->name);
-        if (strcmp(ln, "svchost.exe") == 0 || strcmp(ln, "conhost.exe") == 0 ||
-            strcmp(ln, "dllhost.exe") == 0 || strcmp(ln, "runtimebroker.exe") == 0 ||
-            strcmp(ln, "explorer.exe") == 0) continue;
-        char key[160];
-        if (p->exe_path[0]) lower_copy(key, sizeof(key), p->exe_path);
-        else lower_copy(key, sizeof(key), p->name);
-        bool dup = false;
-        for (int k = 0; k < n_appexes; k++) {
-            if (appexes[k].session == p->session_id && strcmp(appexes[k].key, key) == 0) { dup = true; break; }
-        }
-        if (!dup && n_appexes < 256) {
-            appexes[n_appexes].session = p->session_id;
-            scopy(appexes[n_appexes].key, sizeof(appexes[n_appexes].key), key);
-            n_appexes++;
-        }
-    }
-
-    for (uint32_t i = 0; i < nprocs; i++) {
-        TmProc *p = &b->procs[i];
-        if (!p->is_app) {
-            char key[160];
-            if (p->exe_path[0]) lower_copy(key, sizeof(key), p->exe_path);
-            else lower_copy(key, sizeof(key), p->name);
-            for (int k = 0; k < n_appexes; k++) {
-                if (appexes[k].session == p->session_id && strcmp(appexes[k].key, key) == 0) { p->is_app = 1; break; }
-            }
-        }
-        char ln[96];
-        lower_copy(ln, sizeof(ln), p->name);
-        if (p->is_app) p->section_id = 0;
-        else if (is_core_windows_name_lower(ln)) p->section_id = 2;
-        else p->section_id = 1;
-
         PrevProc *pe = pe_of[i];
-        char mdesc[96] = "", mpub[64] = "", mpath[260] = "", march[12] = "";
-        uint32_t slot = 0;
-        if (p->pid > 0) {
-            // Command line is fetched on demand in TM_S_DETAIL_ROW / TM_S_PROC_ROW; skip it here.
-            slot = tm_meta_get_info(p->pid, mdesc, sizeof(mdesc), mpub, sizeof(mpub), mpath, sizeof(mpath), NULL, 0, march, sizeof(march));
-        }
-        if (mpath[0]) scopy(p->exe_path, sizeof(p->exe_path), mpath);
-        else if (pe->path[0] && !p->exe_path[0]) scopy(p->exe_path, sizeof(p->exe_path), pe->path);
-        if (march[0]) scopy(p->arch, sizeof(p->arch), march);
-        if (mdesc[0] && !mdesc[1]) mdesc[0] = 0;
-        if (mdesc[0]) scopy(p->desc, sizeof(p->desc), mdesc);
-        if (mpub[0]) scopy(p->pub, sizeof(p->pub), mpub);
-        p->pkg[0] = 0;
-        p->pkg_desc[0] = 0;
-        if (p->pid > 4) {
-            tm_meta_get_pkg(p->pid, p->pkg, sizeof(p->pkg));
-            tm_meta_get_pkg_desc(p->pid, p->pkg_desc, sizeof(p->pkg_desc));
-            if (p->pkg[0]) p->is_uwp = 1;
-        }
-
-        p->icon_slot = (slot != 0 && slot < TM_ICON_SLOTS) ? slot : TM_ICON_DEFAULT_EXE;
-        p->exe_icon_slot = (p->pid > 4) ? tm_meta_get_exe_icon(p->pid) : TM_ICON_DEFAULT_EXE;
+        tm_meta_fill_proc(p);
+        bool have_desc = p->desc[0] != 0;
         if (!fast_baseline && p->exe_icon_slot == TM_ICON_DEFAULT_EXE && _stricmp(p->name, "conhost.exe") == 0) {
             static _Atomic(uint32_t) s_conhost_slot = 0;
             uint32_t cs = atomic_load_explicit(&s_conhost_slot, memory_order_relaxed);
@@ -6730,7 +6750,7 @@ static void sample_processes(TmSnap *b, double dt, bool valid_dt, double total_p
             p->icon_slot = TM_ICON_APP_LOGO;
             p->exe_icon_slot = TM_ICON_APP_LOGO;
         }
-        if (p->pid > 4 && !mdesc[0] && !pe->meta_requested) {
+        if (p->pid > 4 && !have_desc && !pe->meta_requested) {
             wchar_t wname[128];
             utf8_to_utf16(p->name, wname, 128);
             if (tm_meta_try_request(p->pid, wname)) pe->meta_requested = 1;
@@ -6747,39 +6767,9 @@ static void sample_processes(TmSnap *b, double dt, bool valid_dt, double total_p
         compute_proc_display(p);
         if (_stricmp(p->name, "dasHost.exe") == 0) scopy(p->display, sizeof(p->display), "Device Association Framework Provider Host");
         else if (_stricmp(p->name, "crashpad_handler.exe") == 0 && _stricmp(p->display, p->name) == 0) scopy(p->display, sizeof(p->display), "Crashpad Handler");
-        if (_stricmp(p->name, "svchost.exe") == 0 && p->pid > 4 && g_s.svc_count > 0) {
-            const char *sdesc = NULL, *sgrp = NULL;
-            uint32_t scnt = 0;
-            for (uint32_t si = 0; si < g_s.svc_count; si++) {
-                if (g_s.svc_all[si].pid == p->pid && g_s.svc_all[si].status == 1) {
-                    if (!sdesc) { sdesc = g_s.svc_all[si].desc; sgrp = g_s.svc_all[si].group; }
-                    scnt++;
-                }
-            }
-            if (scnt > 0) {
-                const char *lbl = (scnt == 1 && sdesc && sdesc[0]) ? sdesc : (sgrp && sgrp[0] ? sgrp : sdesc);
-                if (lbl && lbl[0]) snprintf(p->display, sizeof(p->display), "Service Host: %s", lbl);
-                p->icon_slot = TM_ICON_SERVICE;
-            }
-        } else if (p->pid > 4 && !p->is_app && g_s.svc_count > 0 && (!p->desc[0] || _stricmp(p->desc, p->name) == 0)) {
-            for (uint32_t si = 0; si < g_s.svc_count; si++) {
-                if (g_s.svc_all[si].pid == p->pid && g_s.svc_all[si].status == 1 && g_s.svc_all[si].desc[0]) {
-                    scopy(p->display, sizeof(p->display), g_s.svc_all[si].desc);
-                    uint32_t us = tm_meta_uwp_icon_for_name(g_s.svc_all[si].desc);
-                    if (us > TM_ICON_DEFAULT_EXE) p->icon_slot = us;
-                    break;
-                }
-            }
-        }
+        apply_service_label(p);
 
-        // GPU attribution
-        for (uint32_t g = 0; g < g_s.proc_gpu_count; g++) {
-            if (g_s.proc_gpu[g].pid == p->pid) {
-                p->gpu_pct = g_s.proc_gpu[g].pct;
-                scopy(p->gpu_engine, sizeof(p->gpu_engine), g_s.proc_gpu[g].label);
-                break;
-            }
-        }
+        attribute_gpu(p);
 
         if (p->is_uwp && p->desc[0] == 0 && p->is_app) compute_proc_display(p);
     }
@@ -6810,7 +6800,7 @@ static void sample_processes(TmSnap *b, double dt, bool valid_dt, double total_p
     b->mem_compressed = compressed;
 }
 
-static void history_update(TmSnap *b, uint32_t ep) {
+static void history_update(const TmSnap *b, const double *cpu_seconds) {
     if (!g_s.current_user[0]) {
         if (!GetEnvironmentVariableA("USERNAME", g_s.current_user, sizeof(g_s.current_user)))
             g_s.current_user[0] = 0;
@@ -6819,24 +6809,15 @@ static void history_update(TmSnap *b, uint32_t ep) {
     for (uint32_t i = 0; i < b->proc_count; i++) {
         const TmProc *p = &b->procs[i];
         if (p->pid == 0) continue;
-        HistPrev *hp = hist_prev_lookup(p->pid, ep);
-        if (!hp) continue;
-        if (hp->create_time == p->create_time && hp->cpu_100ns > 0 && p->cpu_time_100ns >= hp->cpu_100ns) {
-            double dsec = (double)(p->cpu_time_100ns - hp->cpu_100ns) * 1e-7;
-            if (dsec > 0.0 && dsec < 3600.0 * 24.0) {
-                char nm[128];
-                if (history_name_for_proc(p, nm, sizeof(nm)) && nm[0]) {
-                    TmHist *h = hist_find_or_add(nm, p->is_uwp != 0);
-                    if (h) {
-                        h->cpu_secs += dsec;
-                        if (acct[0] && !h->account[0]) scopy(h->account, sizeof(h->account), acct);
-                        if (p->icon_slot && h->icon_slot == TM_ICON_DEFAULT_EXE) h->icon_slot = p->icon_slot;
-                    }
-                }
-            }
-        }
-        hp->create_time = p->create_time;
-        hp->cpu_100ns = p->cpu_time_100ns;
+        double dsec = cpu_seconds[i];
+        if (dsec <= 0.0 || dsec >= 3600.0 * 24.0) continue;
+        char nm[128];
+        if (!history_name_for_proc(p, nm, sizeof(nm)) || !nm[0]) continue;
+        TmHist *h = hist_find_or_add(nm, p->is_uwp != 0);
+        if (!h) continue;
+        h->cpu_secs += dsec;
+        if (acct[0] && !h->account[0]) scopy(h->account, sizeof(h->account), acct);
+        if (p->icon_slot && h->icon_slot == TM_ICON_DEFAULT_EXE) h->icon_slot = p->icon_slot;
     }
 }
 
@@ -6857,16 +6838,16 @@ static void sample_tick_ex(bool fast_start, bool force) {
     TmSnap *b = g_back;
     if (!b) return;
 
-    int32_t active_tab;
     AcquireSRWLockShared(&g_lock);
-    active_tab = g_opt.active_tab;
+    int32_t active_tab = g_opt.active_tab;
+    bool table_gpu = table_gpu_needed(&g_opt);
+    bool show_all_hist = g_opt.show_all_hist;
     ReleaseSRWLockShared(&g_lock);
     bool perf_tab = (active_tab == 1);
 
-    // PDH, GPU engine counters and NVML are only touched while the Performance tab is visible.
+    if (g_s.gpu_count && (perf_tab || table_gpu)) pdh_collect(true);
     if (perf_tab) {
-        pdh_init();
-        pdh_collect();
+        pdh_collect(false);
         if (!g_s.nvml_tried) nvml_init();
     }
 
@@ -6875,9 +6856,9 @@ static void sample_tick_ex(bool fast_start, bool force) {
     double total_phys = 0.0;
     sample_disks(b, dt, valid_dt, &total_phys, perf_tab);
     sample_nets(b, dt, valid_dt, perf_tab);
-    if (perf_tab) {
-        sample_gpus(b);
-        g_s.perf_sampled = true;
+    if (perf_tab || table_gpu) {
+        sample_gpus(b, perf_tab);
+        if (perf_tab) g_s.perf_sampled = true;
     } else {
         g_s.proc_gpu_count = 0;
         uint32_t ng = g_s.gpu_count < TM_MAX_GPUS ? g_s.gpu_count : TM_MAX_GPUS;
@@ -6885,7 +6866,8 @@ static void sample_tick_ex(bool fast_start, bool force) {
         for (uint32_t gi = 0; gi < ng; gi++) b->gpus[gi] = g_s.gpu_defs[gi];
         b->gpu_total_pct = 0.0;
     }
-    sample_processes(b, dt, valid_dt, total_phys, ep, fast_start);
+    double cpu_seconds[TM_MAX_PROCS];
+    sample_processes(b, dt, valid_dt, total_phys, ep, fast_start, cpu_seconds);
 
     bool need_refresh = atomic_exchange(&g_refresh_secondary, false) || force;
     uint64_t now_ms = GetTickCount64();
@@ -6910,8 +6892,7 @@ static void sample_tick_ex(bool fast_start, bool force) {
         g_s.hist_seeded = true;
     }
     if (atomic_exchange(&g_delete_history_flag, false)) history_reset();
-
-    history_update(b, ep);
+    else history_update(b, cpu_seconds);
 
     AcquireSRWLockShared(&g_aux_lock);
     b->svc_total = g_s.svc_count;
@@ -6938,7 +6919,7 @@ static void sample_tick_ex(bool fast_start, bool force) {
         if (GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, DATE_SHORTDATE, &st_then, NULL, wdate, 64, NULL) > 0 && wdate[0]) {
             char d8[64];
             utf16_to_utf8(wdate, wcslen(wdate), d8, sizeof(d8));
-            snprintf(b->history_since, sizeof(b->history_since), g_opt.show_all_hist ? "Resource usage since %s for current user and system accounts." : "Resource usage since %s for current user account.", d8);
+            snprintf(b->history_since, sizeof(b->history_since), show_all_hist ? "Resource usage since %s for current user and system accounts." : "Resource usage since %s for current user account.", d8);
         } else {
             snprintf(b->history_since, sizeof(b->history_since), "Resource usage since %02u/%02u/%04u for current user and system accounts.", st_then.wDay, st_then.wMonth, st_then.wYear);
         }
@@ -7043,7 +7024,7 @@ static void secondary_tick_paused(bool force_publish) {
     AcquireSRWLockShared(&g_snap_lock);
     const TmSnap *pub = atomic_load(&g_ui_ptr);
     if (!pub) { ReleaseSRWLockShared(&g_snap_lock); return; }
-    memcpy(b, pub, sizeof(TmSnap));
+    copy_for_view(b, pub, false);
     ReleaseSRWLockShared(&g_snap_lock);
     AcquireSRWLockShared(&g_aux_lock);
     b->svc_total = g_s.svc_count;
@@ -7145,12 +7126,11 @@ static DWORD WINAPI sampler_thread_proc(LPVOID arg) {
     return 0;
 }
 
-void tm_sys_start(uint64_t host) {
+void tm_sys_start(void) {
     if (g_snap_a || g_snap_b || g_snap_c || g_thread_handle) {
         tm_sys_stop();
         if (g_snap_a || g_snap_b || g_snap_c || g_thread_handle) return; // previous sampler never exited
     }
-    g_host = host;
     AcquireSRWLockExclusive(&g_lock);
     g_pool_count = 0;
     g_snap_a = snap_new_locked();
@@ -7174,7 +7154,7 @@ void tm_sys_start(uint64_t host) {
     g_s.nvml_ok = false;
     g_s.wlan_tried = false;
     g_s.wlan_mod = NULL;
-    g_s.pdh_q = NULL;
+    g_s.pdh_perf = g_s.pdh_engines = NULL;
     AcquireSRWLockExclusive(&g_lock);
     opt_defaults(&g_opt);
     atomic_store(&g_opt_ver, 0);

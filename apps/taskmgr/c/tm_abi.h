@@ -16,6 +16,7 @@ extern "C" {
 #define TM_INIT_OPAQUE           (1ULL << 1)
 #define TM_INIT_NAV_OPEN         (1ULL << 2)
 #define TM_INIT_HEADLESS         (1ULL << 3)
+#define TM_INIT_MOCK_FAILED      (1ULL << 4)
 #define TM_INIT_TAB_SHIFT        8
 #define TM_INIT_SUB_SHIFT        16
 

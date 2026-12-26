@@ -24,13 +24,11 @@ $Inv = [System.Globalization.CultureInfo]::InvariantCulture
 $Utf8 = New-Object System.Text.UTF8Encoding($false)
 $Dot = [string][char]0x00B7
 
-$pOurs = 119.0; $pStock = 808.3; $raceSrc = 'default'
-if (-not [string]::IsNullOrWhiteSpace($BenchPath) -and (Test-Path -LiteralPath $BenchPath)) {
-    $b = Get-Content -LiteralPath $BenchPath -Raw -Encoding UTF8 | ConvertFrom-Json
-    $pOurs = [double]$b.launch.ours.painted_median_ms
-    $pStock = [double]$b.launch.stock.painted_median_ms
-    $raceSrc = 'bench.json'
-}
+if ([string]::IsNullOrWhiteSpace($BenchPath)) { $BenchPath = Join-Path $PSScriptRoot '..\bench.json' }
+$b = Get-Content -LiteralPath $BenchPath -Raw -Encoding UTF8 | ConvertFrom-Json
+$pOurs = [double]$b.launch.ours.painted_median_ms
+$pStock = [double]$b.launch.stock.painted_median_ms
+$raceSrc = $BenchPath
 $maeOk = $false; $maeMean = 0.0; $maeProc = $null; $maeMem = $null; $maeSrc = 'none'
 if ([string]::IsNullOrWhiteSpace($MockDiffPath)) {
     foreach ($cand in @((Join-Path $MockOursDir 'mock_diff.json'), 'C:\tmp\tm-blade-mockdiff\mock_diff.json')) {
@@ -53,8 +51,11 @@ if (-not [string]::IsNullOrWhiteSpace($MockDiffPath) -and (Test-Path -LiteralPat
 
 $pOStr = if ($pOurs -ge 100) { $pOurs.ToString('0', $Inv) } else { $pOurs.ToString('0.0', $Inv) }
 $pSStr = if ($pStock -ge 100) { $pStock.ToString('0', $Inv) } else { $pStock.ToString('0.0', $Inv) }
-$pRatio = ($pStock / [math]::Max(0.1, $pOurs)).ToString('0.0', $Inv) + 'x'
-$maeStr = if ($maeOk) { $maeMean.ToString('0.00', $Inv) } else { '0.53' }
+$paintText = $pOStr + ' ms'
+if ($pStock -gt 0 -and $pOurs -gt 0) {
+    $paintText += ' vs ' + $pSStr + ' ms  ' + $Dot + '  ' + ($pStock / $pOurs).ToString('0.0', $Inv) + 'x'
+}
+$maeStr = if ($maeOk) { $maeMean.ToString('0.00', $Inv) } else { 'n/a' }
 
 $FontDir = Join-Path $PSScriptRoot 'fonts'
 if (-not ('AnomalyOverlayMono' -as [type])) {
@@ -182,14 +183,14 @@ public static class AnomalyOverlayMono {
 }
 
 $chapters = @(
-    @{ N = 1; Wipe = $false; Title = 'Cold launch';             Stat = ($pOStr + ' ms vs ' + $pSStr + ' ms  ' + $Dot + '  ' + $pRatio) },
+    @{ N = 1; Wipe = $false; Title = 'First paint';             Stat = $paintText },
     @{ N = 2; Wipe = $false; Title = 'Processes';               Stat = '' },
     @{ N = 3; Wipe = $false; Title = 'Memory and CPU';          Stat = '' },
     @{ N = 4; Wipe = $false; Title = 'Disk, Wi-Fi, GPU';        Stat = '' },
     @{ N = 5; Wipe = $false; Title = 'App history and startup'; Stat = '' },
     @{ N = 6; Wipe = $false; Title = 'Users and details';       Stat = '' },
     @{ N = 7; Wipe = $false; Title = 'Services and settings';   Stat = '' },
-    @{ N = 8; Wipe = $true;  Title = 'Same data';               Stat = ($maeStr + ' / 255') }
+    @{ N = 8; Wipe = $true;  Title = 'Same data';               Stat = $(if ($maeOk) { $maeStr + ' / 255' } else { 'Not measured' }) }
 )
 
 if (-not (Test-Path -LiteralPath $OutDir)) { New-Item -ItemType Directory -Force -Path $OutDir | Out-Null }
@@ -211,6 +212,6 @@ foreach ($c in $chapters) {
     [AnomalyOverlayMono]::Render($file, $FontDir, $Dot, $c.Wipe, $c.Title, $c.Stat, $StockX, $BloodX, $TopY, $WinW, $WinH)
     Write-Output ('fast overlay chapter {0:00}: {1}' -f $c.N, $file)
 }
-Write-Output ('race pill: ' + $pOStr + ' ms vs ' + $pSStr + ' ms  |  ' + $pRatio + '  (source: ' + $raceSrc + ')')
+Write-Output ('race pill: ' + $paintText + '  (source: ' + $raceSrc + ')')
 if ($maeOk) { Write-Output ('same-data MAE: ' + $maeStr + '  (source: ' + $maeSrc + ')') }
 Write-Output ('Done. ' + $(if ($Chapter -gt 0) { 1 } else { $chapters.Count }) + ' fast overlay(s) in ' + $OutDir)
