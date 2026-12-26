@@ -1,7 +1,7 @@
 // Owned DirectWrite grayscale R8 text engine for ui on Windows (pkg/ui/win/text_win.c):
 // - IDWriteFactory3::CreateGlyphRunAnalysis with DWRITE_RENDERING_MODE1_NATURAL_SYMMETRIC,
 //   DWRITE_GRID_FIT_MODE_ENABLED, DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE, and
-//   CreateAlphaTexture(DWRITE_TEXTURE_ALIASED_1x1) feeding a 1024x1024 R8 shelf atlas
+//   CreateAlphaTexture(DWRITE_TEXTURE_ALIASED_1x1) feeding a 2048x2048 R8 shelf atlas
 //   with 4 quarter-pixel horizontal subbins (subbin * 0.25f).
 // - 1:1 logical pixel sizing: fontEmSize = (size_milli / 16.0f) * scale, pixelsPerDip = 1.0f
 //   (never scaled by 96/72).
@@ -24,7 +24,7 @@
 #ifndef COBJMACROS
 #define COBJMACROS
 #endif
-#include "ui_win.h"
+#include "sw_win.h"
 #include "dwrite_c.h"
 #include "../ui_ime.h"
 #include "../ui_clips.h"
@@ -58,6 +58,7 @@ _Static_assert(FACE_ID_CAP >= UI_FACE_SLOTS && FACE_ID_CAP <= 0x3FFFu, "face_cac
 typedef struct FaceSlot {
     WCHAR                  family[FAMILY_CAP];
     DWRITE_FONT_WEIGHT     weight;
+    DWRITE_FONT_STYLE      style;
     IDWriteFontCollection *collection; // NULL => system font collection
     IDWriteFontFace       *face;       // Resolved primary face
     DWRITE_FONT_METRICS    metrics;
@@ -398,13 +399,11 @@ static uint16_t intern_face(UiText *t, IDWriteFontFace *face, DWRITE_FONT_METRIC
     return id;
 }
 
-static const uint8_t *g_active_atlas_rgb = NULL;
-
 static void forget_glyphs(UiText *t) {
     clear_shape_cache(t);
     memset(t->glyphs, 0, sizeof(t->glyphs));
-    memset(t->atlas, 0, (size_t)UI_ATLAS_DIM * UI_ATLAS_DIM);
-    memset(t->atlas_rgb, 0, (size_t)UI_ATLAS_DIM * UI_ATLAS_DIM * 3u);
+    // CPU sampling never leaves the glyph bounds. raster_glyph overwrites the entire
+    // union box, including transparent padding; no need to clear both atlases here.
     t->shelf_x = 1u;
     t->shelf_y = 1u;
     t->shelf_h = 0u;
@@ -476,6 +475,7 @@ static bool resolve_family_in_collection(
     hr = ff->lpVtbl->GetFirstMatchingFont(ff, weight, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, &font);
     DW_RELEASE(ff);
     if (FAILED(hr) || !font) return false;
+    DWRITE_FONT_STYLE fstyle = font->lpVtbl->GetStyle(font);
     IDWriteFontFace *face = NULL;
     hr = font->lpVtbl->CreateFontFace(font, &face);
     DW_RELEASE(font);
@@ -487,10 +487,109 @@ static bool resolve_family_in_collection(
     memcpy(out->family, family, flen * sizeof(WCHAR));
     out->family[flen] = 0;
     out->weight = weight;
+    out->style = fstyle;
     out->face = face;
     face->lpVtbl->GetMetrics(face, &out->metrics);
     out->face_id = intern_it ? intern_face(t, face, NULL) : 0u;
     out->set = true;
+    return true;
+}
+
+static bool localized_strings_match_ci(IDWriteLocalizedStrings *strs, const WCHAR *needle, size_t nlen) {
+    UINT32 count = strs->lpVtbl->GetCount(strs);
+    WCHAR stack_buf[128];
+    for (UINT32 i = 0u; i < count; i++) {
+        UINT32 slen = 0u;
+        if (FAILED(strs->lpVtbl->GetStringLength(strs, i, &slen)) || (size_t)slen != nlen) continue;
+        if (nlen < 128u) {
+            if (SUCCEEDED(strs->lpVtbl->GetString(strs, i, stack_buf, 128u)) && _wcsicmp(stack_buf, needle) == 0) {
+                return true;
+            }
+        } else {
+            WCHAR *heap_buf = calloc(nlen + 1u, sizeof(WCHAR));
+            if (!heap_buf) return false;
+            bool eq = SUCCEEDED(strs->lpVtbl->GetString(strs, i, heap_buf, (UINT32)(nlen + 1u)))
+                   && _wcsicmp(heap_buf, needle) == 0;
+            free(heap_buf);
+            if (eq) return true;
+        }
+    }
+    return false;
+}
+
+// Matches a PostScript name (OpenType name ID 6) across `col`, preferring non-simulated faces
+// because DirectWrite exposes synthetic oblique duplicates sharing the upright PostScript name.
+static bool resolve_postscript_in_collection(
+    UiText *t, IDWriteFontCollection *col, const WCHAR *ps_name, FaceSlot *out
+) {
+    if (!col || !ps_name || ps_name[0] == 0) return false;
+    size_t plen = wcslen(ps_name);
+    if (plen == 0u || plen >= PATH_CAP) return false;
+
+    IDWriteFontFamily *best_ff = NULL;
+    IDWriteFont *best_font = NULL;
+    bool best_exact = false;
+
+    UINT32 fam_count = col->lpVtbl->GetFontFamilyCount(col);
+    for (UINT32 fi = 0u; fi < fam_count && !best_exact; fi++) {
+        IDWriteFontFamily *ff = NULL;
+        if (FAILED(col->lpVtbl->GetFontFamily(col, fi, &ff)) || !ff) continue;
+        UINT32 fcount = ff->lpVtbl->GetFontCount(ff);
+        for (UINT32 j = 0u; j < fcount; j++) {
+            IDWriteFont *font = NULL;
+            if (FAILED(ff->lpVtbl->GetFont(ff, j, &font)) || !font) continue;
+            IDWriteLocalizedStrings *strs = NULL;
+            BOOL exists = FALSE;
+            bool matched = false;
+            HRESULT hr = font->lpVtbl->GetInformationalStrings(
+                font, DWRITE_INFORMATIONAL_STRING_POSTSCRIPT_NAME, &strs, &exists
+            );
+            if (SUCCEEDED(hr) && exists && strs) {
+                matched = localized_strings_match_ci(strs, ps_name, plen);
+            }
+            DW_RELEASE(strs);
+            if (matched) {
+                bool is_exact = font->lpVtbl->GetSimulations(font) == 0u;
+                if (is_exact || !best_font) {
+                    DW_RELEASE(best_font);
+                    DW_RELEASE(best_ff);
+                    best_font = font;
+                    best_ff = ff;
+                    best_ff->lpVtbl->AddRef(best_ff);
+                    best_exact = is_exact;
+                    font = NULL;
+                    if (best_exact) break;
+                }
+            }
+            DW_RELEASE(font);
+        }
+        DW_RELEASE(ff);
+    }
+
+    if (!best_font || !best_ff) {
+        DW_RELEASE(best_font);
+        DW_RELEASE(best_ff);
+        return false;
+    }
+
+    IDWriteFontFace *face = NULL;
+    HRESULT hr = best_font->lpVtbl->CreateFontFace(best_font, &face);
+    if (FAILED(hr) || !face) {
+        DW_RELEASE(best_font);
+        DW_RELEASE(best_ff);
+        return false;
+    }
+
+    memset(out, 0, sizeof(*out));
+    extract_family_name(best_ff, out->family, FAMILY_CAP);
+    out->weight = best_font->lpVtbl->GetWeight(best_font);
+    out->style = best_font->lpVtbl->GetStyle(best_font);
+    out->face = face;
+    face->lpVtbl->GetMetrics(face, &out->metrics);
+    out->face_id = intern_face(t, face, NULL);
+    out->set = true;
+    DW_RELEASE(best_font);
+    DW_RELEASE(best_ff);
     return true;
 }
 
@@ -542,6 +641,8 @@ static bool resolve_font_file(UiText *t, const WCHAR *wpath, DWRITE_FONT_WEIGHT 
     DW_RELEASE(ff);
     if (FAILED(hr) || !font) { DW_RELEASE(col); return false; }
 
+    DWRITE_FONT_WEIGHT fweight = font->lpVtbl->GetWeight(font);
+    DWRITE_FONT_STYLE fstyle = font->lpVtbl->GetStyle(font);
     IDWriteFontFace *face = NULL;
     hr = font->lpVtbl->CreateFontFace(font, &face);
     DW_RELEASE(font);
@@ -549,7 +650,8 @@ static bool resolve_font_file(UiText *t, const WCHAR *wpath, DWRITE_FONT_WEIGHT 
 
     memset(out, 0, sizeof(*out));
     memcpy(out->family, fam_name, sizeof(fam_name));
-    out->weight = weight;
+    out->weight = fweight;
+    out->style = fstyle;
     out->collection = col; // Takes ownership of col1 ref.
     out->face = face;
     face->lpVtbl->GetMetrics(face, &out->metrics);
@@ -567,8 +669,8 @@ static bool init_default_slot(UiText *t, uint32_t slot, const WCHAR *primary, co
 UiText *ui_text_create(float scale) {
     UiText *t = calloc(1, sizeof(UiText));
     if (!t) return NULL;
-    t->atlas = calloc((size_t)UI_ATLAS_DIM * UI_ATLAS_DIM, 1u);
-    t->atlas_rgb = calloc((size_t)UI_ATLAS_DIM * UI_ATLAS_DIM * 3u, 1u);
+    t->atlas = malloc((size_t)UI_ATLAS_DIM * UI_ATLAS_DIM);
+    t->atlas_rgb = malloc((size_t)UI_ATLAS_DIM * UI_ATLAS_DIM * 3u);
     t->scratch = calloc((size_t)GLYPH_MAX_PX * GLYPH_MAX_PX, 1u);
     t->scratch_rgb = calloc((size_t)GLYPH_MAX_PX * GLYPH_MAX_PX * 3u, 1u);
     t->sc_entries = calloc(SHAPE_CACHE_SLOTS, sizeof(ShapeCacheEntry));
@@ -618,6 +720,7 @@ UiText *ui_text_create(float scale) {
     init_default_slot(t, UI_FACE_MONO, L"Cascadia Mono", L"Consolas", DWRITE_FONT_WEIGHT_REGULAR);
     init_default_slot(t, UI_FACE_LIGHT, L"Segoe UI", L"Arial", DWRITE_FONT_WEIGHT_LIGHT);
     init_default_slot(t, UI_FACE_TABULAR_MONO, L"Cascadia Mono", L"Consolas", DWRITE_FONT_WEIGHT_REGULAR);
+    init_default_slot(t, UI_FACE_ICON, L"Segoe Fluent Icons", L"Segoe MDL2 Assets", DWRITE_FONT_WEIGHT_REGULAR);
 
     if (!t->slots[0].set) {
         // Ultimate fallback: first family in system font collection.
@@ -648,7 +751,6 @@ UiText *ui_text_create(float scale) {
         return NULL;
     }
     forget_glyphs(t);
-    g_active_atlas_rgb = t->atlas_rgb;
     return t;
 }
 
@@ -672,7 +774,6 @@ void ui_text_destroy(UiText *t) {
     free(t->sh_tprops);
     free(t->sh_cmap);
     free(t->u16_buf);
-    if (g_active_atlas_rgb == t->atlas_rgb) g_active_atlas_rgb = NULL;
     free(t->scratch_rgb);
     free(t->scratch);
     free(t->atlas_rgb);
@@ -721,6 +822,15 @@ static bool spec_is_file_path(const uint8_t *spec, uint64_t len) {
     return false;
 }
 
+bool ui_text_has_icon_face(const UiText *t) {
+    return t != NULL && t->slots[UI_FACE_ICON].set;
+}
+
+uint32_t ui_text_face_style(const UiText *t, uint32_t face) {
+    if (!t || face >= UI_FACE_SLOTS || !t->slots[face].set) return UINT32_MAX;
+    return (uint32_t)t->slots[face].style;
+}
+
 bool ui_text_register_face(UiText *t, uint32_t face, const uint8_t *spec, uint64_t spec_len, uint32_t weight) {
     if (!t || face < UI_FACE_USER || face >= UI_FACE_SLOTS || !spec || spec_len == 0u || spec_len >= PATH_CAP) return false;
     if (memchr(spec, 0, (size_t)spec_len) != NULL) return false;
@@ -736,6 +846,9 @@ bool ui_text_register_face(UiText *t, uint32_t face, const uint8_t *spec, uint64
         ok = resolve_font_file(t, wspec, dw_w, &found);
     } else {
         ok = resolve_family_in_collection(t, t->sys_col, wspec, dw_w, true, &found);
+        if (!ok) {
+            ok = resolve_postscript_in_collection(t, t->sys_col, wspec, &found);
+        }
     }
     if (t->slots[face].set) drop_slot(&t->slots[face]);
     t->slot_rev[face]++;
@@ -981,7 +1094,7 @@ static uint32_t shape_utf16(
             HRESULT hr = t->fallback->lpVtbl->MapCharacters(
                 t->fallback, &src.iface, pos, wlen - pos,
                 base_col, base_family, slot->weight,
-                DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                slot->style, DWRITE_FONT_STRETCH_NORMAL,
                 &mapped_len, &mapped_font, &mapped_scale
             );
             if (SUCCEEDED(hr) && mapped_len > 0u) {
@@ -1212,7 +1325,7 @@ typedef struct EmitCtx {
     GlyphInst  *out;
     uint32_t    n;
     uint32_t    cap;
-    float       shift_x, shift_y, loose;
+    float       shift_x, shift_y, loose, zoom, zoom_y;
     bool        use_gdi;
 } EmitCtx;
 
@@ -1232,8 +1345,11 @@ static void emit_glyph(UiText *t, EmitCtx *em, IDWriteFontFace *face, uint16_t f
             g->pos[1] + em->shift_y + em->loose * (base_px - dy - snap_y),
         };
     }
+    if (em->zoom != 1.0f || em->zoom_y != 1.0f) {
+        g->pos = (blood_f32x2){ g->pos[0] * em->zoom, g->pos[1] * em->zoom_y };
+    }
     g->color = em->color;
-    g->size = ui_f16x2((float)e->w, (float)e->h);
+    g->size = ui_f16x2(e->w * em->zoom, e->h * em->zoom_y);
     g->uv_pos = ui_f16x2((float)e->x * inv, (float)e->y * inv);
     g->uv_size = ui_f16x2((float)e->w * inv, (float)e->h * inv);
     g->clip_ix = em->clip_ix;
@@ -1331,8 +1447,13 @@ static void emit_wrapped(UiText *t, EmitCtx *em, uint32_t fslot, const uint8_t *
             uint32_t i = start, brk = UINT32_MAX;
             while (i < n) {
                 float a = glyphs[i].adv;
-                if (w + a > box_w && i > start) break;
-                if ((glyphs[i].u16_cluster & UI_CLUSTER_SPACE) != 0u) brk = i;
+                bool space = (glyphs[i].u16_cluster & UI_CLUSTER_SPACE) != 0u;
+                if (w + a > box_w && i > start) {
+                    // HostText.wrap consumes the first space if none in this run fit.
+                    if (space && brk != i - 1u) brk = i;
+                    break;
+                }
+                if (space) brk = i;
                 w += a;
                 i++;
             }
@@ -1348,6 +1469,15 @@ static void emit_wrapped(UiText *t, EmitCtx *em, uint32_t fslot, const uint8_t *
     }
 }
 
+static uint32_t text_shape_impl(
+    UiText *t,
+    const TextRun *runs, uint32_t run_count,
+    const uint8_t *text_bytes, uint64_t text_len,
+    bool overlay, bool filter_band, uint32_t want_band,
+    GlyphInst *out, uint32_t start, uint32_t cap,
+    ClipRect *clips, uint32_t *clip_count, uint32_t clip_cap, uint32_t frame_clips
+);
+
 uint32_t ui_text_shape(
     UiText *t,
     const TextRun *runs, uint32_t run_count,
@@ -1356,13 +1486,40 @@ uint32_t ui_text_shape(
     GlyphInst *out, uint32_t start, uint32_t cap,
     ClipRect *clips, uint32_t *clip_count, uint32_t clip_cap, uint32_t frame_clips
 ) {
-    if (!t) return 0u;
-    g_active_atlas_rgb = t->atlas_rgb;
-    if (!runs || !text_bytes || !out) return 0u;
+    return text_shape_impl(
+        t, runs, run_count, text_bytes, text_len, overlay, false, 0u,
+        out, start, cap, clips, clip_count, clip_cap, frame_clips
+    );
+}
+
+uint32_t ui_text_shape_band(
+    UiText *t,
+    const TextRun *runs, uint32_t run_count,
+    const uint8_t *text_bytes, uint64_t text_len,
+    bool overlay, uint32_t want_band,
+    GlyphInst *out, uint32_t start, uint32_t cap,
+    ClipRect *clips, uint32_t *clip_count, uint32_t clip_cap, uint32_t frame_clips
+) {
+    return text_shape_impl(
+        t, runs, run_count, text_bytes, text_len, overlay, true, want_band,
+        out, start, cap, clips, clip_count, clip_cap, frame_clips
+    );
+}
+
+static uint32_t text_shape_impl(
+    UiText *t,
+    const TextRun *runs, uint32_t run_count,
+    const uint8_t *text_bytes, uint64_t text_len,
+    bool overlay, bool filter_band, uint32_t want_band,
+    GlyphInst *out, uint32_t start, uint32_t cap,
+    ClipRect *clips, uint32_t *clip_count, uint32_t clip_cap, uint32_t frame_clips
+) {
+    if (!t || !runs || !text_bytes || !out || start >= cap) return 0u;
     EmitCtx em = { .out = out, .n = start, .cap = cap };
     for (uint32_t i = 0u; i < run_count; i++) {
         const TextRun *tr = &runs[i];
         if (((tr->align & UI_RUN_OVERLAY) != 0u) != overlay) continue;
+        if (filter_band && ui_run_band(tr) != want_band) continue;
         // size_milli == 0 encodes a non-positive/NaN/Inf point size: draw zero pixels.
         if (tr->size_milli == 0u) continue;
         if (tr->byte_len == 0u || (uint64_t)tr->byte_off + (uint64_t)tr->byte_len > text_len) continue;
@@ -1376,21 +1533,24 @@ uint32_t ui_text_shape(
         em.loose = isfinite(tr->loose) ? fminf(fmaxf(tr->loose, 0.0f), 1.0f) : 0.0f;
 
         bool clip_indexed = (tr->align & UI_RUN_CLIP_INDEX) != 0u;
+        bool banded = clip_indexed && (tr->align & UI_RUN_BANDED) != 0u;
         ClipRect ref_clip = { { 0.0f, 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 0.0f, 0.0f } };
         bool has_ref = false;
         float cx = tr->rect[0] + shift_x, cy = tr->rect[1] + shift_y, cw = tr->rect[2], ch = tr->rect[3];
         if (clip_indexed) {
             uint32_t ref_ix = 0u;
             memcpy(&ref_ix, &tr->clip, sizeof(ref_ix));
-            if (!clips || ref_ix >= frame_clips || ref_ix >= clip_cap) continue;
-            ref_clip = clips[ref_ix];
-            if (!isfinite(ref_clip.rect[0]) || !isfinite(ref_clip.rect[1]) ||
-                !isfinite(ref_clip.rect[2]) || !isfinite(ref_clip.rect[3])) continue;
-            if (ref_clip.rect[0] != 0.0f || ref_clip.rect[1] != 0.0f || ref_clip.rect[2] != 0.0f || ref_clip.rect[3] != 0.0f) {
-                float x0 = fmaxf(cx, ref_clip.rect[0]), y0 = fmaxf(cy, ref_clip.rect[1]);
-                float x1 = fminf(cx + cw, ref_clip.rect[0] + ref_clip.rect[2]), y1 = fminf(cy + ch, ref_clip.rect[1] + ref_clip.rect[3]);
-                cx = x0; cy = y0; cw = fmaxf(0.0f, x1 - x0); ch = fmaxf(0.0f, y1 - y0);
-                has_ref = true;
+            if (!(banded && ref_ix == UI_NO_CLIP)) {
+                if (!clips || ref_ix >= frame_clips || ref_ix >= clip_cap) continue;
+                ref_clip = clips[ref_ix];
+                if (!isfinite(ref_clip.rect[0]) || !isfinite(ref_clip.rect[1]) ||
+                    !isfinite(ref_clip.rect[2]) || !isfinite(ref_clip.rect[3])) continue;
+                if (ref_clip.rect[0] != 0.0f || ref_clip.rect[1] != 0.0f || ref_clip.rect[2] != 0.0f || ref_clip.rect[3] != 0.0f) {
+                    float x0 = fmaxf(cx, ref_clip.rect[0]), y0 = fmaxf(cy, ref_clip.rect[1]);
+                    float x1 = fminf(cx + cw, ref_clip.rect[0] + ref_clip.rect[2]), y1 = fminf(cy + ch, ref_clip.rect[1] + ref_clip.rect[3]);
+                    cx = x0; cy = y0; cw = fmaxf(0.0f, x1 - x0); ch = fmaxf(0.0f, y1 - y0);
+                    has_ref = true;
+                }
             }
         } else if (tr->clip[0] != 0.0f || tr->clip[1] != 0.0f || tr->clip[2] != 0.0f || tr->clip[3] != 0.0f) {
             if (!isfinite(tr->clip[0]) || !isfinite(tr->clip[1]) ||
@@ -1436,6 +1596,16 @@ uint32_t ui_text_shape(
         if (fslot >= UI_FACE_SLOTS || !t->slots[fslot].set) fslot = 0u;
         if (!t->slots[fslot].set || !t->slots[fslot].face) continue;
 
+        em.zoom = ui_run_scale(tr);
+        em.zoom_y = ui_run_scale_y(tr, em.zoom);
+        TextRun natural;
+        if (em.zoom != 1.0f || em.zoom_y != 1.0f) {
+            natural = ui_natural_run_xy(tr, em.zoom, em.zoom_y);
+            tr = &natural;
+            em.loose = 1.0f;
+            em.shift_x /= em.zoom;
+            em.shift_y /= em.zoom_y;
+        }
         float size_pt = (float)tr->size_milli / 16.0f;
         if (!(size_pt > 0.0f) || !isfinite(size_pt)) continue;
         if (size_pt < 6.0f) size_pt = 6.0f;
@@ -1465,8 +1635,8 @@ const uint8_t *ui_text_atlas(const UiText *t) {
     return t ? t->atlas : NULL;
 }
 
-const uint8_t *ui_text_active_atlas_rgb(void) {
-    return g_active_atlas_rgb;
+const uint8_t *ui_text_atlas_rgb(const UiText *t) {
+    return t ? t->atlas_rgb : NULL;
 }
 
 void ui_text_mark_all_dirty(UiText *t) {
@@ -1500,6 +1670,7 @@ float ui_text_measure(
 
     FaceSlot temp_slot;
     memset(&temp_slot, 0, sizeof(temp_slot));
+    weight = ui_win_sanitize_caller_face(weight);
     const FaceSlot *use_slot = (weight < UI_FACE_SLOTS && t->slots[weight].set) ? &t->slots[weight] : &t->slots[0];
     uint32_t fslot = (weight < UI_FACE_SLOTS && t->slots[weight].set) ? weight : 0u;
     bool release_temp = false;
@@ -1550,6 +1721,7 @@ bool ui_text_font_metrics(UiText *t, float size_pt, uint32_t face, float out[4])
     }
     float pt = (float)sm / 16.0f;
     if (pt < 6.0f) pt = 6.0f;
+    face = ui_win_sanitize_caller_face(face);
     uint32_t fslot = (face < UI_FACE_SLOTS && t->slots[face].set) ? face : 0u;
     if (!t->slots[fslot].set || !t->slots[fslot].face) return false;
     const DWRITE_FONT_METRICS *fm = &t->slots[fslot].metrics;
