@@ -2,7 +2,7 @@
 
 A native Windows 11 Task Manager replica built in [Blood](https://github.com/anomalyco/blood) (`pkg/ui`) with a zero-GPU-DLL software CPU renderer (`pkg_ui_sw`).
 
-> **Note:** Built and verified against Blood `v0.0.12` (split `pkg/ui_*` workspace layout). The upstream `pkg/` directory is not vendored here; place `pkg/abi` and `pkg/ui*` from Blood `v0.0.12` alongside `apps/` (with `pkg_ui_sw/` overlaid into `pkg/ui/win/` and `pkg/ui/package.blood`) to build.
+> **Build:** Blood `v0.0.23` on Windows, with `git` on the path: `./build.ps1` writes `taskmgr-blood.exe`. `pkg/` is not vendored here: `fetch-pkg.ps1` takes `abi` and `ui` from Blood `v0.0.19` and lays `pkg_ui_sw/` over them.
 
 ## Benchmarks
 

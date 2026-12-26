@@ -343,15 +343,6 @@ typedef struct IDWriteTextAnalyzerVtbl {
         const WCHAR *locale, const void **features, const UINT32 *feat_lens, UINT32 feat_ranges,
         FLOAT *glyph_advances, DWRITE_GLYPH_OFFSET *glyph_offsets
     );                                                                                                 // 8
-    HRESULT (STDMETHODCALLTYPE *GetGdiCompatibleGlyphPlacements)(
-        IDWriteTextAnalyzer *This, const WCHAR *text, const UINT16 *cluster_map,
-        DWRITE_SHAPING_TEXT_PROPERTIES *text_props, UINT32 text_len, const UINT16 *glyph_indices,
-        const DWRITE_SHAPING_GLYPH_PROPERTIES *glyph_props, UINT32 glyph_count, IDWriteFontFace *face,
-        FLOAT font_em_size, FLOAT pixels_per_dip, const DWRITE_MATRIX *transform, BOOL use_gdi_natural,
-        BOOL is_sideways, BOOL is_rtl, const DWRITE_SCRIPT_ANALYSIS *sa, const WCHAR *locale,
-        const void **features, const UINT32 *feat_lens, UINT32 feat_ranges,
-        FLOAT *glyph_advances, DWRITE_GLYPH_OFFSET *glyph_offsets
-    );                                                                                                 // 9
 } IDWriteTextAnalyzerVtbl;
 struct IDWriteTextAnalyzer { const IDWriteTextAnalyzerVtbl *lpVtbl; };
 
