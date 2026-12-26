@@ -21,6 +21,7 @@
 #include <wtsapi32.h>
 #include <powerbase.h>
 #include <d3dkmthk.h>
+#include "tm_netflow.h"
 #include <winioctl.h>
 #include <shlobj.h>
 #include <dwmapi.h>
@@ -373,6 +374,8 @@ static void fmt_proc_disk(double bps, char *out, size_t cap) {
 }
 
 static void fmt_proc_net(double bps, char *out, size_t cap) {
+    // Without administrator rights Windows gives no per-process traffic: a dash, never a zero.
+    if (!tm_netflow_on()) { scopy(out, cap, "\xe2\x80\x94"); return; }
     double mbps = (isfinite(bps) && bps > 0.0) ? bps * 8.0 / 1e6 : 0.0;
     if (mbps < 0.05) { scopy(out, cap, "0 Mbps"); return; }
     fmt_f1s(mbps, " Mbps", out, cap);
@@ -3531,7 +3534,7 @@ typedef struct PrevProc {
     uint8_t  eff_state;
     uint64_t create_time;
     int64_t  cpu_100ns;
-    uint64_t io_rw_bytes;
+    uint64_t io_rw_bytes, net_bytes;
     uint32_t last_epoch;
     uint32_t icon_slot;
     char     user[64];
@@ -6437,7 +6440,8 @@ static void sample_processes(TmSnap *b, double dt, bool valid_dt, double total_p
         uint64_t io_w = spi.WriteTransferCount > 0 ? (uint64_t)spi.WriteTransferCount : 0;
         uint64_t io_rw = io_r + io_w;
 
-        double cpu_pct = 0.0, raw_disk_bps = 0.0;
+        uint64_t net_total = tm_netflow_bytes(pid);
+        double cpu_pct = 0.0, raw_disk_bps = 0.0, net_bps = 0.0;
         if (!is_new && pe->last_epoch == ep - 1 && valid_dt && dt > 0.0) {
             if (cpu_100ns > pe->cpu_100ns) {
                 double dsec = (double)(cpu_100ns - pe->cpu_100ns) * 1e-7;
@@ -6445,9 +6449,11 @@ static void sample_processes(TmSnap *b, double dt, bool valid_dt, double total_p
                 if (cpu_pct > 100.0) cpu_pct = 100.0;
             }
             if (io_rw > pe->io_rw_bytes) raw_disk_bps = (double)(io_rw - pe->io_rw_bytes) / dt;
+            if (net_total > pe->net_bytes) net_bps = (double)(net_total - pe->net_bytes) / dt;
         }
         pe->cpu_100ns = cpu_100ns;
         pe->io_rw_bytes = io_rw;
+        pe->net_bytes = net_total;
         pe->last_epoch = ep;
 
         // resolve path/user/arch once per process lifetime (skipped in the fast sync baseline) and
@@ -6532,6 +6538,7 @@ static void sample_processes(TmSnap *b, double dt, bool valid_dt, double total_p
         p->io_write_bytes = io_w;
         p->io_other_bytes = spi.OtherTransferCount > 0 ? (uint64_t)spi.OtherTransferCount : 0;
         p->disk_bps = raw_disk_bps;
+        p->net_bps = net_bps;
         p->icon_slot = TM_ICON_DEFAULT_EXE;
         scopy(p->name, sizeof(p->name), name);
         scopy(p->exe_path, sizeof(p->exe_path), pe->path);
@@ -6976,6 +6983,7 @@ static DWORD WINAPI sampler_thread_proc(LPVOID arg) {
     probe_disks();
     probe_nets();
     probe_gpus();
+    (void)tm_netflow_start();
     if (!atomic_load(&g_freeze_flag)) sample_tick();
     ULONGLONG last_sample = GetTickCount64();
     bool first = true;
@@ -7127,6 +7135,7 @@ void tm_sys_stop(void) {
         g_thread_handle = NULL;
     }
     if (g_wake_event) { CloseHandle(g_wake_event); g_wake_event = NULL; }
+    tm_netflow_stop();
     pdh_close();
     for (uint32_t i = 0; i < g_s.disk_track_count && i < TM_MAX_DISKS; i++) {
         close_handle_safe(g_s.disk_tracks[i].h);
