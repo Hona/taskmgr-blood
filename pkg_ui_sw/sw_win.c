@@ -22,6 +22,7 @@
 #define COBJMACROS
 #endif
 #include "ui_win.h"
+#include "../ui_clips.h"
 
 #include <windows.h>
 #include <malloc.h>
@@ -59,18 +60,6 @@ static uint64_t sw_now_us(void) {
     return (uint64_t)((ctr.QuadPart * 1000000LL) / (freq.QuadPart > 0 ? freq.QuadPart : 1LL));
 }
 
-static int sw_env_is_one(const char *name) {
-    char buf[8];
-    DWORD n = GetEnvironmentVariableA(name, buf, (DWORD)sizeof(buf));
-    return n > 0u && n < (DWORD)sizeof(buf) && buf[0] == '1';
-}
-
-static bool sw_profile_enabled(void) {
-    static int cached = -1;
-    if (cached < 0) cached = sw_env_is_one("TM_PROFILE") ? 1 : 0;
-    return cached != 0;
-}
-
 // -----------------------------------------------------------------------------
 // Static sRGB tables + fast IEEE-754 binary16 unpack (no compiler-rt libcalls)
 // -----------------------------------------------------------------------------
@@ -78,42 +67,8 @@ static bool    g_sw_tables_ready = false;
 static float   g_srgb_to_lin[256];
 static uint8_t g_lin_to_srgb[4096];
 static float   g_lin_to_srgb_f[4097];
-// GDI ClearType transfer tables (read from OS SystemParametersInfoW; default contrast 1200 = gamma 1.2).
-static float   g_ct_to_lin[256];
-static uint8_t g_lin_to_ct[4096];
-static bool    g_ct_enabled = true;
-static bool    g_ct_bgr = false;
-static float   g_ct_gamma = 1.2f;
 static float   g_mica_cov[256];
 static float   g_cmd_cov[256];
-
-void ui_gpu_refresh_cleartype(void) {
-    BOOL fs = TRUE;
-    UINT fst = 2u; // FE_FONTSMOOTHINGCLEARTYPE
-    UINT fsc = 1200u;
-    UINT fso = 1u; // FE_FONTSMOOTHINGORIENTATIONRGB
-    (void)SystemParametersInfoW(SPI_GETFONTSMOOTHING, 0u, &fs, 0u);
-    (void)SystemParametersInfoW(SPI_GETFONTSMOOTHINGTYPE, 0u, &fst, 0u);
-    (void)SystemParametersInfoW(SPI_GETFONTSMOOTHINGCONTRAST, 0u, &fsc, 0u);
-    (void)SystemParametersInfoW(SPI_GETFONTSMOOTHINGORIENTATION, 0u, &fso, 0u);
-    if (fsc < 1000u) fsc = 1000u;
-    if (fsc > 2200u) fsc = 2200u;
-    g_ct_enabled = (fs != FALSE) && (fst == 2u);
-    g_ct_bgr = (fso == 0u);
-    float gamma = (float)fsc * 0.001f;
-    g_ct_gamma = gamma;
-    float inv_g = 1.0f / gamma;
-    for (int i = 0; i < 256; i++) {
-        g_ct_to_lin[i] = powf((float)i / 255.0f, gamma);
-    }
-    for (int i = 0; i < 4096; i++) {
-        float v = powf((float)i / 4095.0f, inv_g) * 255.0f;
-        int b = (int)roundf(v);
-        if (b < 0) b = 0;
-        if (b > 255) b = 255;
-        g_lin_to_ct[i] = (uint8_t)b;
-    }
-}
 
 static inline float sw_srgb_encode_d(double v) {
     if (v <= 0.0031308) return (float)(12.92 * v);
@@ -136,7 +91,6 @@ static void sw_init_tables(void) {
         g_lin_to_srgb[i] = (uint8_t)b;
     }
     g_lin_to_srgb_f[4096] = 1.0f;
-    ui_gpu_refresh_cleartype();
     for (int i = 0; i < 256; i++) {
         double a = (double)i / 255.0;
         g_mica_cov[i] = (float)pow(a, 0.62);
@@ -280,7 +234,7 @@ struct UiGpu {
     SwTex         externals[UI_MAX_EXTERNAL];
 
     uint32_t   frame_ix;
-    bool       first_frame_logged;
+    uint32_t   icon_run_prefix;
     uint32_t   lut_next;
     uint32_t   lut_last;
     bool       lut_readonly;
@@ -391,31 +345,6 @@ __attribute__((always_inline)) static inline void sw_blend_px_var(uint32_t *p, f
     } else {
         sw_blend_px_mica(p, d, sr, sg, sb, sa);
     }
-}
-
-// Gamma-1.2 per-channel ClearType blend over an opaque destination pixel.
-__attribute__((always_inline)) static inline void sw_blend_ct_px(
-    uint32_t *p, uint32_t d, uint8_t cr, uint8_t cg, uint8_t cb,
-    uint8_t sr, uint8_t sg, uint8_t sb, float fa
-) {
-    if (g_ct_bgr) { uint8_t tmp = cr; cr = cb; cb = tmp; }
-    float ar = ((float)cr * (1.0f / 255.0f)) * fa;
-    float ag = ((float)cg * (1.0f / 255.0f)) * fa;
-    float ab = ((float)cb * (1.0f / 255.0f)) * fa;
-    int dr = (int)((d >> 16) & 255u);
-    int dg = (int)((d >> 8) & 255u);
-    int db = (int)(d & 255u);
-    float r = g_ct_to_lin[dr] * (1.0f - ar) + g_ct_to_lin[sr] * ar;
-    float g = g_ct_to_lin[dg] * (1.0f - ag) + g_ct_to_lin[sg] * ag;
-    float b = g_ct_to_lin[db] * (1.0f - ab) + g_ct_to_lin[sb] * ab;
-    int ir = (int)(r * 4095.0f + 0.5f);
-    int ig = (int)(g * 4095.0f + 0.5f);
-    int ib = (int)(b * 4095.0f + 0.5f);
-    if (ir < 0) ir = 0; else if (ir > 4095) ir = 4095;
-    if (ig < 0) ig = 0; else if (ig > 4095) ig = 4095;
-    if (ib < 0) ib = 0; else if (ib > 4095) ib = 4095;
-    *p = (uint32_t)g_lin_to_ct[ib] | ((uint32_t)g_lin_to_ct[ig] << 8) |
-         ((uint32_t)g_lin_to_ct[ir] << 16) | 0xFF000000u;
 }
 
 __attribute__((always_inline)) static inline void sw_blend_px_pre(uint32_t *p, float sr, float sg, float sb, float sa, float inv) {
@@ -2353,7 +2282,6 @@ static SwGlyphLut *sw_glyph_lut_get(UiGpu *g, const uint16_t h[4], uint32_t pol,
 
 static void sw_draw_glyphs(UiGpu *g, uint32_t first, uint32_t count, const uint8_t *atlas, uint32_t cn) {
     if (!atlas || count == 0u) return;
-    const uint8_t *atlas_rgb = g_ct_enabled ? ui_text_active_atlas_rgb() : NULL;
     const int ct_y_min = (int)(103.333f * g->scale + 0.5f);
     const float aa_clip = 0.5f / fmaxf(g->scale, 1.0f);
     uint32_t end = first + count;
@@ -2384,8 +2312,8 @@ static void sw_draw_glyphs(UiGpu *g, uint32_t first, uint32_t count, const uint8
         int iw = (int)szx, ih = (int)szy;
         int ix1 = ix0 + iw + grow_x, iy1 = iy0 + ih + grow_y;
         if (ix1 <= ix0 || iy1 <= iy0) continue;
-        int ex = (int)(uvp[0] * 1024.0f + 0.5f);
-        int ey = (int)(uvp[1] * 1024.0f + 0.5f);
+        int ex = (int)(uvp[0] * (float)UI_ATLAS_DIM + 0.5f);
+        int ey = (int)(uvp[1] * (float)UI_ATLAS_DIM + 0.5f);
         uint32_t clip_ix = gl->clip_ix;
         uint32_t slot = clip_ix & 0xFFFFu;
         uint32_t pol = clip_ix >> 30u;
@@ -2438,25 +2366,13 @@ static void sw_draw_glyphs(UiGpu *g, uint32_t first, uint32_t count, const uint8
         if (bx0 > bx1 || by0 > by1) continue;
         SwGlyphLut *lut = sw_glyph_lut_get(g, hcol, pol, lin);
         float lum_fast = hl_saturate((lin[0] * 0.2126f + lin[1] * 0.7152f + lin[2] * 0.0722f) / fmaxf(fa, 1e-6f));
-        if (lut && mode != 2 && feather == 0u && frac_x == 0.0f && frac_y == 0.0f && ex >= 0 && ey >= 0 && ex + iw <= 1024 && ey + ih <= 1024) {
+        if (lut && mode != 2 && feather == 0u && frac_x == 0.0f && frac_y == 0.0f && ex >= 0 && ey >= 0 && ex + iw <= (int)UI_ATLAS_DIM && ey + ih <= (int)UI_ATLAS_DIM) {
             for (int iy = by0; iy <= by1; iy++) {
                 int jy = iy - iy0;
-                const uint8_t *rowp = atlas + (size_t)(ey + jy) * 1024u + (size_t)ex;
-                const uint8_t *rowc = (atlas_rgb && iy >= ct_y_min)
-                    ? atlas_rgb + ((size_t)(ey + jy) * 1024u + (size_t)ex) * 3u : NULL;
+                const uint8_t *rowp = atlas + (size_t)(ey + jy) * UI_ATLAS_DIM + (size_t)ex;
                 uint32_t *drow = g->bits + (size_t)iy * (size_t)g->px_w;
                 for (int ix = bx0; ix <= bx1; ix++) {
                     int jx = ix - ix0;
-                    if (rowc) {
-                        uint32_t d = drow[ix];
-                        if ((d >> 24) == 255u && fa > 0.0f) {
-                            const uint8_t *c = rowc + (size_t)jx * 3u;
-                            uint8_t cr = c[0], cg = c[1], cb = c[2];
-                            if ((cr | cg | cb) == 0u) continue;
-                            sw_blend_ct_px(&drow[ix], d, cr, cg, cb, (uint8_t)sr, (uint8_t)sg, (uint8_t)sb, fa);
-                            continue;
-                        }
-                    }
                     uint8_t cov = rowp[jx];
                     if (cov == 0u) continue;
                     uint32_t dcur = drow[ix];
@@ -2497,53 +2413,20 @@ static void sw_draw_glyphs(UiGpu *g, uint32_t first, uint32_t count, const uint8
                     coverage_scale *= hl_saturate(edge * (64.0f / (float)feather));
                 }
                 int jx = ix - ix0;
-                if (atlas_rgb && iy >= ct_y_min) {
-                    float fr = 0.0f, fg = 0.0f, fb = 0.0f;
-                    if (frac_x == 0.0f && frac_y == 0.0f) {
-                        int ax = ex + jx, ay = ey + jy;
-                        sw_atlas_clamp(&ax, &ay);
-                        const uint8_t *c = atlas_rgb + ((size_t)ay * 1024u + (size_t)ax) * 3u;
-                        fr = (float)c[0] / 255.0f; fg = (float)c[1] / 255.0f; fb = (float)c[2] / 255.0f;
-                    } else {
-                        float cellx = (float)jx + 0.5f;
-                        bool here_x = cellx <= szx, here_y = celly <= szy;
-                        bool back_x = cellx >= 1.0f, back_y = celly >= 1.0f;
-                        float r00 = 0.0f, r10 = 0.0f, r01 = 0.0f, r11 = 0.0f;
-                        float g00 = 0.0f, g10 = 0.0f, g01 = 0.0f, g11 = 0.0f;
-                        float b00 = 0.0f, b10 = 0.0f, b01 = 0.0f, b11 = 0.0f;
-                        if (here_x && here_y) { int ax = ex + jx, ay = ey + jy; sw_atlas_clamp(&ax, &ay); const uint8_t *c = atlas_rgb + ((size_t)ay * 1024u + (size_t)ax) * 3u; r00 = (float)c[0] / 255.0f; g00 = (float)c[1] / 255.0f; b00 = (float)c[2] / 255.0f; }
-                        if (back_x && here_y) { int ax = ex + jx - 1, ay = ey + jy; sw_atlas_clamp(&ax, &ay); const uint8_t *c = atlas_rgb + ((size_t)ay * 1024u + (size_t)ax) * 3u; r10 = (float)c[0] / 255.0f; g10 = (float)c[1] / 255.0f; b10 = (float)c[2] / 255.0f; }
-                        if (here_x && back_y) { int ax = ex + jx, ay = ey + jy - 1; sw_atlas_clamp(&ax, &ay); const uint8_t *c = atlas_rgb + ((size_t)ay * 1024u + (size_t)ax) * 3u; r01 = (float)c[0] / 255.0f; g01 = (float)c[1] / 255.0f; b01 = (float)c[2] / 255.0f; }
-                        if (back_x && back_y) { int ax = ex + jx - 1, ay = ey + jy - 1; sw_atlas_clamp(&ax, &ay); const uint8_t *c = atlas_rgb + ((size_t)ay * 1024u + (size_t)ax) * 3u; r11 = (float)c[0] / 255.0f; g11 = (float)c[1] / 255.0f; b11 = (float)c[2] / 255.0f; }
-                        fr = hl_lerp(hl_lerp(r00, r10, frac_x), hl_lerp(r01, r11, frac_x), frac_y);
-                        fg = hl_lerp(hl_lerp(g00, g10, frac_x), hl_lerp(g01, g11, frac_x), frac_y);
-                        fb = hl_lerp(hl_lerp(b00, b10, frac_x), hl_lerp(b01, b11, frac_x), frac_y);
-                    }
-                    fr *= coverage_scale; fg *= coverage_scale; fb *= coverage_scale;
-                    if (fr <= 0.0f && fg <= 0.0f && fb <= 0.0f) continue;
-                    uint32_t d = g->bits[(size_t)iy * (size_t)g->px_w + ix];
-                    if ((d >> 24) == 255u && fa > 0.0f) {
-                        uint8_t cr8 = (uint8_t)(fr * 255.0f + 0.5f);
-                        uint8_t cg8 = (uint8_t)(fg * 255.0f + 0.5f);
-                        uint8_t cb8 = (uint8_t)(fb * 255.0f + 0.5f);
-                        sw_blend_ct_px(&g->bits[(size_t)iy * (size_t)g->px_w + ix], d, cr8, cg8, cb8, (uint8_t)sr, (uint8_t)sg, (uint8_t)sb, fa);
-                        continue;
-                    }
-                }
                 float cov;
                 if (frac_x == 0.0f && frac_y == 0.0f) {
                     int ax = ex + jx, ay = ey + jy;
                     sw_atlas_clamp(&ax, &ay);
-                    cov = (float)atlas[(size_t)ay * 1024u + (size_t)ax] / 255.0f;
+                    cov = (float)atlas[(size_t)ay * UI_ATLAS_DIM + (size_t)ax] / 255.0f;
                 } else {
                     float cellx = (float)jx + 0.5f;
                     bool here_x = cellx <= szx, here_y = celly <= szy;
                     bool back_x = cellx >= 1.0f, back_y = celly >= 1.0f;
                     float c00 = 0.0f, c10 = 0.0f, c01 = 0.0f, c11 = 0.0f;
-                    if (here_x && here_y) { int ax = ex + jx, ay = ey + jy; sw_atlas_clamp(&ax, &ay); c00 = (float)atlas[(size_t)ay * 1024u + (size_t)ax] / 255.0f; }
-                    if (back_x && here_y) { int ax = ex + jx - 1, ay = ey + jy; sw_atlas_clamp(&ax, &ay); c10 = (float)atlas[(size_t)ay * 1024u + (size_t)ax] / 255.0f; }
-                    if (here_x && back_y) { int ax = ex + jx, ay = ey + jy - 1; sw_atlas_clamp(&ax, &ay); c01 = (float)atlas[(size_t)ay * 1024u + (size_t)ax] / 255.0f; }
-                    if (back_x && back_y) { int ax = ex + jx - 1, ay = ey + jy - 1; sw_atlas_clamp(&ax, &ay); c11 = (float)atlas[(size_t)ay * 1024u + (size_t)ax] / 255.0f; }
+                    if (here_x && here_y) { int ax = ex + jx, ay = ey + jy; sw_atlas_clamp(&ax, &ay); c00 = (float)atlas[(size_t)ay * UI_ATLAS_DIM + (size_t)ax] / 255.0f; }
+                    if (back_x && here_y) { int ax = ex + jx - 1, ay = ey + jy; sw_atlas_clamp(&ax, &ay); c10 = (float)atlas[(size_t)ay * UI_ATLAS_DIM + (size_t)ax] / 255.0f; }
+                    if (here_x && back_y) { int ax = ex + jx, ay = ey + jy - 1; sw_atlas_clamp(&ax, &ay); c01 = (float)atlas[(size_t)ay * UI_ATLAS_DIM + (size_t)ax] / 255.0f; }
+                    if (back_x && back_y) { int ax = ex + jx - 1, ay = ey + jy - 1; sw_atlas_clamp(&ax, &ay); c11 = (float)atlas[(size_t)ay * UI_ATLAS_DIM + (size_t)ax] / 255.0f; }
                     cov = hl_lerp(hl_lerp(c00, c10, frac_x), hl_lerp(c01, c11, frac_x), frac_y);
                 }
                 if (cov <= 0.002f) continue;
@@ -2796,8 +2679,6 @@ static void sw_free_textures(UiGpu *g) {
 // Public UiGpu API
 // -----------------------------------------------------------------------------
 UiGpu *ui_gpu_create(const UiWinSurface *surf, uint32_t width_pt, uint32_t height_pt, float scale) {
-    bool prof = sw_profile_enabled();
-    uint64_t prof_t0 = prof ? sw_now_us() : 0u;
     sw_init_tables();
     UiGpu *g = calloc(1, sizeof(UiGpu));
     if (!g) return NULL;
@@ -2814,9 +2695,7 @@ UiGpu *ui_gpu_create(const UiWinSurface *surf, uint32_t width_pt, uint32_t heigh
     g->strokes = (StrokeInst *)sw_alloc16((size_t)SW_MAX_STROKES * sizeof(StrokeInst));
     g->imgs = (ImageInst *)sw_alloc16((size_t)SW_MAX_IMAGE_INSTS * sizeof(ImageInst));
     g->luts = (SwGlyphLut *)calloc(SW_GLYPH_LUTS, sizeof(SwGlyphLut));
-    uint64_t prof_t_cpu = prof ? sw_now_us() : 0u;
     g->text = ui_text_create(g->scale);
-    uint64_t prof_t_text = prof ? sw_now_us() : 0u;
     if (!g->quads || !g->tris || !g->glyphs || !g->clips || !g->strokes || !g->imgs || !g->luts || !g->text) {
         ui_gpu_destroy(g);
         return NULL;
@@ -2824,15 +2703,6 @@ UiGpu *ui_gpu_create(const UiWinSurface *surf, uint32_t width_pt, uint32_t heigh
     if (!sw_configure_surface(g)) {
         ui_gpu_destroy(g);
         return NULL;
-    }
-    if (prof) {
-        uint64_t prof_t_end = sw_now_us();
-        fprintf(stderr,
-            "[profile] sw ui_gpu_create: cpu=%llu us text=%llu us surface=%llu us total=%llu us\n",
-            (unsigned long long)(prof_t_cpu - prof_t0),
-            (unsigned long long)(prof_t_text - prof_t_cpu),
-            (unsigned long long)(prof_t_end - prof_t_text),
-            (unsigned long long)(prof_t_end - prof_t0));
     }
     return g;
 }
@@ -2879,14 +2749,6 @@ uint64_t ui_gpu_pending_fence(UiGpu *g, uint64_t token) {
 }
 
 // Draw order helpers ///////////////////////////////////////////////////////////
-static inline bool sw_inst_clip_ok(uint32_t flags, uint32_t frame_clips) {
-    return ((flags & 32u) == 0u) || ((flags >> 16u) < frame_clips);
-}
-
-static inline bool sw_slot_clip_ok(uint32_t cix, uint32_t frame_clips) {
-    return (cix == UI_NO_CLIP) || (cix < frame_clips);
-}
-
 static void sw_glyph_prewarm(UiGpu *g, uint32_t total) {
     for (uint32_t gi = 0; gi < total; gi++) {
         const GlyphInst *gl = &g->glyphs[gi];
@@ -2901,22 +2763,71 @@ static void sw_glyph_prewarm(UiGpu *g, uint32_t total) {
     }
 }
 
+typedef struct SwGlyphBand { uint32_t band, first, count; } SwGlyphBand;
+
+// One layer's instances: [first, end) per kind, plus its shaped glyph spans per band.
+typedef struct SwLayer {
+    uint32_t q0, q1, t0, t1, i0, i1, s0, s1;
+    uint32_t max_band;
+    uint32_t mask[UI_BAND_MASK_WORDS];
+    SwGlyphBand icons[UI_MAX_DRAW_BAND + 1u], text[UI_MAX_DRAW_BAND + 1u];
+    uint32_t icon_n, text_n;
+} SwLayer;
+
 typedef struct SwFrame {
-    uint32_t base_q, ov_q, base_t, ov_t, base_i, ov_i, base_s, ov_s, base_g, ov_g, cn;
+    SwLayer base, ov;
+    uint32_t cn;
     const uint8_t *atlas;
 } SwFrame;
 
+static void sw_draw_layer(UiGpu *g, const SwFrame *fr, const SwLayer *l) {
+    uint32_t qi = l->q0, ti = l->t0, ii = l->i0, si = l->s0, ig = 0u, gi = 0u;
+    for (uint32_t b = ui_band_mask_next(l->mask, 0u); b <= l->max_band; b = ui_band_mask_next(l->mask, b + 1u)) {
+        uint32_t qe = ui_quad_band_end(g->quads, qi, l->q1, b);
+        uint32_t te = ui_tri_band_end(g->tris, ti, l->t1, b);
+        uint32_t ie = ui_image_band_end(g->imgs, ii, l->i1, b);
+        uint32_t se = ui_stroke_band_end(g->strokes, si, l->s1, b);
+        sw_draw_quads(g, qi, qe - qi, fr->cn);
+        sw_draw_tris(g, ti, te - ti, fr->cn);
+        sw_draw_images(g, ii, ie - ii, fr->cn);
+        sw_draw_strokes(g, si, se - si, fr->cn);
+        qi = qe; ti = te; ii = ie; si = se;
+        if (ig < l->icon_n && l->icons[ig].band == b) {
+            sw_draw_glyphs(g, l->icons[ig].first, l->icons[ig].count, fr->atlas, fr->cn);
+            ig++;
+        }
+        if (gi < l->text_n && l->text[gi].band == b) {
+            sw_draw_glyphs(g, l->text[gi].first, l->text[gi].count, fr->atlas, fr->cn);
+            gi++;
+        }
+    }
+}
+
 static void sw_draw_layers(UiGpu *g, const SwFrame *fr) {
-    sw_draw_quads(g, 0u, fr->base_q, fr->cn);
-    sw_draw_tris(g, 0u, fr->base_t, fr->cn);
-    sw_draw_images(g, 0u, fr->base_i, fr->cn);
-    sw_draw_strokes(g, 0u, fr->base_s, fr->cn);
-    sw_draw_glyphs(g, 0u, fr->base_g, fr->atlas, fr->cn);
-    sw_draw_quads(g, fr->base_q, fr->ov_q, fr->cn);
-    sw_draw_tris(g, fr->base_t, fr->ov_t, fr->cn);
-    sw_draw_images(g, fr->base_i, fr->ov_i, fr->cn);
-    sw_draw_strokes(g, fr->base_s, fr->ov_s, fr->cn);
-    sw_draw_glyphs(g, fr->base_g, fr->ov_g, fr->atlas, fr->cn);
+    sw_draw_layer(g, fr, &fr->base);
+    sw_draw_layer(g, fr, &fr->ov);
+}
+
+// Shapes one layer's runs band by band into g->glyphs from `start`; returns glyphs written.
+static uint32_t sw_shape_layer(
+    UiGpu *g, const TextRun *runs, uint32_t run_count, const uint8_t *text_bytes, uint64_t text_len,
+    bool overlay, const SwLayer *l, const uint32_t run_mask[UI_BAND_MASK_WORDS],
+    uint32_t start, uint32_t *cn, uint32_t fb_cn, SwGlyphBand *bands, uint32_t *band_n
+) {
+    uint32_t cur = start;
+    *band_n = 0u;
+    for (uint32_t b = ui_band_mask_next(run_mask, 0u); b <= l->max_band && cur < SW_MAX_GLYPHS;
+         b = ui_band_mask_next(run_mask, b + 1u)) {
+        uint32_t n = ui_text_shape_band(
+            g->text, runs, run_count, text_bytes, text_len, overlay, b,
+            g->glyphs, cur, SW_MAX_GLYPHS, g->clips, cn, SW_MAX_CLIPS, fb_cn
+        );
+        if (n > 0u) {
+            bands[(*band_n)++] = (SwGlyphBand){ .band = b, .first = cur, .count = n };
+            cur += n;
+        }
+    }
+    return cur - start;
 }
 
 #define SW_MAX_THREADS 3u
@@ -3008,14 +2919,16 @@ uint64_t ui_gpu_render(
     uint64_t flags
 ) {
     if (!g || !g->bits) return 0uLL;
-    bool prof_first = sw_profile_enabled() && !g->first_frame_logged;
     uint64_t t0 = sw_now_us();
-    uint64_t p_clear = 0, p_quads = 0, p_tris = 0, p_images = 0, p_strokes = 0, p_text = 0, p_present = 0;
-    uint64_t tp = prof_first ? sw_now_us() : 0u;
 
     ui_text_begin_frame(g->text);
+    uint32_t ic_prefix = g->icon_run_prefix < run_count ? g->icon_run_prefix : run_count;
+    g->icon_run_prefix = 0u;
 
-    // 1. Partition quads (base then overlay), prepending opaque sidebar backing.
+    // 1. Partition every instance kind into base then overlay, each stably sorted by draw band.
+    SwFrame fr;
+    memset(&fr, 0, sizeof(fr));
+    SwLayer *base = &fr.base, *ov = &fr.ov;
     uint32_t qn = 0u;
     if (isfinite(sidebar_w_pt) && sidebar_w_pt > 0.0f) {
         QuadInst bg;
@@ -3027,56 +2940,62 @@ uint64_t ui_gpu_render(
     uint32_t fb_cn = clips ? (clip_count < SW_MAX_CLIPS ? clip_count : SW_MAX_CLIPS) : 0u;
     if (fb_cn > 0u) memcpy(g->clips, clips, (size_t)fb_cn * sizeof(ClipRect));
 
-    for (uint32_t i = 0u; quads && i < quad_count && qn < SW_MAX_QUADS; i++) {
-        if ((quads[i].flags & UI_FLAG_OVERLAY) == 0u && sw_inst_clip_ok(quads[i].flags, fb_cn)) g->quads[qn++] = quads[i];
-    }
-    uint32_t base_q = qn;
-    for (uint32_t i = 0u; quads && i < quad_count && qn < SW_MAX_QUADS; i++) {
-        if ((quads[i].flags & UI_FLAG_OVERLAY) != 0u && sw_inst_clip_ok(quads[i].flags, fb_cn)) g->quads[qn++] = quads[i];
-    }
-    uint32_t ov_q = qn - base_q;
+    uint32_t bm[UI_BAND_MASK_WORDS], om[UI_BAND_MASK_WORDS];
+    uint32_t bn = 0u, on = 0u, bmax = 0u, omax = 0u;
+#define SW_ADD_LAYER(field0, field1, first)                                          \
+    do {                                                                             \
+        base->field0 = (first); base->field1 = (first) + bn;                          \
+        ov->field0 = base->field1; ov->field1 = ov->field0 + on;                      \
+        ui_band_mask_or(base->mask, bm); ui_band_mask_or(ov->mask, om);               \
+        if (bmax > base->max_band) base->max_band = bmax;                            \
+        if (omax > ov->max_band) ov->max_band = omax;                                \
+    } while (0)
+    ui_partition_quads_banded(quads, quad_count, fb_cn, g->quads + qn, SW_MAX_QUADS - qn,
+                              &bn, &bmax, bm, &on, &omax, om);
+    SW_ADD_LAYER(q0, q1, qn);
+    if (qn > 0u) { base->q0 = 0u; ui_band_mask_set(base->mask, 0u); }
+    ui_partition_images_banded(images, image_count, fb_cn, g->imgs, SW_MAX_IMAGE_INSTS,
+                               &bn, &bmax, bm, &on, &omax, om);
+    SW_ADD_LAYER(i0, i1, 0u);
+    ui_partition_tris_banded(tris, tri_count, fb_cn, g->tris, SW_MAX_TRIS,
+                             &bn, &bmax, bm, &on, &omax, om);
+    SW_ADD_LAYER(t0, t1, 0u);
+    ui_partition_strokes_banded(strokes, stroke_count, fb_cn, g->strokes, SW_MAX_STROKES,
+                                &bn, &bmax, bm, &on, &omax, om);
+    SW_ADD_LAYER(s0, s1, 0u);
+#undef SW_ADD_LAYER
 
-    // 2. Partition images (base then overlay).
-    uint32_t in_n = 0u;
-    for (uint32_t i = 0u; images && i < image_count && in_n < SW_MAX_IMAGE_INSTS; i++) {
-        if ((images[i].flags & UI_FLAG_OVERLAY) == 0u && sw_inst_clip_ok(images[i].flags, fb_cn)) g->imgs[in_n++] = images[i];
+    // 2. Find the bands text runs use, then shape them with DirectWrite, appending their clips.
+    uint32_t base_r[UI_BAND_MASK_WORDS] = { 0 }, ov_r[UI_BAND_MASK_WORDS] = { 0 };
+    for (uint32_t i = 0u; runs && text_bytes && i < run_count; i++) {
+        const TextRun *tr = &runs[i];
+        if (tr->size_milli == 0u || tr->byte_len == 0u || tr->rgba[3] == 0u) continue;
+        uint32_t rb = ui_run_band(tr);
+        SwLayer *l = (tr->align & UI_RUN_OVERLAY) != 0u ? ov : base;
+        ui_band_mask_set(l == ov ? ov_r : base_r, rb);
+        if (rb > l->max_band) l->max_band = rb;
     }
-    uint32_t base_i = in_n;
-    for (uint32_t i = 0u; images && i < image_count && in_n < SW_MAX_IMAGE_INSTS; i++) {
-        if ((images[i].flags & UI_FLAG_OVERLAY) != 0u && sw_inst_clip_ok(images[i].flags, fb_cn)) g->imgs[in_n++] = images[i];
-    }
-    uint32_t ov_i = in_n - base_i;
+    ui_band_mask_or(base->mask, base_r);
+    ui_band_mask_or(ov->mask, ov_r);
 
-    // 3. Partition triangles (base then overlay).
-    uint32_t tn = 0u;
-    for (uint32_t i = 0u; tris && i < tri_count && tn < SW_MAX_TRIS; i++) {
-        if ((tris[i].meta[1] & UI_FLAG_OVERLAY) == 0u && sw_slot_clip_ok(tris[i].meta[0], fb_cn)) g->tris[tn++] = tris[i];
-    }
-    uint32_t base_t = tn;
-    for (uint32_t i = 0u; tris && i < tri_count && tn < SW_MAX_TRIS; i++) {
-        if ((tris[i].meta[1] & UI_FLAG_OVERLAY) != 0u && sw_slot_clip_ok(tris[i].meta[0], fb_cn)) g->tris[tn++] = tris[i];
-    }
-    uint32_t ov_t = tn - base_t;
-
-    // 4. Partition strokes (base then overlay).
-    uint32_t sn = 0u;
-    for (uint32_t i = 0u; strokes && i < stroke_count && sn < SW_MAX_STROKES; i++) {
-        if ((strokes[i].meta[2] & UI_FLAG_OVERLAY) == 0u && sw_slot_clip_ok(strokes[i].meta[0], fb_cn)) g->strokes[sn++] = strokes[i];
-    }
-    uint32_t base_s = sn;
-    for (uint32_t i = 0u; strokes && i < stroke_count && sn < SW_MAX_STROKES; i++) {
-        if ((strokes[i].meta[2] & UI_FLAG_OVERLAY) != 0u && sw_slot_clip_ok(strokes[i].meta[0], fb_cn)) g->strokes[sn++] = strokes[i];
-    }
-    uint32_t ov_s = sn - base_s;
-
-    // 5. Shape DirectWrite text runs into base + overlay glyphs and append their clips.
     uint32_t cn = fb_cn;
-    uint32_t base_g = ui_text_shape(g->text, runs, run_count, text_bytes, text_len, false, g->glyphs, 0u, SW_MAX_GLYPHS, g->clips, &cn, SW_MAX_CLIPS, fb_cn);
-    uint32_t ov_g = ui_text_shape(g->text, runs, run_count, text_bytes, text_len, true, g->glyphs, base_g, SW_MAX_GLYPHS, g->clips, &cn, SW_MAX_CLIPS, fb_cn);
+    uint32_t gn = 0u;
+    const TextRun *caller = runs ? runs + ic_prefix : NULL;
+    gn += sw_shape_layer(g, caller, run_count - ic_prefix, text_bytes, text_len, false, base, base_r,
+                         gn, &cn, fb_cn, base->text, &base->text_n);
+    gn += sw_shape_layer(g, caller, run_count - ic_prefix, text_bytes, text_len, true, ov, ov_r,
+                         gn, &cn, fb_cn, ov->text, &ov->text_n);
+    if (ic_prefix > 0u && runs) {
+        gn += sw_shape_layer(g, runs, ic_prefix, text_bytes, text_len, false, base, base_r,
+                             gn, &cn, fb_cn, base->icons, &base->icon_n);
+        gn += sw_shape_layer(g, runs, ic_prefix, text_bytes, text_len, true, ov, ov_r,
+                             gn, &cn, fb_cn, ov->icons, &ov->icon_n);
+    }
     (void)ui_text_take_dirty(g->text, &(uint32_t){0}, &(uint32_t){0});
-    const uint8_t *atlas = ui_text_atlas(g->text);
+    fr.cn = cn;
+    fr.atlas = ui_text_atlas(g->text);
 
-    // 6. Clear: opaque dark backing when headless/offscreen, transparent for live Mica HWND.
+    // 3. Clear: opaque dark backing when headless/offscreen, transparent for live Mica HWND.
     bool use_offscreen = g->headless || ((flags & UI_PRESENT_OFFSCREEN) != 0u);
     uint32_t clear_px = (g->headless || use_offscreen) ? 0xFF161618u : 0x00000000u;
     size_t total_px = (size_t)g->px_w * (size_t)g->px_h;
@@ -3086,10 +3005,7 @@ uint64_t ui_gpu_render(
         uint32_t *bp = g->bits;
         for (size_t i = 0; i < total_px; i++) bp[i] = clear_px;
     }
-    if (prof_first) { uint64_t tnw = sw_now_us(); p_clear = tnw - tp; tp = tnw; }
-
-    SwFrame fr = { base_q, ov_q, base_t, ov_t, base_i, ov_i, base_s, ov_s, base_g, ov_g, cn, atlas };
-    if (!prof_first) {
+    {
         size_t totpx = total_px;
         uint32_t nthreads = 1u;
         if (totpx >= 300000u) {
@@ -3109,8 +3025,7 @@ uint64_t ui_gpu_render(
             uint32_t active = ws ? g->sw_pool_n : 0u;
             if (active > nthreads - 1u) active = nthreads - 1u;
             if (active > 0u) {
-                uint32_t total_g = base_g + ov_g;
-                if (total_g > 0u) sw_glyph_prewarm(g, total_g);
+                if (gn > 0u) sw_glyph_prewarm(g, gn);
                 size_t per = (size_t)g->px_w * (sizeof(int32_t) * 2u + sizeof(float));
                 size_t need = per * (size_t)(active + 1u);
                 if (g->band_scratch_cap < need) {
@@ -3154,32 +3069,6 @@ uint64_t ui_gpu_render(
             g->band_y1 = g->px_h - 1u;
             sw_draw_layers(g, &fr);
         }
-    } else {
-    g->band_y0 = 0u;
-    g->band_y1 = g->px_h - 1u;
-    // 7. Base layer: quads -> tris -> images -> strokes -> glyphs.
-    sw_draw_quads(g, 0u, base_q, cn);
-    if (prof_first) { uint64_t tnw = sw_now_us(); p_quads += tnw - tp; tp = tnw; }
-    sw_draw_tris(g, 0u, base_t, cn);
-    if (prof_first) { uint64_t tnw = sw_now_us(); p_tris += tnw - tp; tp = tnw; }
-    sw_draw_images(g, 0u, base_i, cn);
-    if (prof_first) { uint64_t tnw = sw_now_us(); p_images += tnw - tp; tp = tnw; }
-    sw_draw_strokes(g, 0u, base_s, cn);
-    if (prof_first) { uint64_t tnw = sw_now_us(); p_strokes += tnw - tp; tp = tnw; }
-    sw_draw_glyphs(g, 0u, base_g, atlas, cn);
-    if (prof_first) { uint64_t tnw = sw_now_us(); p_text += tnw - tp; tp = tnw; }
-
-    // 8. Modal overlay layer: quads -> tris -> images -> strokes -> glyphs.
-    sw_draw_quads(g, base_q, ov_q, cn);
-    if (prof_first) { uint64_t tnw = sw_now_us(); p_quads += tnw - tp; tp = tnw; }
-    sw_draw_tris(g, base_t, ov_t, cn);
-    if (prof_first) { uint64_t tnw = sw_now_us(); p_tris += tnw - tp; tp = tnw; }
-    sw_draw_images(g, base_i, ov_i, cn);
-    if (prof_first) { uint64_t tnw = sw_now_us(); p_images += tnw - tp; tp = tnw; }
-    sw_draw_strokes(g, base_s, ov_s, cn);
-    if (prof_first) { uint64_t tnw = sw_now_us(); p_strokes += tnw - tp; tp = tnw; }
-    sw_draw_glyphs(g, base_g, ov_g, atlas, cn);
-    if (prof_first) { uint64_t tnw = sw_now_us(); p_text += tnw - tp; tp = tnw; }
     }
 
     // 9. Present to HWND via GDI BitBlt.
@@ -3191,20 +3080,9 @@ uint64_t ui_gpu_render(
             ReleaseDC(hwnd, hdc);
         }
     }
-    if (prof_first) { uint64_t tnw = sw_now_us(); p_present = tnw - tp; }
 
     uint64_t t1 = sw_now_us();
     g->frame_ix++;
-    if (prof_first) {
-        g->first_frame_logged = true;
-        uint64_t total = t1 >= t0 ? (t1 - t0) : 0u;
-        fprintf(stderr,
-            "[profile] sw first frame: clear=%llu quads=%llu tris=%llu images=%llu strokes=%llu text=%llu present=%llu total=%llu us (q=%u t=%u i=%u s=%u g=%u)\n",
-            (unsigned long long)p_clear, (unsigned long long)p_quads, (unsigned long long)p_tris,
-            (unsigned long long)p_images, (unsigned long long)p_strokes, (unsigned long long)p_text,
-            (unsigned long long)p_present, (unsigned long long)total,
-            qn, tn, in_n, sn, base_g + ov_g);
-    }
     return t1 >= t0 ? (t1 - t0) : 0uLL;
 }
 
@@ -3301,6 +3179,7 @@ bool ui_gpu_clear_external_texture(UiGpu *g, uint32_t slot) {
 }
 
 UiText *ui_gpu_text(UiGpu *g) { return g ? g->text : NULL; }
+void ui_gpu_set_icon_run_prefix(UiGpu *g, uint32_t count) { if (g) g->icon_run_prefix = count; }
 
 uint64_t ui_gpu_read_pixels(UiGpu *g, uint8_t *dst, uint64_t dst_cap) {
     if (!g || g->px_w == 0u || g->px_h == 0u) return 0uLL;
