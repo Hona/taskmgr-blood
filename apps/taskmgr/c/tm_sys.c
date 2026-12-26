@@ -1609,8 +1609,9 @@ static atomic_bool g_freeze_flag = false;
 static atomic_bool g_paused_tab_refresh = false;
 static atomic_bool g_unfreeze_refresh = false;
 
-// Caller holds g_snap_lock shared. A thread that pinned via tm_snap_begin() reads its pinned
-// immutable snapshot; otherwise it reads the current published snapshot.
+// tm_snap_begin holds a reference to immutable data until the next pin. Pinned
+// scalar getters therefore need no lock. Unpinned lookups and actions protect
+// the current publication with g_snap_lock.
 static const TmSnap *snap_read_locked(void) {
     return tls_snap ? tls_snap : atomic_load(&g_ui_ptr);
 }
@@ -1908,15 +1909,16 @@ static int64_t get_i64_locked(const TmSnap *s, uint32_t cat, uint32_t a, uint32_
 
 int64_t tm_get_i64_sys(uint32_t cat, uint32_t a, uint32_t b) {
     if (tm_mock_active()) return tm_mock_get_i64(cat, a, b);
+    if (tls_snap) return get_i64_locked(tls_snap, cat, a, b);
     AcquireSRWLockShared(&g_snap_lock);
-    const TmSnap *s = snap_read_locked();
+    const TmSnap *s = atomic_load(&g_ui_ptr);
     int64_t r = s ? get_i64_locked(s, cat, a, b)
                   : ((cat == TM_I_DETAIL_ROW_IDX || cat == TM_I_SVC_ROW_IDX_PID) ? -1 : 0);
     ReleaseSRWLockShared(&g_snap_lock);
     return r;
 }
 
-static double get_f64_locked(const TmSnap *s, uint32_t cat, uint32_t a, uint32_t b) {
+static double get_f64_locked(const TmSnap *s, uint32_t cat, uint32_t a) {
     switch (cat) {
         case TM_F_CPU_TOTAL: return s->cpu_total;
         case TM_F_CPU_KERNEL: return s->cpu_kernel;
@@ -1956,9 +1958,10 @@ static double get_f64_locked(const TmSnap *s, uint32_t cat, uint32_t a, uint32_t
 
 double tm_get_f64(uint32_t cat, uint32_t a, uint32_t b) {
     if (tm_mock_active()) return tm_mock_get_f64(cat, a, b);
+    if (tls_snap) return get_f64_locked(tls_snap, cat, a);
     AcquireSRWLockShared(&g_snap_lock);
-    const TmSnap *s = snap_read_locked();
-    double r = s ? get_f64_locked(s, cat, a, b) : 0.0;
+    const TmSnap *s = atomic_load(&g_ui_ptr);
+    double r = s ? get_f64_locked(s, cat, a) : 0.0;
     ReleaseSRWLockShared(&g_snap_lock);
     return r;
 }
@@ -2588,8 +2591,9 @@ uint64_t tm_get_str(uint32_t cat, uint32_t a, uint32_t b, uint8_t *out, uint64_t
     int mem_values = atomic_load_explicit(&g_mem_values, memory_order_relaxed);
     int disk_values = atomic_load_explicit(&g_disk_values, memory_order_relaxed);
     int net_values = atomic_load_explicit(&g_net_values, memory_order_relaxed);
+    if (tls_snap) return get_str_locked(tls_snap, cat, a, b, out, cap, show_values, show_full_user, mem_values, disk_values, net_values);
     AcquireSRWLockShared(&g_snap_lock);
-    const TmSnap *s = snap_read_locked();
+    const TmSnap *s = atomic_load(&g_ui_ptr);
     uint64_t r = s ? get_str_locked(s, cat, a, b, out, cap, show_values, show_full_user, mem_values, disk_values, net_values) : 0;
     ReleaseSRWLockShared(&g_snap_lock);
     return r;
@@ -2686,8 +2690,9 @@ static uint64_t get_f32s_locked(const TmSnap *s, uint32_t cat, uint32_t a, uint3
 uint64_t tm_get_f32s(uint32_t cat, uint32_t a, uint32_t b, float *out, uint64_t cap) {
     if (tm_mock_active()) return tm_mock_get_f32s(cat, a, b, out, cap);
     if (!out) return 0;
+    if (tls_snap) return get_f32s_locked(tls_snap, cat, a, b, out, cap);
     AcquireSRWLockShared(&g_snap_lock);
-    const TmSnap *s = snap_read_locked();
+    const TmSnap *s = atomic_load(&g_ui_ptr);
     uint64_t r = s ? get_f32s_locked(s, cat, a, b, out, cap) : 0;
     ReleaseSRWLockShared(&g_snap_lock);
     return r;
@@ -2717,6 +2722,12 @@ uint64_t tm_snap_begin(void) {
 // Option / string setters and view actions
 // ============================================================================
 
+static bool set_option(int32_t *dst, int32_t value) {
+    if (*dst == value) return false;
+    *dst = value;
+    return true;
+}
+
 void tm_set_opt_sys(uint32_t key, int64_t val) {
     if (tm_mock_active()) { tm_mock_set_opt(key, val); return; }
     bool view_dirty = false;
@@ -2725,27 +2736,28 @@ void tm_set_opt_sys(uint32_t key, int64_t val) {
     bool paused_now = false;
     bool unfreeze = false;
     AcquireSRWLockExclusive(&g_lock);
+    // sync_opts resends the complete settings block. Normalize at the setter
+    // and publish only when the effective value changes.
     switch (key) {
-        case TM_OPT_PROC_SORT_COL: g_opt.proc_sort_col = (int32_t)val; view_dirty = true; break;
-        case TM_OPT_PROC_SORT_ASC: g_opt.proc_sort_asc = val ? 1 : 0; view_dirty = true; break;
-        case TM_OPT_GROUP_BY_TYPE: g_opt.group_by_type = val ? 1 : 0; view_dirty = true; break;
+        case TM_OPT_PROC_SORT_COL: view_dirty = set_option(&g_opt.proc_sort_col, (int32_t)val); break;
+        case TM_OPT_PROC_SORT_ASC: view_dirty = set_option(&g_opt.proc_sort_asc, (val != 0)); break;
+        case TM_OPT_GROUP_BY_TYPE: view_dirty = set_option(&g_opt.group_by_type, (val != 0)); break;
         case TM_OPT_UPDATE_SPEED_MS:
             if (val < 0) val = 0;
             if (val > 60000) val = 60000;
-            g_opt.update_speed_ms = (int32_t)val;
-            wake = true;
+            wake = set_option(&g_opt.update_speed_ms, (int32_t)val);
             break;
         case TM_OPT_ALWAYS_ON_TOP: g_opt.always_on_top = val ? 1 : 0; break;
-        case TM_OPT_DETAIL_SORT_COL: g_opt.detail_sort_col = (int32_t)val; view_dirty = true; break;
-        case TM_OPT_DETAIL_SORT_ASC: g_opt.detail_sort_asc = val ? 1 : 0; view_dirty = true; break;
-        case TM_OPT_SVC_SORT_COL: g_opt.svc_sort_col = (int32_t)val; view_dirty = true; break;
-        case TM_OPT_SVC_SORT_ASC: g_opt.svc_sort_asc = val ? 1 : 0; view_dirty = true; break;
-        case TM_OPT_STARTUP_SORT_COL: g_opt.startup_sort_col = (int32_t)val; view_dirty = true; break;
-        case TM_OPT_STARTUP_SORT_ASC: g_opt.startup_sort_asc = val ? 1 : 0; view_dirty = true; break;
-        case TM_OPT_USER_SORT_COL: g_opt.user_sort_col = (int32_t)val; view_dirty = true; break;
-        case TM_OPT_USER_SORT_ASC: g_opt.user_sort_asc = val ? 1 : 0; view_dirty = true; break;
-        case TM_OPT_HIST_SORT_COL: g_opt.hist_sort_col = (int32_t)val; view_dirty = true; break;
-        case TM_OPT_HIST_SORT_ASC: g_opt.hist_sort_asc = val ? 1 : 0; view_dirty = true; break;
+        case TM_OPT_DETAIL_SORT_COL: view_dirty = set_option(&g_opt.detail_sort_col, (int32_t)val); break;
+        case TM_OPT_DETAIL_SORT_ASC: view_dirty = set_option(&g_opt.detail_sort_asc, (val != 0)); break;
+        case TM_OPT_SVC_SORT_COL: view_dirty = set_option(&g_opt.svc_sort_col, (int32_t)val); break;
+        case TM_OPT_SVC_SORT_ASC: view_dirty = set_option(&g_opt.svc_sort_asc, (val != 0)); break;
+        case TM_OPT_STARTUP_SORT_COL: view_dirty = set_option(&g_opt.startup_sort_col, (int32_t)val); break;
+        case TM_OPT_STARTUP_SORT_ASC: view_dirty = set_option(&g_opt.startup_sort_asc, (val != 0)); break;
+        case TM_OPT_USER_SORT_COL: view_dirty = set_option(&g_opt.user_sort_col, (int32_t)val); break;
+        case TM_OPT_USER_SORT_ASC: view_dirty = set_option(&g_opt.user_sort_asc, (val != 0)); break;
+        case TM_OPT_HIST_SORT_COL: view_dirty = set_option(&g_opt.hist_sort_col, (int32_t)val); break;
+        case TM_OPT_HIST_SORT_ASC: view_dirty = set_option(&g_opt.hist_sort_asc, (val != 0)); break;
         case TM_OPT_ACTIVE_TAB:
             if (g_opt.active_tab != (int32_t)val) {
                 g_opt.active_tab = (int32_t)val;
@@ -2757,11 +2769,11 @@ void tm_set_opt_sys(uint32_t key, int64_t val) {
         case TM_OPT_SEARCH_X: g_opt.search_x = (int32_t)val; break;
         case TM_OPT_SEARCH_W: g_opt.search_w = (int32_t)val; break;
         case TM_OPT_SHOW_FULL_USER:
-            g_opt.show_full_user = val ? 1 : 0;
+            if (!set_option(&g_opt.show_full_user, val != 0)) break;
             atomic_store_explicit(&g_show_full_user, g_opt.show_full_user, memory_order_relaxed);
             view_dirty = true;
             break;
-        case TM_OPT_SHOW_ALL_HIST: g_opt.show_all_hist = val ? 1 : 0; view_dirty = true; break;
+        case TM_OPT_SHOW_ALL_HIST: view_dirty = set_option(&g_opt.show_all_hist, (val != 0)); break;
         case TM_OPT_MINIMIZE_ON_USE: g_opt.minimize_on_use = val ? 1 : 0; break;
         case TM_OPT_HIDE_MINIMIZED: g_opt.hide_minimized = val ? 1 : 0; break;
         case TM_OPT_SHOW_KERNEL_TIMES: g_opt.show_kernel_times = val ? 1 : 0; break;
@@ -2780,13 +2792,14 @@ void tm_set_opt_sys(uint32_t key, int64_t val) {
             break; // persisted UI-only state: accepted as a no-op
         case TM_OPT_PROC_SHOW_VALUES:
             // Legacy Memory alias: 0 = values, 1 = percents.
-            g_opt.show_values = val ? 1 : 0;
+            if (!set_option(&g_opt.show_values, val != 0)) break;
             g_opt.mem_values = (g_opt.show_values == 0);
             atomic_store_explicit(&g_show_values, g_opt.show_values, memory_order_relaxed);
             atomic_store_explicit(&g_mem_values, g_opt.mem_values ? 1 : 0, memory_order_relaxed);
             view_dirty = true;
             break;
         case TM_OPT_MEM_VALUES:
+            if (g_opt.mem_values == (val != 0)) break;
             g_opt.mem_values = val != 0;
             g_opt.show_values = g_opt.mem_values ? 0 : 1;
             atomic_store_explicit(&g_show_values, g_opt.show_values, memory_order_relaxed);
@@ -2794,16 +2807,19 @@ void tm_set_opt_sys(uint32_t key, int64_t val) {
             view_dirty = true;
             break;
         case TM_OPT_DISK_VALUES:
+            if (g_opt.disk_values == (val != 0)) break;
             g_opt.disk_values = val != 0;
             atomic_store_explicit(&g_disk_values, g_opt.disk_values ? 1 : 0, memory_order_relaxed);
             view_dirty = true;
             break;
         case TM_OPT_NET_VALUES:
+            if (g_opt.net_values == (val != 0)) break;
             g_opt.net_values = val != 0;
             atomic_store_explicit(&g_net_values, g_opt.net_values ? 1 : 0, memory_order_relaxed);
             view_dirty = true;
             break;
         case TM_OPT_SVC_HIGHLIGHT_PID:
+            if (g_opt.svc_highlight_pid == (uint32_t)val) break;
             g_opt.svc_highlight_pid = (uint32_t)val;
             view_dirty = true;
             break;
@@ -2848,15 +2864,13 @@ void tm_set_str(uint32_t key, const uint8_t *s, uint64_t len) {
     }
     if (key != TM_STR_SEARCH) return;
     AcquireSRWLockExclusive(&g_lock);
-    size_t n = 0;
-    if (s && len) {
-        if (len > sizeof(g_opt.search) - 1) len = sizeof(g_opt.search) - 1;
-        for (; n < len; n++) {
-            uint8_t c = s[n];
-            if (c == 0) break;
-            g_opt.search[n] = (char)c;
-        }
+    if (len >= sizeof(g_opt.search)) len = sizeof(g_opt.search) - 1;
+    size_t n = s ? strnlen((const char *)s, (size_t)len) : 0;
+    if (strlen(g_opt.search) == n && (!n || memcmp(g_opt.search, s, n) == 0)) {
+        ReleaseSRWLockExclusive(&g_lock);
+        return;
     }
+    if (n) memcpy(g_opt.search, s, n);
     g_opt.search[n] = 0;
     atomic_fetch_add(&g_opt_ver, 1);
     bool published = publish_rebuilt_view_locked(&g_opt);

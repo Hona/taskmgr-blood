@@ -2696,7 +2696,7 @@ void tm_set_opt(uint32_t key, int64_t val) {
             int old = atomic_exchange(&g_always_on_top, on);
             if (old != on) changed = true;
             HWND hwnd = tm_win_hwnd();
-            if (hwnd) {
+            if (hwnd && ((GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) != on) {
                 SetWindowPos(hwnd, on ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
                              SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             }
