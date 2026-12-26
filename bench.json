@@ -1,68 +1,43 @@
 {
+  "measured_utc": "2026-12-26T11:12:02Z",
+  "exe_sha256": "2fa0807d9df14c0d16b0709639f5c9acdd3000c4794ff46ecd1a75aff5100136",
   "hardware": {
-    "gpu": "Intel Iris Xe + RTX 3080 Ti Laptop",
-    "ram_gb": 31.7,
-    "cpu": "12th Gen Intel(R) Core(TM) i7-12800H",
-    "os": "Windows 11 Pro 25H2 (26200)",
-    "os_build": "26200"
+    "cpu": "13th Gen Intel(R) Core(TM) i5-13420H",
+    "ram_gb": 15.6,
+    "os": "Microsoft Windows 11 Home Single Language",
+    "os_build": "26300",
+    "gpu": "Intel(R) UHD Graphics + NVIDIA GeForce RTX 4050 Laptop GPU"
   },
+  "method": "Blood GUI with live counters; visible window and command-bar contrast. Last run: 3 s settling, 6 s CPU delta, memory in MiB.",
   "launch": {
     "ours": {
-      "hwnd_median_ms": 63.5,
       "hwnd_runs_ms": [
-        71.7145,
-        78.77080000000001,
-        58.654300000000006,
-        63.473000000000006,
-        60.4373
+        157.94,
+        202.95,
+        197.49,
+        176.08,
+        143.5
       ],
-      "painted_median_ms": 119,
       "painted_runs_ms": [
-        127.40530000000001,
-        132.38580000000002,
-        118.9659,
-        115.29310000000001,
-        103.2367
-      ]
-    },
-    "stock": {
-      "hwnd_median_ms": 630.3,
-      "hwnd_runs_ms": [
-        644.2606000000001,
-        619.8755,
-        661.6873,
-        613.759,
-        630.2802
+        210.65,
+        252.8,
+        236.14,
+        204.84,
+        181.01
       ],
-      "painted_median_ms": 808.3,
-      "painted_runs_ms": [
-        808.2725,
-        818.3337,
-        835.7652,
-        777.6560000000001,
-        798.4088
-      ]
+      "hwnd_median_ms": 176.08,
+      "painted_median_ms": 210.65
     }
   },
   "steady": {
     "ours": {
-      "exe_bytes": 1732096,
-      "ws_mb": 79.33,
-      "commit_mb": 80.57,
-      "threads": 15,
-      "handles": 523,
-      "priv_ws_mb": 36.35,
-      "cpu_ms_per_s": 18.73
-    },
-    "stock": {
-      "exe_bytes": 6134616,
-      "ws_mb": 184.46,
-      "commit_mb": 110.26,
-      "threads": 34,
-      "handles": 1112,
-      "priv_ws_mb": 89.52,
-      "cpu_ms_per_s": 68.75
+      "cpu_ms_per_s": 10.41,
+      "ws_mb": 71.51,
+      "priv_ws_mb": 24.46,
+      "commit_mb": 92.09,
+      "threads": 16,
+      "handles": 564,
+      "exe_bytes": 2329600
     }
-  },
-  "stock_ui_stack_bytes": 31814720
+  }
 }

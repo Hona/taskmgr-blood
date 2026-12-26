@@ -1,158 +1,161 @@
-param([string]$Exe = "C:\blood-work\taskmgr-blood\taskmgr-gui.exe", [int]$Runs = 5)
-$ErrorActionPreference = 'Continue'
-$cfgPath = "$env:LOCALAPPDATA\Microsoft\Windows\TaskManager\settings.json"
-$bakPath = "C:\tmp\tm-blade-golden\settings.bak.json"
-$defPath = "C:\tmp\tm-blade-ref\settings.default.json"
-$utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+param(
+    [string]$Exe = "$PSScriptRoot\taskmgr-gui.exe",
+    [ValidateRange(1, 25)][int]$Runs = 5,
+    [string]$Output = "$PSScriptRoot\build\bench.json"
+)
+$ErrorActionPreference = 'Stop'
+$Output = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Output)
+$Exe = (Resolve-Path -LiteralPath $Exe).Path
+if ([IO.Path]::GetFileName($Exe) -ne 'taskmgr-gui.exe') { throw 'Use taskmgr-gui.exe from sync_and_build.ps1 -PatchGui.' }
+if (![Environment]::UserInteractive) { throw 'Run this on an unlocked Windows desktop.' }
+if (Get-Process -Name taskmgr-gui -ErrorAction SilentlyContinue) { throw 'Close existing Blood Task Manager windows first.' }
 
-Add-Type -AssemblyName System.Drawing
-Add-Type -ReferencedAssemblies System.Drawing @"
-using System; using System.Drawing; using System.Drawing.Imaging; using System.Runtime.InteropServices; using System.Text;
-public class CB {
-  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr v);
-  public delegate bool EP(IntPtr h, IntPtr l);
-  [DllImport("user32.dll")] public static extern bool EnumWindows(EP p, IntPtr l);
-  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassNameW(IntPtr h, StringBuilder sb, int n);
-  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
-  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
-  [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int a, out RC r, int s);
-  [StructLayout(LayoutKind.Sequential)] public struct RC { public int L,T,R,B; }
-  public static IntPtr FindCls(string cls, uint pid) {
-    IntPtr r = IntPtr.Zero;
-    EnumWindows((h,l)=>{
-      if (!IsWindowVisible(h)) return true;
-      var sb = new StringBuilder(64); GetClassNameW(h, sb, 64);
-      if (sb.ToString() == cls) {
-        if (pid != 0) { uint p2=0; GetWindowThreadProcessId(h, out p2); if (p2 != pid) return true; }
-        r = h; return false;
-      }
-      return true;
-    }, IntPtr.Zero);
-    return r;
-  }
-  public static bool IsPainted(IntPtr h) {
-    RC rc;
-    if (DwmGetWindowAttribute(h, 9, out rc, 16) != 0) return false;
-    int w = rc.R - rc.L, hh = rc.B - rc.T;
-    if (w < 600 || hh < 400) return false;
-    using (var b = new Bitmap(600, 160, PixelFormat.Format24bppRgb))
-    using (var g = Graphics.FromImage(b)) {
-      g.CopyFromScreen(rc.L, rc.T, 0, 0, b.Size);
-      Color tb = b.GetPixel(200, 20);
-      Color cb = b.GetPixel(520, 100);
-      if (tb.R > 80 || cb.R < 18 || cb.R > 32 || cb.G < 18 || cb.G > 32 || cb.B < 18 || cb.B > 32) return false;
-      int bright = 0;
-      for (int y=95; y<135; y++) for (int x=60; x<540; x++) if (b.GetPixel(x,y).R > 120) bright++;
-      return bright >= 30;
+if (!('TaskmgrFrameProbe' -as [type])) {
+Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @'
+using System;
+using System.Drawing;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class TaskmgrFrameProbe {
+    delegate bool EnumProc(IntPtr window, IntPtr arg);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc callback, IntPtr arg);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] static extern int GetWindowThreadProcessId(IntPtr h, out int pid);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder name, int max);
+    [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr h, ref Point p);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point p);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint flag);
+    [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr h);
+    [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr value);
+    public static IntPtr Find(int pid, string cls) {
+        IntPtr target = IntPtr.Zero;
+        EnumWindows(delegate(IntPtr h, IntPtr ignored) {
+            int owner;
+            GetWindowThreadProcessId(h, out owner);
+            if (owner != pid || !IsWindowVisible(h)) return true;
+            var name = new StringBuilder(80);
+            GetClassName(h, name, name.Capacity);
+            if (name.ToString() != cls) return true;
+            target = h;
+            return false;
+        }, IntPtr.Zero);
+        return target;
     }
-  }
+    // Probe only the command bar, above the rows. A blank initial surface,
+    // the desktop behind it, and a timed-out launch are not a first paint.
+    public static bool Painted(IntPtr h) {
+        double scale = GetDpiForWindow(h) / 96.0;
+        if (scale <= 0) return false;
+        Point p = new Point((int)(8*scale), (int)(57*scale));
+        if (!ClientToScreen(h, ref p)) return false;
+        int w = (int)(420*scale), height = (int)(35*scale);
+        for (int x = 0; x < w; x += w/4)
+            if (GetAncestor(WindowFromPoint(new Point(p.X + x, p.Y + height/2)), 2) != h) return false;
+        using (var b = new Bitmap(w, height)) {
+            using (var g = Graphics.FromImage(b)) g.CopyFromScreen(p, Point.Empty, b.Size);
+            int dark = 0, light = 0;
+            for (int y = 0; y < height; y += 2) for (int x = 0; x < w; x += 2) {
+                Color c = b.GetPixel(x, y);
+                if (c.R < 90 && c.G < 90 && c.B < 90) dark++;
+                if (c.R > 160 && c.G > 160 && c.B > 160) light++;
+                if (dark >= 24 && light >= 24) return true;
+            }
+        }
+        return false;
+    }
 }
-"@
-[CB]::SetProcessDpiAwarenessContext([IntPtr](-4)) | Out-Null
-function Rnd($v, $d){ try { if ($null -eq $v) { return 0 } return [double]([System.Math]::Round([double]$v, [int]$d)) } catch { return 0 } }
-function Median($a){ $s=$a|Sort-Object; $n=$s.Count; if($n%2-eq 1){$s[[int]($n/2)]}else{($s[$n/2-1]+$s[$n/2])/2.0} }
-function KillStock {
-  for ($i=0; $i -lt 50; $i++) {
-    $ps = @(Get-Process -Name Taskmgr -ErrorAction SilentlyContinue)
-    if ($ps.Count -eq 0 -and [CB]::FindCls("TaskManagerWindow", 0) -eq [IntPtr]::Zero) { return $true }
-    foreach ($x in $ps) { try { Stop-Process -Id $x.Id -Force -ErrorAction SilentlyContinue } catch {}; & pwsh -NoProfile -c "Stop-Process -Id $($x.Id) -Force -ErrorAction SilentlyContinue" 2>$null }
-    Start-Sleep -Milliseconds 200
-  }
-  return $false
+'@
 }
 
+function Median([double[]]$Values) {
+    [array]::Sort($Values)
+    $mid = $Values.Length -shr 1
+    if ($Values.Length % 2) { return $Values[$mid] }
+    ($Values[$mid-1] + $Values[$mid]) / 2
+}
+
+function Measure-Steady($Process, $Path) {
+    Start-Sleep -Seconds 3
+    $Process.Refresh()
+    $cpu = $Process.TotalProcessorTime
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    Start-Sleep -Seconds 6
+    $Process.Refresh()
+    $elapsed = $clock.Elapsed.TotalSeconds
+    $cpuMs = ($Process.TotalProcessorTime - $cpu).TotalMilliseconds
+    $mem = Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -Property WorkingSetPrivate,IDProcess -Filter "IDProcess=$($Process.Id)"
+    if ($mem.WorkingSetPrivate -le 0 -or $Process.HasExited) { throw 'Private working set unavailable or process exited.' }
+    [ordered]@{
+        cpu_ms_per_s = [math]::Round($cpuMs / $elapsed, 2)
+        ws_mb = [math]::Round($Process.WorkingSet64 / 1MB, 2)
+        priv_ws_mb = [math]::Round($mem.WorkingSetPrivate / 1MB, 2)
+        commit_mb = [math]::Round($Process.PrivateMemorySize64 / 1MB, 2)
+        threads = $Process.Threads.Count; handles = $Process.HandleCount
+        exe_bytes = (Get-Item -LiteralPath $Path).Length
+    }
+}
+
+# Use the process returned by Start, not a process name or an unrelated window.
+$start = [Diagnostics.ProcessStartInfo]::new($Exe)
+$start.UseShellExecute = $false
+foreach ($key in 'MOCK_JSON','MOCK_ICONS','SCALE','TAB','SUB','SIZE','POS','NAV','KEEP_CONSOLE','OPAQUE') {
+    $start.EnvironmentVariables.Remove("TASKMGR_$key")
+}
+$start.EnvironmentVariables['TASKMGR_ALLOW_MULTI'] = '1'
+$start.EnvironmentVariables['TASKMGR_NO_PERSIST'] = '1'
+$launch = [ordered]@{ hwnd_runs_ms = @(); painted_runs_ms = @() }
+$previous = [TaskmgrFrameProbe]::SetThreadDpiAwarenessContext([IntPtr](-4))
 try {
-  $j = [System.IO.File]::ReadAllText($defPath, $utf8NoBom) | ConvertFrom-Json
-  $j | Add-Member -NotePropertyName FullPosition -NotePropertyValue ([PSCustomObject]@{Left=100;Top=30;Right=1922;Bottom=1391}) -Force
-  $j | Add-Member -NotePropertyName IsNavigationMenuOpened -NotePropertyValue $true -Force
-  $j | Add-Member -NotePropertyName CurrentView -NotePropertyValue 0 -Force
-  $j | Add-Member -NotePropertyName DefaultStartPage -NotePropertyValue 0 -Force
-  [System.IO.File]::WriteAllText($cfgPath, ($j | ConvertTo-Json -Depth 12 -Compress), $utf8NoBom)
-
-  $bg = Start-Process pwsh -ArgumentList @("-NoProfile","-WindowStyle","Hidden","-File","C:\tmp\tm-blade-golden\bg.ps1") -PassThru
-  Start-Sleep -Milliseconds 1000
-  KillStock | Out-Null
-
-  $oH = @(); $oP = @(); $sH = @(); $stockPainted = @()
-  for ($i=1; $i -le $Runs; $i++) {
-    # Ours
-    Get-Process -Name taskmgr-gui -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-    Start-Sleep -Milliseconds 150
-    $env:TASKMGR_ALLOW_MULTI = "1"; $env:TASKMGR_NO_PERSIST = "1"; $env:TASKMGR_POS = "109,30"; $env:TASKMGR_SIZE = "1804x1352"; $env:TASKMGR_TAB = "0"; $env:TASKMGR_NAV = "1"
-    $sw = [System.Diagnostics.Stopwatch]::StartNew()
-    $p = Start-Process -FilePath $Exe -PassThru
-    $h = [IntPtr]::Zero
-    while ($h -eq [IntPtr]::Zero -and $sw.ElapsedMilliseconds -lt 5000) { $h = [CB]::FindCls("BloodUiWindowClass", [uint32]$p.Id); Start-Sleep -Milliseconds 1 }
-    $hm = $sw.Elapsed.TotalMilliseconds
-    while (-not [CB]::IsPainted($h) -and $sw.ElapsedMilliseconds -lt 6000) { Start-Sleep -Milliseconds 2 }
-    $pm = $sw.Elapsed.TotalMilliseconds
-    $oH += $hm; $oP += $pm
-    Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
-    Start-Sleep -Milliseconds 200
-
-    # Stock (ONLY measure if KillStock actually returned True!)
-    $clean = KillStock
-    $sw2 = [System.Diagnostics.Stopwatch]::StartNew()
-    Start-Process "C:\Windows\System32\Taskmgr.exe"
-    $hs = [IntPtr]::Zero
-    while ($hs -eq [IntPtr]::Zero -and $sw2.ElapsedMilliseconds -lt 8000) { $hs = [CB]::FindCls("TaskManagerWindow", 0); Start-Sleep -Milliseconds 1 }
-    $shm = $sw2.Elapsed.TotalMilliseconds
-    while (-not [CB]::IsPainted($hs) -and $sw2.ElapsedMilliseconds -lt 10000) { Start-Sleep -Milliseconds 3 }
-    $spm = $sw2.Elapsed.TotalMilliseconds
-    $spid = (Get-Process -Name Taskmgr -ErrorAction SilentlyContinue | Select-Object -First 1).Id
-    $sH += $shm; $stockPainted += $spm
-    Write-Output ("pair {0}: ours hwnd={1,5:F1}ms painted={2,5:F1}ms | stock(pid={3},clean={4}) hwnd={5,5:F1}ms painted={6,5:F1}ms" -f $i, $hm, $pm, $spid, $clean, $shm, $spm)
-    # Wait 1.8s so Taskmgr finishes startup before Stop-Process!
-    Start-Sleep -Milliseconds 1800
-    KillStock | Out-Null
-  }
-
-  # Steady-state (10s quiet) — OURS
-  $p = Start-Process -FilePath $Exe -PassThru
-  Start-Sleep -Milliseconds 6000; $p.Refresh()
-  $c0 = $p.TotalProcessorTime.TotalMilliseconds; $tsw = [System.Diagnostics.Stopwatch]::StartNew()
-  Start-Sleep -Milliseconds 10000; $tsw.Stop(); $p.Refresh()
-  $c1 = $p.TotalProcessorTime.TotalMilliseconds
-  $oCpu = ($c1 - $c0) / $tsw.Elapsed.TotalSeconds
-  $oWs = $p.WorkingSet64 / 1MB; $oCom = $p.PrivateMemorySize64 / 1MB; $oThr = $p.Threads.Count; $oHnd = $p.HandleCount
-  $opObj = Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -Filter "IDProcess=$($p.Id)" -ErrorAction SilentlyContinue; $oPriv = if ($opObj) { [double]$opObj.WorkingSetPrivate / 1MB } else { 0.0 }
-  Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
-  Start-Sleep -Milliseconds 300
-
-  # Steady-state (10s quiet) — STOCK
-  KillStock | Out-Null
-  Start-Process "C:\Windows\System32\Taskmgr.exe"
-  Start-Sleep -Milliseconds 6000
-  $sProc = Get-Process -Name Taskmgr -ErrorAction SilentlyContinue | Select-Object -First 1
-  $sc0 = $sProc.TotalProcessorTime.TotalMilliseconds; $tsw2 = [System.Diagnostics.Stopwatch]::StartNew()
-  Start-Sleep -Milliseconds 10000; $tsw2.Stop(); $sProc.Refresh()
-  $sc1 = $sProc.TotalProcessorTime.TotalMilliseconds
-  $sCpu = ($sc1 - $sc0) / $tsw2.Elapsed.TotalSeconds
-  $sWs = $sProc.WorkingSet64 / 1MB; $sCom = $sProc.PrivateMemorySize64 / 1MB; $sThr = $sProc.Threads.Count; $sHnd = $sProc.HandleCount
-  $spObj = Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -Filter "IDProcess=$($sProc.Id)" -ErrorAction SilentlyContinue; $sPriv = if ($spObj) { [double]$spObj.WorkingSetPrivate / 1MB } else { 0.0 }
-  KillStock | Out-Null
-
-  Write-Output ("RAW steady ours: cpu=$oCpu ws=$oWs priv=$oPriv com=$oCom thr=$oThr hnd=$oHnd | stock: cpu=$sCpu ws=$sWs priv=$sPriv com=$sCom thr=$sThr hnd=$sHnd")
-  $res = [ordered]@{
-    hardware = @{ cpu = "12th Gen Intel(R) Core(TM) i7-12800H"; ram_gb = 31.7; os_build = "26200"; os = "Windows 11 Pro 25H2 (26200)"; gpu = "Intel Iris Xe + RTX 3080 Ti Laptop" }
-    launch = @{
-      ours = @{ hwnd_runs_ms = $oH; painted_runs_ms = $oP; hwnd_median_ms = Rnd (Median $oH) 1; painted_median_ms = Rnd (Median $oP) 1 }
-      stock = @{ hwnd_runs_ms = $sH; painted_runs_ms = $stockPainted; hwnd_median_ms = Rnd (Median $sH) 1; painted_median_ms = Rnd (Median $stockPainted) 1 }
+    for ($i = 1; $i -le $Runs; $i++) {
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        $p = [Diagnostics.Process]::Start($start)
+        try {
+            $window = [IntPtr]::Zero
+            do {
+                if ($p.HasExited) { throw "Exited before painting, code $($p.ExitCode)." }
+                if ($clock.Elapsed.TotalSeconds -gt 10) {
+                    if ($window -eq [IntPtr]::Zero) { throw 'No visible Blood UI window within 10 seconds.' }
+                    throw 'Command bar not visible within 10 seconds. Keep the desktop unlocked and the app unobscured.'
+                }
+                if ($window -eq [IntPtr]::Zero) {
+                    $window = [TaskmgrFrameProbe]::Find($p.Id, 'BloodUiWindowClass')
+                    if ($window -ne [IntPtr]::Zero) { $shown = $clock.Elapsed.TotalMilliseconds }
+                }
+                if ($window -ne [IntPtr]::Zero -and [TaskmgrFrameProbe]::Painted($window)) { break }
+                [Threading.Thread]::Sleep(2)
+            } while ($true)
+            $painted = $clock.Elapsed.TotalMilliseconds
+            $launch.hwnd_runs_ms += [math]::Round($shown, 2)
+            $launch.painted_runs_ms += [math]::Round($painted, 2)
+            if ($i -eq $Runs) { $steady = Measure-Steady $p $Exe }
+        } finally {
+            try {
+                if (!$p.HasExited) {
+                    $p.Refresh()
+                    if (!$p.CloseMainWindow() -or !$p.WaitForExit(8000)) {
+                        throw 'The benchmark window did not close normally. Close it manually.'
+                    }
+                }
+            } finally { $p.Dispose() }
+        }
+        if ($i -lt $Runs) { Start-Sleep -Milliseconds 250 }
     }
-    steady = @{
-      ours = @{ cpu_ms_per_s = Rnd $oCpu 2; ws_mb = Rnd $oWs 2; priv_ws_mb = Rnd $oPriv 2; commit_mb = Rnd $oCom 2; threads = $oThr; handles = $oHnd; exe_bytes = (Get-Item $Exe).Length }
-      stock = @{ cpu_ms_per_s = Rnd $sCpu 2; ws_mb = Rnd $sWs 2; priv_ws_mb = Rnd $sPriv 2; commit_mb = Rnd $sCom 2; threads = $sThr; handles = $sHnd; exe_bytes = (Get-Item "C:\Windows\System32\Taskmgr.exe").Length }
+} finally { [void][TaskmgrFrameProbe]::SetThreadDpiAwarenessContext($previous) }
+$launch.hwnd_median_ms = Median $launch.hwnd_runs_ms
+$launch.painted_median_ms = Median $launch.painted_runs_ms
+$os = Get-CimInstance Win32_OperatingSystem -Property BuildNumber,Caption,TotalVisibleMemorySize
+$result = [ordered]@{
+    measured_utc = [DateTime]::UtcNow.ToString('s') + 'Z'
+    exe_sha256 = (Get-FileHash -LiteralPath $Exe -Algorithm SHA256).Hash.ToLowerInvariant()
+    hardware = [ordered]@{
+        cpu = (Get-CimInstance Win32_Processor -Property Name | Select-Object -First 1).Name.Trim()
+        ram_gb = [math]::Round($os.TotalVisibleMemorySize / 1MB, 1)
+        os = $os.Caption; os_build = $os.BuildNumber
+        gpu = (Get-CimInstance Win32_VideoController -Property Name).Name -join ' + '
     }
-    stock_ui_stack_bytes = 31814720
-  }
-  $json = $res | ConvertTo-Json -Depth 6
-  [System.IO.File]::WriteAllText("C:\tmp\tm-blade-final\bench.json", $json, $utf8NoBom)
-  Write-Output "=== CLEAN BENCH JSON ==="
-  Write-Output $json
-} finally {
-  Get-Process -Name taskmgr-gui -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-  KillStock | Out-Null
-  if ($bg -and -not $bg.HasExited) { Stop-Process -Id $bg.Id -Force -ErrorAction SilentlyContinue }
-  Copy-Item $bakPath $cfgPath -Force
-  Remove-Item Env:TASKMGR_ALLOW_MULTI,Env:TASKMGR_NO_PERSIST,Env:TASKMGR_POS,Env:TASKMGR_SIZE,Env:TASKMGR_TAB,Env:TASKMGR_NAV -ErrorAction SilentlyContinue
+    method = 'Blood GUI with live counters; visible window and command-bar contrast. Last run: 3 s settling, 6 s CPU delta, memory in MiB.'
+    launch = @{ ours = $launch }; steady = @{ ours = $steady }
 }
+New-Item -ItemType Directory -Path (Split-Path -Parent $Output) -Force | Out-Null
+[IO.File]::WriteAllText($Output, ($result | ConvertTo-Json -Depth 5) + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
+Write-Output "Saved $Output"
