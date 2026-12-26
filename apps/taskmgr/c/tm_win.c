@@ -2502,7 +2502,7 @@ uint64_t tm_init(uint64_t host, uint32_t w_pt, uint32_t h_pt) {
         }
     }
 
-    if (!tm_mock_active()) tm_sys_start(host);
+    if (!tm_mock_active()) tm_sys_start();
 
     if (g_saved_loaded) {
         tm_set_opt_sys(TM_OPT_GROUP_BY_TYPE, g_saved.v[SV_GROUP_BY_TYPE]);

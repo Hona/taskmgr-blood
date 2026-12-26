@@ -95,7 +95,7 @@ uint32_t tm_meta_uwp_icon_cached(const char *name);
 uint32_t tm_meta_icon_blank_doc(void);
 
 // Provided by tm_sys.c
-void     tm_sys_start(uint64_t host);
+void     tm_sys_start(void);
 void     tm_sys_stop(void);
 void     tm_sys_force_refresh(void);
 int64_t  tm_get_i64_sys(uint32_t cat, uint32_t a, uint32_t b);

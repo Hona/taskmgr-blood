@@ -65,7 +65,6 @@ extern uint64_t tm_win_get_col_order(uint32_t tab_id, uint8_t *out, uint64_t cap
 #define TM_MAX_HIST_ROWS     256
 #define TM_PREV_CAP          1024
 #define TM_FMETA_CAP         128
-#define TM_HIST_PREV_CAP     1024
 #define TM_SVC_GRP_CAP       1024
 
 #define TM_HIST_LEN_         60
@@ -323,17 +322,11 @@ static void fmt_net_common(double bps, int mode, char *out, size_t cap) {
         else fmt_f1s(bits / 1e6, " Mbps", out, cap);
         return;
     }
-    if (mode == 2) {
-        if (bits >= 1e3) fmt_f0s(bits / 1e3, " Kbps", out, cap);
-        else scopy(out, cap, "0 Kbps");
-        return;
-    }
     if (bits >= 100e3) fmt_f0s(bits / 1e3, " Kbps", out, cap);
     else if (bits >= 100.0) fmt_f1s(bits / 1e3, " Kbps", out, cap);
     else if (bits >= 1.0 || (mode == 1 && bits > 0.0)) fmt_f1s(bits / 1e3, " Kbps", out, cap);
     else scopy(out, cap, "0 Kbps");
 }
-static void fmt_net_rate_short(double bps, char *out, size_t cap) { fmt_net_common(bps, 2, out, cap); }
 static void fmt_net_rate_auto(double bps, char *out, size_t cap) { fmt_net_common(bps, 0, out, cap); }
 
 // Processes tab value formatters
@@ -468,6 +461,7 @@ typedef struct TmService {
     char desc[160];        // display name (also used as service description)
     char status_s[20];
     char group[48];
+    uint16_t next_running;
 } TmService;
 
 
@@ -689,7 +683,6 @@ static atomic_int g_show_full_user = 0;
 static atomic_int g_mem_values = 1;
 static atomic_int g_disk_values = 1;
 static atomic_int g_net_values = 1;
-static uint64_t g_host = 0;
 
 // Caller must hold g_lock exclusively.
 static TmSnap *snap_new_locked(void) {
@@ -2412,7 +2405,6 @@ static uint64_t get_str_locked(const TmSnap *s, uint32_t cat, uint32_t a, uint32
 
         // ---- Performance CPU page ----
         case TM_S_PERF_CPU: {
-            char nb[32];
             switch (a) {
                 case 0: fmt_pct_int(s->cpu_total, buf, sizeof(buf)); return out_copy(buf, out, cap);
                 case 1: fmt_ghz(s->cpu_ghz, buf, sizeof(buf)); return out_copy(buf, out, cap);
@@ -3538,13 +3530,6 @@ typedef struct SvcGroupCache {
     uint8_t used;
 } SvcGroupCache;
 
-typedef struct HistPrev {
-    uint32_t pid;
-    uint8_t  used;
-    uint64_t create_time;
-    int64_t  cpu_100ns;
-    uint32_t last_epoch;
-} HistPrev;
 
 typedef struct HistJob { uint64_t luid; uint32_t pid; uint16_t gi; uint8_t eng; double total; } HistJob;
 
@@ -3638,6 +3623,7 @@ static struct {
 
     // services
     TmService svc_all[TM_MAX_SVCS];
+    uint16_t svc_heads[TM_MAX_SVCS];
     uint32_t svc_count;
     bool svc_loaded;
     uint64_t svc_last_ms;
@@ -3661,7 +3647,6 @@ static struct {
     TmHist hist[TM_MAX_HISTORY];
     uint32_t hist_count;
     bool hist_seeded;
-    HistPrev hist_prev[TM_HIST_PREV_CAP];
     char current_user[64];
 
     // process query buffer
@@ -5004,6 +4989,57 @@ static void svc_group_lookup(const char *name, char *out, size_t cap) {
     }
 }
 
+// Build the PID chains in reverse so the first running service retains the
+// label priority of the original enumeration. Links are one-based indices.
+static uint32_t svc_pid_bucket(uint32_t pid) {
+    return (pid >> 2) % TM_MAX_SVCS;
+}
+
+static void index_running_services_locked(void) {
+    memset(g_s.svc_heads, 0, sizeof(g_s.svc_heads));
+    for (uint32_t i = g_s.svc_count; i; i--) {
+        TmService *v = &g_s.svc_all[i - 1];
+        if (v->status != 1) continue;
+        uint32_t bucket = svc_pid_bucket(v->pid);
+        v->next_running = g_s.svc_heads[bucket];
+        g_s.svc_heads[bucket] = (uint16_t)i;
+    }
+}
+
+static void apply_service_label(TmProc *p) {
+    if (p->pid <= 4) return;
+    bool host = _stricmp(p->name, "svchost.exe") == 0;
+    if (!host && (p->is_app || (p->desc[0] && _stricmp(p->desc, p->name) != 0))) return;
+
+    AcquireSRWLockShared(&g_aux_lock);
+    const TmService *first = NULL;
+    bool multiple = false;
+    uint16_t i = g_s.svc_heads[svc_pid_bucket(p->pid)];
+    while (i) {
+        const TmService *v = &g_s.svc_all[i - 1];
+        i = v->next_running;
+        if (v->pid != p->pid || (!host && !v->desc[0])) continue;
+        if (first) { multiple = true; break; }
+        first = v;
+        if (!host) break;
+    }
+    if (first && host) {
+        const char *label = (multiple || !first->desc[0]) && first->group[0] ? first->group : first->desc;
+        if (label[0]) snprintf(p->display, sizeof(p->display), "Service Host: %s", label);
+        p->icon_slot = TM_ICON_SERVICE;
+    } else if (first) {
+        // Use the full service description for icon lookup, outside the table lock.
+        char desc[sizeof(first->desc)];
+        scopy(desc, sizeof(desc), first->desc);
+        ReleaseSRWLockShared(&g_aux_lock);
+        scopy(p->display, sizeof(p->display), desc);
+        uint32_t slot = tm_meta_uwp_icon_for_name(desc);
+        if (slot > TM_ICON_DEFAULT_EXE) p->icon_slot = slot;
+        return;
+    }
+    ReleaseSRWLockShared(&g_aux_lock);
+}
+
 static void refresh_services(void) {
     SC_HANDLE scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_ENUMERATE_SERVICE);
     if (!scm) { g_s.svc_last_ms = GetTickCount64(); return; }
@@ -5047,6 +5083,7 @@ static void refresh_services(void) {
             outn++;
         }
         g_s.svc_count = outn;
+        index_running_services_locked();
         ReleaseSRWLockExclusive(&g_aux_lock);
         free(buf);
         break;
@@ -5661,23 +5698,6 @@ static void history_reset(void) {
         g_s.hist[i].tile_updates = 0;
         g_s.hist[i].downloads_bytes = 0;
     }
-    memset(g_s.hist_prev, 0, sizeof(g_s.hist_prev));
-}
-
-static HistPrev *hist_prev_lookup(uint32_t pid, uint32_t ep) {
-    uint32_t h = (pid * 2654435761u) & (TM_HIST_PREV_CAP - 1);
-    HistPrev *free_slot = NULL;
-    for (int i = 0; i < 64; i++) {
-        HistPrev *e = &g_s.hist_prev[(h + (uint32_t)i) & (TM_HIST_PREV_CAP - 1)];
-        if (e->used && e->pid == pid) { e->last_epoch = ep; return e; }
-        if (!free_slot && (!e->used || e->last_epoch + 2 < ep)) free_slot = e;
-    }
-    if (!free_slot) free_slot = &g_s.hist_prev[h & (TM_HIST_PREV_CAP - 1)];
-    memset(free_slot, 0, sizeof(*free_slot));
-    free_slot->used = 1;
-    free_slot->pid = pid;
-    free_slot->last_epoch = ep;
-    return free_slot;
 }
 
 static bool history_name_for_proc(const TmProc *p, char *out, size_t cap) {
@@ -5699,8 +5719,17 @@ static bool history_name_for_proc(const TmProc *p, char *out, size_t cap) {
 // ============================================================================
 
 typedef struct WinCap { HWND hwnd; uint32_t pid; char title[192]; bool hung; } WinCap;
-static WinCap g_wincap[256];
-static uint32_t g_wincap_count = 0;
+enum { MAX_CAPTIONS = 256, CAPTION_SLOTS = 2 * MAX_CAPTIONS };
+static WinCap g_wincap[MAX_CAPTIONS];
+static uint32_t g_wincap_count;
+static uint16_t g_caption_slots[CAPTION_SLOTS];
+
+static uint16_t *caption_slot(uint32_t pid) {
+    uint32_t i = ((pid >> 2) ^ (pid >> 11)) % CAPTION_SLOTS;
+    while (g_caption_slots[i] && g_wincap[g_caption_slots[i] - 1].pid != pid)
+        i = (i + 1) % CAPTION_SLOTS;
+    return &g_caption_slots[i];
+}
 
 static BOOL CALLBACK enum_child_probe(HWND hwnd, LPARAM lp) {
     if (IsWindowVisible(hwnd) && GetWindowTextLengthW(hwnd) > 0) {
@@ -5712,13 +5741,16 @@ static BOOL CALLBACK enum_child_probe(HWND hwnd, LPARAM lp) {
 
 static BOOL CALLBACK enum_windows_cb(HWND hwnd, LPARAM lp) {
     (void)lp;
-    if (g_wincap_count >= 256) return FALSE;
+    if (g_wincap_count >= MAX_CAPTIONS) return FALSE;
     if (!IsWindowVisible(hwnd)) return TRUE;
     if (GetWindow(hwnd, GW_OWNER) != NULL) return TRUE;
     LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
     if (ex & WS_EX_TOOLWINDOW) return TRUE;
-    int tl = GetWindowTextLengthW(hwnd);
-    if (tl <= 0) return TRUE;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (!pid) return TRUE;
+    uint16_t *slot = caption_slot((uint32_t)pid);
+    if (*slot) return TRUE;
     DWORD cloaked = 0;
     if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked != 0) return TRUE;
     wchar_t wbuf[256];
@@ -5735,11 +5767,8 @@ static BOOL CALLBACK enum_windows_cb(HWND hwnd, LPARAM lp) {
         EnumChildWindows(hwnd, enum_child_probe, (LPARAM)&has_child);
         if (!has_child) return TRUE;
     }
-    DWORD pid = 0;
-    GetWindowThreadProcessId(hwnd, &pid);
-    if (!pid) return TRUE;
-    for (uint32_t i = 0; i < g_wincap_count; i++) if (g_wincap[i].pid == pid) return TRUE;
     WinCap *c = &g_wincap[g_wincap_count++];
+    *slot = (uint16_t)g_wincap_count;
     c->hwnd = hwnd;
     c->pid = (uint32_t)pid;
     utf16_to_utf8(wbuf, (size_t)n, c->title, sizeof(c->title));
@@ -5749,10 +5778,8 @@ static BOOL CALLBACK enum_windows_cb(HWND hwnd, LPARAM lp) {
 }
 
 static WinCap *find_win_cap(uint32_t pid) {
-    for (uint32_t i = 0; i < g_wincap_count; i++) {
-        if (g_wincap[i].pid == pid) return &g_wincap[i];
-    }
-    return NULL;
+    uint16_t index = *caption_slot(pid);
+    return index ? &g_wincap[index - 1] : NULL;
 }
 
 static bool title_is_pathlike(const char *t) {
@@ -5894,12 +5921,17 @@ static bool is_efficiency_process(HANDLE h) {
 }
 
 static PrevProc *prev_get(uint32_t pid, uint64_t create_time, uint32_t ep, bool *is_new) {
-    uint32_t h = (pid * 2654435761u) & (TM_PREV_CAP - 1);
+    // High bits distribute Windows PIDs even though they are multiples of four.
+    static_assert(TM_PREV_CAP == 1024 && TM_PREV_CAP > TM_MAX_PROCS);
+    uint32_t h = (pid * 2654435761u) >> 22;
     int first_free = -1;
-    for (int i = 0; i < 96; i++) {
+    for (int i = 0; i < TM_PREV_CAP; i++) {
         uint32_t idx = (h + (uint32_t)i) & (TM_PREV_CAP - 1);
         PrevProc *e = &g_s.prev[idx];
-        if (!e->used) { if (first_free < 0) first_free = (int)idx; break; }
+        if (!e->used) {
+            if (first_free < 0 || ep - g_s.prev[first_free].last_epoch < 4) first_free = (int)idx;
+            break;
+        }
         if (e->pid == pid) {
             if (e->create_time == create_time) { *is_new = false; return e; }
             // PID reused by a newer process: reset this slot in place
@@ -5908,9 +5940,10 @@ static PrevProc *prev_get(uint32_t pid, uint64_t create_time, uint32_t ep, bool 
             *is_new = true;
             return e;
         }
-        if (first_free < 0 && e->last_epoch + 4 < ep) first_free = (int)idx;
+        if (e->last_epoch != ep && (first_free < 0 || e->last_epoch < g_s.prev[first_free].last_epoch))
+            first_free = (int)idx;
     }
-    if (first_free < 0) first_free = (int)(h & (TM_PREV_CAP - 1));
+    // The current epoch cannot fill the table: TM_MAX_PROCS < TM_PREV_CAP.
     PrevProc *e = &g_s.prev[first_free];
     memset(e, 0, sizeof(*e));
     e->used = 1;
@@ -6448,8 +6481,56 @@ static void sample_gpus(TmSnap *b) {
 // Process sampling
 // ============================================================================
 
-static void sample_processes(TmSnap *b, double dt, bool valid_dt, double total_phys_bps, uint32_t ep, bool fast_baseline) {
+enum { APP_SLOTS = 2048 };
+
+// Keep indices rather than copying/truncating full paths. A windowed app can
+// promote siblings only within its session, never another user's instance.
+static const char *app_key(const TmProc *p) {
+    return p->exe_path[0] ? p->exe_path : p->name;
+}
+
+static uint16_t *app_slot(const TmProc *procs, const TmProc *p, uint16_t *slots) {
+    const char *key = app_key(p);
+    uint32_t h = p->session_id;
+    for (const char *s = key; *s; s++) h = h * 33u ^ ascii_lower(*s);
+    uint32_t i = h % APP_SLOTS;
+    while (slots[i]) {
+        const TmProc *other = &procs[slots[i] - 1];
+        if (other->session_id == p->session_id && !_stricmp(app_key(other), key)) break;
+        i = (i + 1) % APP_SLOTS;
+    }
+    return &slots[i];
+}
+
+static void classify_processes(TmProc *procs, uint32_t count) {
+    static_assert(APP_SLOTS >= TM_MAX_PROCS * 2 && TM_MAX_PROCS < UINT16_MAX);
+    uint16_t slots[APP_SLOTS] = {0};
+    for (uint32_t i = 0; i < count; i++) {
+        TmProc *p = &procs[i];
+        if (!p->is_app) continue;
+        char name[sizeof(p->name)];
+        lower_copy(name, sizeof(name), p->name);
+        if (!strcmp(name, "svchost.exe") || !strcmp(name, "conhost.exe") ||
+            !strcmp(name, "dllhost.exe") || !strcmp(name, "runtimebroker.exe") ||
+            !strcmp(name, "explorer.exe")) continue;
+        *app_slot(procs, p, slots) = (uint16_t)(i + 1);
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        TmProc *p = &procs[i];
+        if (!p->is_app && *app_slot(procs, p, slots)) p->is_app = 1;
+        if (p->is_app) p->section_id = 0;
+        else {
+            char name[sizeof(p->name)];
+            lower_copy(name, sizeof(name), p->name);
+            p->section_id = is_core_windows_name_lower(name) ? 2 : 1;
+        }
+    }
+}
+
+static void sample_processes(TmSnap *b, double dt, bool valid_dt, double total_phys_bps,
+                             uint32_t ep, bool fast_baseline, double *cpu_seconds) {
     g_wincap_count = 0;
+    memset(g_caption_slots, 0, sizeof(g_caption_slots));
     EnumWindows(enum_windows_cb, 0);
 
     if (!query_processes()) {
@@ -6457,10 +6538,7 @@ static void sample_processes(TmSnap *b, double dt, bool valid_dt, double total_p
         return;
     }
     const uint8_t *base = g_s.proc_buf;
-    ULONG ret_len = 0;
-    // Re-query ret length not needed; treat buffer as bounded by 64MB, we rely on entries sanity.
     size_t len = g_s.proc_buf_cap;
-    (void)ret_len;
     size_t off = 0;
     uint32_t nprocs = 0;
     double cpus = (double)(g_s.logical ? g_s.logical : 1);
@@ -6511,11 +6589,15 @@ static void sample_processes(TmSnap *b, double dt, bool valid_dt, double total_p
         uint64_t io_w = spi.WriteTransferCount > 0 ? (uint64_t)spi.WriteTransferCount : 0;
         uint64_t io_rw = io_r + io_w;
 
+        // Share the PID + creation-time baseline with App History. Cumulative
+        // time remains useful even when an interval is too short for CPU %.
+        double elapsed = pe->cpu_100ns > 0 && cpu_100ns > pe->cpu_100ns
+            ? (double)(cpu_100ns - pe->cpu_100ns) * 1e-7 : 0.0;
+        cpu_seconds[nprocs] = elapsed;
         double cpu_pct = 0.0, raw_disk_bps = 0.0;
         if (!is_new && pe->last_epoch == ep - 1 && valid_dt && dt > 0.0) {
             if (cpu_100ns > pe->cpu_100ns) {
-                double dsec = (double)(cpu_100ns - pe->cpu_100ns) * 1e-7;
-                cpu_pct = dsec / (dt * cpus) * 100.0;
+                cpu_pct = elapsed / (dt * cpus) * 100.0;
                 if (cpu_pct > 100.0) cpu_pct = 100.0;
             }
             if (io_rw > pe->io_rw_bytes) raw_disk_bps = (double)(io_rw - pe->io_rw_bytes) / dt;
@@ -6626,48 +6708,9 @@ static void sample_processes(TmSnap *b, double dt, bool valid_dt, double total_p
         off += next;
     }
 
-    // App promotion: any process with the same exe (and session) as a windowed process becomes an app
-    typedef struct { uint32_t session; char key[160]; } AppExe;
-    AppExe appexes[256];
-    int n_appexes = 0;
+    classify_processes(b->procs, nprocs);
     for (uint32_t i = 0; i < nprocs; i++) {
         TmProc *p = &b->procs[i];
-        if (!p->is_app) continue;
-        char ln[96];
-        lower_copy(ln, sizeof(ln), p->name);
-        if (strcmp(ln, "svchost.exe") == 0 || strcmp(ln, "conhost.exe") == 0 ||
-            strcmp(ln, "dllhost.exe") == 0 || strcmp(ln, "runtimebroker.exe") == 0 ||
-            strcmp(ln, "explorer.exe") == 0) continue;
-        char key[160];
-        if (p->exe_path[0]) lower_copy(key, sizeof(key), p->exe_path);
-        else lower_copy(key, sizeof(key), p->name);
-        bool dup = false;
-        for (int k = 0; k < n_appexes; k++) {
-            if (appexes[k].session == p->session_id && strcmp(appexes[k].key, key) == 0) { dup = true; break; }
-        }
-        if (!dup && n_appexes < 256) {
-            appexes[n_appexes].session = p->session_id;
-            scopy(appexes[n_appexes].key, sizeof(appexes[n_appexes].key), key);
-            n_appexes++;
-        }
-    }
-
-    for (uint32_t i = 0; i < nprocs; i++) {
-        TmProc *p = &b->procs[i];
-        if (!p->is_app) {
-            char key[160];
-            if (p->exe_path[0]) lower_copy(key, sizeof(key), p->exe_path);
-            else lower_copy(key, sizeof(key), p->name);
-            for (int k = 0; k < n_appexes; k++) {
-                if (appexes[k].session == p->session_id && strcmp(appexes[k].key, key) == 0) { p->is_app = 1; break; }
-            }
-        }
-        char ln[96];
-        lower_copy(ln, sizeof(ln), p->name);
-        if (p->is_app) p->section_id = 0;
-        else if (is_core_windows_name_lower(ln)) p->section_id = 2;
-        else p->section_id = 1;
-
         PrevProc *pe = pe_of[i];
         tm_meta_fill_proc(p);
         bool have_desc = p->desc[0] != 0;
@@ -6699,30 +6742,7 @@ static void sample_processes(TmSnap *b, double dt, bool valid_dt, double total_p
         compute_proc_display(p);
         if (_stricmp(p->name, "dasHost.exe") == 0) scopy(p->display, sizeof(p->display), "Device Association Framework Provider Host");
         else if (_stricmp(p->name, "crashpad_handler.exe") == 0 && _stricmp(p->display, p->name) == 0) scopy(p->display, sizeof(p->display), "Crashpad Handler");
-        if (_stricmp(p->name, "svchost.exe") == 0 && p->pid > 4 && g_s.svc_count > 0) {
-            const char *sdesc = NULL, *sgrp = NULL;
-            uint32_t scnt = 0;
-            for (uint32_t si = 0; si < g_s.svc_count; si++) {
-                if (g_s.svc_all[si].pid == p->pid && g_s.svc_all[si].status == 1) {
-                    if (!sdesc) { sdesc = g_s.svc_all[si].desc; sgrp = g_s.svc_all[si].group; }
-                    scnt++;
-                }
-            }
-            if (scnt > 0) {
-                const char *lbl = (scnt == 1 && sdesc && sdesc[0]) ? sdesc : (sgrp && sgrp[0] ? sgrp : sdesc);
-                if (lbl && lbl[0]) snprintf(p->display, sizeof(p->display), "Service Host: %s", lbl);
-                p->icon_slot = TM_ICON_SERVICE;
-            }
-        } else if (p->pid > 4 && !p->is_app && g_s.svc_count > 0 && (!p->desc[0] || _stricmp(p->desc, p->name) == 0)) {
-            for (uint32_t si = 0; si < g_s.svc_count; si++) {
-                if (g_s.svc_all[si].pid == p->pid && g_s.svc_all[si].status == 1 && g_s.svc_all[si].desc[0]) {
-                    scopy(p->display, sizeof(p->display), g_s.svc_all[si].desc);
-                    uint32_t us = tm_meta_uwp_icon_for_name(g_s.svc_all[si].desc);
-                    if (us > TM_ICON_DEFAULT_EXE) p->icon_slot = us;
-                    break;
-                }
-            }
-        }
+        apply_service_label(p);
 
         // GPU attribution
         for (uint32_t g = 0; g < g_s.proc_gpu_count; g++) {
@@ -6762,7 +6782,7 @@ static void sample_processes(TmSnap *b, double dt, bool valid_dt, double total_p
     b->mem_compressed = compressed;
 }
 
-static void history_update(TmSnap *b, uint32_t ep) {
+static void history_update(const TmSnap *b, const double *cpu_seconds) {
     if (!g_s.current_user[0]) {
         if (!GetEnvironmentVariableA("USERNAME", g_s.current_user, sizeof(g_s.current_user)))
             g_s.current_user[0] = 0;
@@ -6771,24 +6791,15 @@ static void history_update(TmSnap *b, uint32_t ep) {
     for (uint32_t i = 0; i < b->proc_count; i++) {
         const TmProc *p = &b->procs[i];
         if (p->pid == 0) continue;
-        HistPrev *hp = hist_prev_lookup(p->pid, ep);
-        if (!hp) continue;
-        if (hp->create_time == p->create_time && hp->cpu_100ns > 0 && p->cpu_time_100ns >= hp->cpu_100ns) {
-            double dsec = (double)(p->cpu_time_100ns - hp->cpu_100ns) * 1e-7;
-            if (dsec > 0.0 && dsec < 3600.0 * 24.0) {
-                char nm[128];
-                if (history_name_for_proc(p, nm, sizeof(nm)) && nm[0]) {
-                    TmHist *h = hist_find_or_add(nm, p->is_uwp != 0);
-                    if (h) {
-                        h->cpu_secs += dsec;
-                        if (acct[0] && !h->account[0]) scopy(h->account, sizeof(h->account), acct);
-                        if (p->icon_slot && h->icon_slot == TM_ICON_DEFAULT_EXE) h->icon_slot = p->icon_slot;
-                    }
-                }
-            }
-        }
-        hp->create_time = p->create_time;
-        hp->cpu_100ns = p->cpu_time_100ns;
+        double dsec = cpu_seconds[i];
+        if (dsec <= 0.0 || dsec >= 3600.0 * 24.0) continue;
+        char nm[128];
+        if (!history_name_for_proc(p, nm, sizeof(nm)) || !nm[0]) continue;
+        TmHist *h = hist_find_or_add(nm, p->is_uwp != 0);
+        if (!h) continue;
+        h->cpu_secs += dsec;
+        if (acct[0] && !h->account[0]) scopy(h->account, sizeof(h->account), acct);
+        if (p->icon_slot && h->icon_slot == TM_ICON_DEFAULT_EXE) h->icon_slot = p->icon_slot;
     }
 }
 
@@ -6837,7 +6848,8 @@ static void sample_tick_ex(bool fast_start, bool force) {
         for (uint32_t gi = 0; gi < ng; gi++) b->gpus[gi] = g_s.gpu_defs[gi];
         b->gpu_total_pct = 0.0;
     }
-    sample_processes(b, dt, valid_dt, total_phys, ep, fast_start);
+    double cpu_seconds[TM_MAX_PROCS];
+    sample_processes(b, dt, valid_dt, total_phys, ep, fast_start, cpu_seconds);
 
     bool need_refresh = atomic_exchange(&g_refresh_secondary, false) || force;
     uint64_t now_ms = GetTickCount64();
@@ -6862,8 +6874,7 @@ static void sample_tick_ex(bool fast_start, bool force) {
         g_s.hist_seeded = true;
     }
     if (atomic_exchange(&g_delete_history_flag, false)) history_reset();
-
-    history_update(b, ep);
+    else history_update(b, cpu_seconds);
 
     AcquireSRWLockShared(&g_aux_lock);
     b->svc_total = g_s.svc_count;
@@ -7097,12 +7108,11 @@ static DWORD WINAPI sampler_thread_proc(LPVOID arg) {
     return 0;
 }
 
-void tm_sys_start(uint64_t host) {
+void tm_sys_start(void) {
     if (g_snap_a || g_snap_b || g_snap_c || g_thread_handle) {
         tm_sys_stop();
         if (g_snap_a || g_snap_b || g_snap_c || g_thread_handle) return; // previous sampler never exited
     }
-    g_host = host;
     AcquireSRWLockExclusive(&g_lock);
     g_pool_count = 0;
     g_snap_a = snap_new_locked();
