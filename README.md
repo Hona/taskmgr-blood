@@ -12,6 +12,16 @@ A native Windows 11 Task Manager replica built in [Blood](https://github.com/ano
 
 Download `taskmgr-blood-windows-x64.exe` from Releases and run it. It is a single file for 64-bit Windows 11; there is nothing to install. To build it yourself, `./build.ps1`.
 
+## Use it instead of Windows Task Manager
+
+Open **Settings** in the app and tick **Open instead of Windows Task Manager**, then allow the administrator prompt. Ctrl+Shift+Esc, Ctrl+Alt+Del and the taskbar menu then open this app. Untick it to go back.
+
+The app is copied to `C:\Program Files\taskmgr-blood` and Windows is pointed at that copy, so only an administrator can change what runs. Tick the box again after downloading a newer version. If it ever fails to open, this puts Windows' own back (in an administrator terminal):
+
+```powershell
+reg delete "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\taskmgr.exe" /v Debugger /f
+```
+
 ## Release
 
 Set `TM_VERSION` in `apps/taskmgr/c/tm_win.c`, add `docs/releases/v<version>.md`, merge, then push the tag `v<version>`. `release.yml` builds, checks and publishes; on a pull request it builds and checks only.
@@ -25,6 +35,8 @@ Set `TM_VERSION` in `apps/taskmgr/c/tm_win.c`, add `docs/releases/v<version>.md`
 | `--screenshot <file>` | Save a PNG of the chosen view without showing a window, then exit |
 | `--delay <samples>` | One-second readings to collect before `--screenshot` (default 4) |
 | `--admin` | Restart as administrator |
+| `--replace-task-manager` | Open this instead of Windows Task Manager |
+| `--restore-task-manager` | Go back to Windows Task Manager |
 | `--version` | Print the version |
 | `--help` | Print the options |
 
