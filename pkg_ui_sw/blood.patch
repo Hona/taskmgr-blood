@@ -1,0 +1,34 @@
+--- a/pkg/ui/view.blood
++++ b/pkg/ui/view.blood
+@@ -536,6 +536,16 @@
+     v.next_ord.push(0u32)
+     v.last_closed = ui.NO_NODE
+     v.edit_gen = v.edit_gen.wrapping_add(1u64)
++    if b.bg.a > 0.0 || b.border_w > 0.0 || b.radius > 0.0 || b.opacity < 1.0 || b.clip {
++        v.patch(ui.Patch {
++            fill_color: if b.bg.a > 0.0 { .Some(b.bg) } else { .None }
++            border_color: if b.border_w > 0.0 { .Some(b.border_color) } else { .None }
++            border_w: b.border_w
++            radius: b.radius
++            opacity: b.opacity
++            clip_children: b.clip
++        })
++    }
+     ui.Group { node, gen: v.group_gen }
+ }
+ 
+--- a/pkg/ui/slab/slab.blood
++++ b/pkg/ui/slab/slab.blood
+@@ -550,6 +550,12 @@
+ @derive(Copy)
+ pub struct Box {
+     style: ui.StyleId = ui.StyleId.none()
++    bg: ui.Color = ui.Color.clear()
++    border_color: ui.Color = ui.Color.clear()
++    border_w: f32 = 0.0
++    radius: f32 = 0.0
++    opacity: f32 = 1.0
++    clip: bool = false
+     w: ui.Sizing = ui.Sizing.Fill
+     h: ui.Sizing = ui.Sizing.Hug
+     gap: f32 = 0.0
