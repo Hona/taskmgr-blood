@@ -2328,10 +2328,13 @@ uint64_t tm_init(uint64_t host, uint32_t w_pt, uint32_t h_pt) {
     mock_path[0] = 0;
     mock_icons[0] = 0;
     bool mock_env = false;
-    if (GetEnvironmentVariableW(L"TASKMGR_MOCK_JSON", mock_path, 1024) > 0 && mock_path[0]) {
-        mock_path[1023] = 0;
-        if (GetEnvironmentVariableW(L"TASKMGR_MOCK_ICONS", mock_icons, 1024) > 0) mock_icons[1023] = 0;
-        (void)tm_mock_load(mock_path, mock_icons[0] ? mock_icons : NULL);
+    DWORD mock_n = GetEnvironmentVariableW(L"TASKMGR_MOCK_JSON", mock_path, 1024);
+    if (mock_n) {
+        DWORD icons_n = GetEnvironmentVariableW(L"TASKMGR_MOCK_ICONS", mock_icons, 1024);
+        if (mock_n >= 1024 || icons_n >= 1024 || !tm_mock_load(mock_path, icons_n ? mock_icons : NULL)) {
+            fputs("Task Manager: unable to load the requested mock data.\n", stderr);
+            return TM_INIT_MOCK_FAILED;
+        }
         mock_env = true;
     }
 
@@ -2393,6 +2396,10 @@ uint64_t tm_init(uint64_t host, uint32_t w_pt, uint32_t h_pt) {
 
     g_scale_override = read_scale_override();
     atomic_store(&g_host, host);
+    if (cfg.headless && cfg.size_set) {
+        w_pt = (uint32_t)(cfg.sw < 700 ? 700 : cfg.sw > 16384 ? 16384 : cfg.sw);
+        h_pt = (uint32_t)(cfg.sh < 500 ? 500 : cfg.sh > 16384 ? 16384 : cfg.sh);
+    }
     atomic_store(&g_win_w_pt, (int)w_pt);
     atomic_store(&g_win_h_pt, (int)h_pt);
     update_search_defaults((int)w_pt);

@@ -2,6 +2,7 @@ namespace taskmgr
 
 pub extern service TmHost {
     fn init(host: u64, w_pt: u32, h_pt: u32) -> u64 = "tm_init"
+    fn finish_capture(host: u64) -> u64 = "tm_finish_capture"
     fn shutdown() = "tm_shutdown"
     fn poll_gen() -> u64 = "tm_poll_gen"
     fn snap_begin() -> u64 = "tm_snap_begin"
