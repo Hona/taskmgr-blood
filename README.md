@@ -8,9 +8,13 @@ A native Windows 11 Task Manager replica built in [Blood](https://github.com/ano
 
 ![Performance: CPU](docs/performance-cpu.png)
 
-## Run
+## Install
 
-`./build.ps1` writes `taskmgr-blood.exe`; run it. It is a single file for 64-bit Windows 11.
+Download `taskmgr-blood-windows-x64.exe` from Releases and run it. It is a single file for 64-bit Windows 11; there is nothing to install. To build it yourself, `./build.ps1`.
+
+## Release
+
+Set `TM_VERSION` in `apps/taskmgr/c/tm_win.c`, add `docs/releases/v<version>.md`, merge, then push the tag `v<version>`. `release.yml` builds, checks and publishes; on a pull request it builds and checks only.
 
 ## Command line
 
