@@ -1,0 +1,149 @@
+namespace taskmgr
+
+test "last row stays reachable when only a partial row fits" {
+    let page = page_rows(116.0, 28.0)
+    assert page == 4
+    assert last_first(5, page) == 1
+    assert last_first(4, page) == 0
+    assert last_first(0, page_rows(0.0, 28.0)) == 0
+    assert last_first(27, page_rows(56.0, 28.0)) == 25
+}
+
+test "a scrolled header keeps the first visible column pinned after reorder" {
+    let s = App {}
+    s.detail_col_order[0] = 3
+    s.detail_col_order[3] = 0
+    s.detail_col_mask = 0x1D
+    s.detail_col_w[2] = 100.0
+    s.hscroll = 12.0
+    let cols = table_columns(s, 5)
+    assert cols.len == 3
+    assert cols.ids[0] == 3
+    assert cols.ids[1] == 0
+    assert cols.ids[2] == 4
+    assert column_left(cols, 2, col_div_w(5)) == col_width_for(s, 5, 3) + col_div_w(5)
+    assert cols.fill == 4
+    s.detail_col_w[4] = 80.0
+    assert table_columns(s, 5).fill != 4
+}
+
+test "Details accepts all twenty columns without stretching a custom width" {
+    let s = App {}
+    s.detail_col_mask = 0xFFFFF
+    s.detail_col_w[19] = 246.0
+    let cols = table_columns(s, 5)
+    assert cols.len == 20
+    assert cols.widths[19] == 246.0
+    assert cols.fill != 19
+    s.detail_col_mask = 0
+    assert table_columns(s, 5).len == 0
+}
+
+test "sparse performance IDs reject a removed disk or network adapter" {
+    let snap = Snap { disk_count: 1, net_count: 2, gpu_count: 1 }
+    assert perf_side_exists(snap, 2)
+    assert !perf_side_exists(snap, 3)
+    assert perf_side_exists(snap, 19)
+    assert !perf_side_exists(snap, 20)
+    assert perf_side_exists(snap, 34)
+    assert !perf_side_exists(snap, 35)
+    snap.net_count = 0
+    assert !perf_side_exists(snap, 18)
+}
+
+test "Details maps hidden command lines independently of Description and Architecture" {
+    assert detail_field(6) == 8
+    assert detail_field(7) == 6
+    assert detail_field(11) == 7
+    assert detail_field(12) == 12
+}
+
+test "Settings thumb keeps its grab point and reaches About without overscrolling" {
+    let s = App { win_h: 540.0 }
+    let small = settings_max_scroll(s)
+    assert small > 0.0
+    drag_scrollbar(mut s, 7, 10.0, 0.0, 60.0, 140.0, true)
+    assert s.settings_scroll == 0.0
+    drag_scrollbar(mut s, 7, 80.0, 0.0, 60.0, 140.0, false)
+    assert s.settings_scroll == small * 0.5
+    drag_scrollbar(mut s, 7, 150.0, 70.0, 60.0, 140.0, false)
+    assert s.settings_scroll == small
+    drag_scrollbar(mut s, 7, -10.0, 140.0, 60.0, 140.0, false)
+    assert s.settings_scroll == 0.0
+    s.win_h += 180.0
+    let delta = small - settings_max_scroll(s)
+    assert delta > 179.99 && delta < 180.01
+    s.win_h = 3000.0
+    assert settings_max_scroll(s) == 0.0
+}
+
+test "track presses center the thumb and dragging below the window reaches the last Details row" {
+    let s = App { win_h: 550.0, want_refresh: false }
+    let page = table_page_rows(s, 5)
+    s.snap.detail_total = page + 40
+    drag_scrollbar(mut s, 5, 100.0, 0.0, 40.0, 160.0, true)
+    assert s.detail_scroll == 20.0 && s.want_refresh
+    drag_scrollbar(mut s, 5, 250.0, 80.0, 40.0, 160.0, false)
+    assert s.detail_scroll == 40.0
+}
+
+test "keyboard focus reveals the last graph and hit testing respects gaps and compact mode" {
+    let s = App { win_w: 900.0, win_h: 540.0 }
+    let hist = [0.0f32; 60]
+    for i in 0u32..12u32 {
+        s.snap.perf_sides.push(PerfSide { id: i, kind: 2, title: "Disk", line1: "", line2: "1%", hist, hist2: hist, has_hist2: false })
+    }
+    let x = rail_w(s) + 25.0
+    let top = TITLEBAR_H + CMDBAR_H + 1.3333 + 1.3333
+    assert perf_side_at(s, x, top + 68.0) == 0
+    s.perf_hide_graphs = true
+    assert perf_side_at(s, x, top + 68.0) == 1
+    s.perf_graph_summary = true
+    assert perf_side_at(s, x, top + 106.0) == -1
+    assert perf_side_at(s, x, top + 114.0) == 1
+    reveal_perf_side(mut s, 11)
+    assert perf_side_at(s, x, s.win_h - 20.0) == 11
+    reveal_perf_side(mut s, 0)
+    assert s.perf_side_scroll == 0.0
+    s.perf_summary_view = true
+    s.perf_graph_summary = false
+    assert perf_side_at(s, x, top + 40.0) == -1
+}
+
+test "keyboard pages use actual Performance card heights and reachable IDs" {
+    let s = App { win_w: 900.0, win_h: 540.0 }
+    let hist = [0.0f32; 60]
+    for i in 0u32..12u32 {
+        s.snap.perf_sides.push(PerfSide { id: i * 2, kind: 2, title: "Disk", line1: "", line2: "1%", hist, hist2: hist, has_hist2: false })
+    }
+    move_perf_selection(mut s, 12)
+    assert s.perf_sub == 12 && s.perf_side_scroll > 0.0
+    move_perf_selection(mut s, 11)
+    assert s.perf_sub == 0 && s.perf_side_scroll == 0.0
+    move_perf_selection(mut s, 14)
+    assert s.perf_sub == 22 && s.perf_side_scroll == perf_side_max_scroll(s)
+    move_perf_selection(mut s, 13)
+    assert s.perf_sub == 0 && s.perf_side_scroll == 0.0
+    move_perf_selection(mut s, 9)
+    assert s.perf_sub == 22
+    move_perf_selection(mut s, 10)
+    assert s.perf_sub == 0
+    s.perf_graph_summary = true
+    move_perf_selection(mut s, 12)
+    assert s.perf_sub == 8
+}
+
+test "keyboard paging in Settings clamps to the first and last cards" {
+    let s = App { win_h: 540.0 }
+    let limit = settings_max_scroll(s)
+    move_settings_scroll(mut s, 12)
+    assert s.settings_scroll > 0.0 && s.settings_scroll < limit
+    move_settings_scroll(mut s, 11)
+    assert s.settings_scroll == 0.0
+    move_settings_scroll(mut s, 14)
+    move_settings_scroll(mut s, 10)
+    assert s.settings_scroll == limit
+    move_settings_scroll(mut s, 13)
+    move_settings_scroll(mut s, 9)
+    assert s.settings_scroll == 0.0
+}
