@@ -418,6 +418,7 @@ typedef struct TmOpt {
     int32_t show_kernel_times, show_logical_cpu;
     int32_t minimize_on_use, hide_minimized;
     bool mem_values, disk_values, net_values;
+    uint32_t proc_col_mask, user_col_mask;
     uint32_t svc_highlight_pid;
     char search[TM_SEARCH_CAP];
     uint64_t expanded_grps[64];
@@ -2770,15 +2771,15 @@ void tm_set_opt_sys(uint32_t key, int64_t val) {
         case TM_OPT_HIDE_MINIMIZED: g_opt.hide_minimized = val ? 1 : 0; break;
         case TM_OPT_SHOW_KERNEL_TIMES: g_opt.show_kernel_times = val ? 1 : 0; break;
         case TM_OPT_SHOW_LOGICAL_CPU: g_opt.show_logical_cpu = val ? 1 : 0; break;
+        case TM_OPT_PROC_COL_MASK: g_opt.proc_col_mask = (uint32_t)val; break;
+        case TM_OPT_USER_COL_MASK: g_opt.user_col_mask = (uint32_t)val; break;
         case TM_OPT_DEFAULT_TAB:
         case TM_OPT_DETAIL_COL_MASK:
         case TM_OPT_NAV_OPEN:
         case TM_OPT_SEARCH_VISIBLE:
         case TM_OPT_TEXT_FOCUSED:
-        case TM_OPT_PROC_COL_MASK:
         case TM_OPT_HIST_COL_MASK:
         case TM_OPT_STARTUP_COL_MASK:
-        case TM_OPT_USER_COL_MASK:
         case TM_OPT_SVC_COL_MASK:
         case TM_OPT_RESIZE_CURSOR:
             break; // persisted UI-only state: accepted as a no-op
@@ -3484,7 +3485,14 @@ typedef struct TdxDesc1 {
     uint32_t Flags;
 } TdxDesc1;
 
-typedef struct TmProcGpu { uint32_t pid; double pct; char label[48]; } TmProcGpu;
+typedef struct TmProcGpu {
+    uint32_t pid;
+    uint16_t adapter, engine;
+    double pct, peak;
+} TmProcGpu;
+
+enum { GPU_PID_SLOTS = 2048 };
+static_assert(GPU_PID_SLOTS >= TM_MAX_PROCS * 2);
 typedef struct TmNvmlUtil { uint32_t gpu; uint32_t memory; } TmNvmlUtil;
 typedef struct TmNvmlMem { uint64_t total, free, used; } TmNvmlMem;
 
@@ -3580,9 +3588,10 @@ static struct {
     uint32_t fmeta_next;
 
     // pdh (lazily loaded from pdh.dll only while the Performance tab is visible)
-    PDH_HQUERY pdh_q;
+    PDH_HQUERY pdh_engines, pdh_perf;
     PDH_HCOUNTER pdh_c[PD_COUNT];
-    bool pdh_ok;
+    PDH_FMT_COUNTERVALUE_ITEM_W *pdh_buffer;
+    DWORD pdh_buffer_bytes;
     bool pdh_failed;
     HMODULE pdh_mod;
     void *pdh_open, *pdh_add, *pdh_collect, *pdh_get_arr, *pdh_close;
@@ -3669,7 +3678,7 @@ static struct {
     float h_gpu_shr[TM_MAX_GPUS][TM_HIST_LEN_];
 
     // per-tick process gpu assignment
-    TmProcGpu proc_gpu[512];
+    TmProcGpu proc_gpu[GPU_PID_SLOTS];
     uint32_t proc_gpu_count;
 
     // perf outputs cached
@@ -4124,30 +4133,29 @@ static void pdh_read_counter(PDH_HCOUNTER c, PdhArr *out) {
     DWORD size = 0, count = 0;
     PDH_STATUS st = ((TmPdhGetFormattedCounterArrayW)g_s.pdh_get_arr)(c, PDH_FMT_DOUBLE, &size, &count, NULL);
     if (st != (PDH_STATUS)PDH_MORE_DATA || size == 0 || count == 0) return;
-    uint8_t *buf = (uint8_t *)malloc((size_t)size + 64);
-    if (!buf) return;
-    PDH_FMT_COUNTERVALUE_ITEM_W *items = (PDH_FMT_COUNTERVALUE_ITEM_W *)buf;
-    st = ((TmPdhGetFormattedCounterArrayW)g_s.pdh_get_arr)(c, PDH_FMT_DOUBLE, &size, &count, items);
-    if (st == ERROR_SUCCESS) {
-        size_t item_sz = sizeof(PDH_FMT_COUNTERVALUE_ITEM_W);
-        uint32_t cap = (uint32_t)(((size_t)size + 64) / (item_sz ? item_sz : 1));
-        uint32_t n = count < cap ? count : cap;
-        for (uint32_t i = 0; i < n; i++) {
-            if (!items[i].szName) continue;
-            DWORD cs = items[i].FmtValue.CStatus;
-            if (cs != PDH_CSTATUS_VALID_DATA && cs != PDH_CSTATUS_NEW_DATA) continue;
-            double v = items[i].FmtValue.doubleValue;
-            if (!isfinite(v)) continue;
-            char nm[192];
-            utf16_to_utf8(items[i].szName, wcslen(items[i].szName), nm, sizeof(nm));
-            pdh_arr_push(out, nm, v);
-        }
+    if (size > g_s.pdh_buffer_bytes) {
+        void *buf = realloc(g_s.pdh_buffer, size);
+        if (!buf) return;
+        g_s.pdh_buffer = buf;
+        g_s.pdh_buffer_bytes = size;
     }
-    free(buf);
+    PDH_FMT_COUNTERVALUE_ITEM_W *items = g_s.pdh_buffer;
+    size = g_s.pdh_buffer_bytes;
+    st = ((TmPdhGetFormattedCounterArrayW)g_s.pdh_get_arr)(c, PDH_FMT_DOUBLE, &size, &count, items);
+    if (st != ERROR_SUCCESS || count > g_s.pdh_buffer_bytes / sizeof(*items)) return;
+    for (DWORD i = 0; i < count; i++) {
+        if (!items[i].szName) continue;
+        DWORD cs = items[i].FmtValue.CStatus;
+        if (cs != PDH_CSTATUS_VALID_DATA && cs != PDH_CSTATUS_NEW_DATA) continue;
+        double v = items[i].FmtValue.doubleValue;
+        if (!isfinite(v) || (out == &g_s.pdh_arr[PD_GPU_UTIL] && v <= 0.0)) continue;
+        char nm[192];
+        utf16_to_utf8(items[i].szName, wcslen(items[i].szName), nm, sizeof(nm));
+        pdh_arr_push(out, nm, v);
+    }
 }
 
 static void pdh_init(void) {
-    if (g_s.pdh_q || g_s.pdh_failed) return;
     HMODULE m = LoadLibraryW(L"pdh.dll");
     if (!m) { g_s.pdh_failed = true; return; }
     TmPdhOpenQueryW fn_open = (TmPdhOpenQueryW)(void *)GetProcAddress(m, "PdhOpenQueryW");
@@ -4168,46 +4176,52 @@ static void pdh_init(void) {
     g_s.pdh_get_arr = (void *)fn_get;
     g_s.pdh_close = (void *)fn_close;
     g_s.pdh_mod = m;
-    if (((TmPdhOpenQueryW)g_s.pdh_open)(NULL, 0, &g_s.pdh_q) != ERROR_SUCCESS || !g_s.pdh_q) {
-        g_s.pdh_q = NULL;
-        FreeLibrary(m);
-        g_s.pdh_mod = NULL;
-        g_s.pdh_open = g_s.pdh_add = g_s.pdh_collect = g_s.pdh_get_arr = g_s.pdh_close = NULL;
-        g_s.pdh_failed = true;
-        return;
-    }
-    static const wchar_t *paths[PD_COUNT] = {
-        L"\\PhysicalDisk(*)\\Disk Read Bytes/sec",
-        L"\\PhysicalDisk(*)\\Disk Write Bytes/sec",
-        L"\\PhysicalDisk(*)\\% Disk Time",
-        L"\\PhysicalDisk(*)\\Avg. Disk sec/Transfer",
-        L"\\GPU Engine(*)\\Utilization Percentage",
-        L"\\GPU Adapter Memory(*)\\Dedicated Usage",
-        L"\\GPU Adapter Memory(*)\\Shared Usage",
-        L"\\Processor Information(_Total)\\% Processor Performance",
-    };
-    for (int i = 0; i < PD_COUNT; i++) {
-        g_s.pdh_c[i] = NULL;
-        if (((TmPdhAddCounterW)g_s.pdh_add)(g_s.pdh_q, paths[i], 0, &g_s.pdh_c[i]) == ERROR_SUCCESS && g_s.pdh_c[i]) {
-            g_s.pdh_ok = true;
-        } else {
-            g_s.pdh_c[i] = NULL;
-        }
-    }
-    ((TmPdhCollectQueryData)g_s.pdh_collect)(g_s.pdh_q);
 }
 
-static void pdh_collect(void) {
-    if (!g_s.pdh_q || !g_s.pdh_collect) return;
-    ((TmPdhCollectQueryData)g_s.pdh_collect)(g_s.pdh_q);
-    for (int i = 0; i < PD_COUNT; i++) pdh_read_counter(g_s.pdh_c[i], &g_s.pdh_arr[i]);
+// The engine query is independent: showing a GPU column must not enable the
+// disk/CPU/adapter-memory counters or NVML outside Performance.
+static void pdh_collect(bool engines) {
+    if (g_s.pdh_failed) return;
+    if (!g_s.pdh_mod) pdh_init();
+    if (!g_s.pdh_mod) return;
+    PDH_HQUERY *q = engines ? &g_s.pdh_engines : &g_s.pdh_perf;
+    if (!*q) {
+        if (((TmPdhOpenQueryW)g_s.pdh_open)(NULL, 0, q) != ERROR_SUCCESS || !*q) {
+            *q = NULL;
+            return;
+        }
+        static const wchar_t *paths[PD_COUNT] = {
+            L"\\PhysicalDisk(*)\\Disk Read Bytes/sec",
+            L"\\PhysicalDisk(*)\\Disk Write Bytes/sec",
+            L"\\PhysicalDisk(*)\\% Disk Time",
+            L"\\PhysicalDisk(*)\\Avg. Disk sec/Transfer",
+            L"\\GPU Engine(*)\\Utilization Percentage",
+            L"\\GPU Adapter Memory(*)\\Dedicated Usage",
+            L"\\GPU Adapter Memory(*)\\Shared Usage",
+            L"\\Processor Information(_Total)\\% Processor Performance",
+        };
+        for (int i = 0; i < PD_COUNT; i++) {
+            if ((i == PD_GPU_UTIL) != engines) continue;
+            if (((TmPdhAddCounterW)g_s.pdh_add)(*q, paths[i], 0, &g_s.pdh_c[i]) != ERROR_SUCCESS)
+                g_s.pdh_c[i] = NULL;
+        }
+        ((TmPdhCollectQueryData)g_s.pdh_collect)(*q);
+    }
+    PDH_STATUS status = ((TmPdhCollectQueryData)g_s.pdh_collect)(*q);
+    for (int i = 0; i < PD_COUNT; i++) {
+        if ((i == PD_GPU_UTIL) != engines) continue;
+        pdh_read_counter(status == ERROR_SUCCESS ? g_s.pdh_c[i] : NULL, &g_s.pdh_arr[i]);
+    }
 }
 
 static void pdh_close(void) {
-    if (g_s.pdh_q && g_s.pdh_close) ((TmPdhCloseQuery)g_s.pdh_close)(g_s.pdh_q);
-    g_s.pdh_q = NULL;
+    if (g_s.pdh_engines) ((TmPdhCloseQuery)g_s.pdh_close)(g_s.pdh_engines);
+    if (g_s.pdh_perf) ((TmPdhCloseQuery)g_s.pdh_close)(g_s.pdh_perf);
+    g_s.pdh_engines = g_s.pdh_perf = NULL;
     for (int i = 0; i < PD_COUNT; i++) { g_s.pdh_c[i] = NULL; pdh_arr_free(&g_s.pdh_arr[i]); }
-    g_s.pdh_ok = false;
+    free(g_s.pdh_buffer);
+    g_s.pdh_buffer = NULL;
+    g_s.pdh_buffer_bytes = 0;
     if (g_s.pdh_mod) { FreeLibrary(g_s.pdh_mod); g_s.pdh_mod = NULL; }
     g_s.pdh_open = g_s.pdh_add = g_s.pdh_collect = g_s.pdh_get_arr = g_s.pdh_close = NULL;
     g_s.pdh_failed = false;
@@ -6374,7 +6388,33 @@ static int map_pdh_gpu(const char *inst) {
     return -1;
 }
 
-static void sample_gpus(TmSnap *b) {
+static bool table_gpu_needed(const TmOpt *o) {
+    if (o->active_tab == 0)
+        return (o->proc_col_mask & ((1u << 6) | (1u << 7))) || o->proc_sort_col == 6 || o->proc_sort_col == 7;
+    if (o->active_tab == 4)
+        return (o->user_col_mask & (1u << 6)) || o->user_sort_col == 6;
+    return false;
+}
+
+// PID zero denotes an unused slot. Bound the load so lookup always terminates
+// even when counters include more processes than fit in the native snapshot.
+static TmProcGpu *gpu_slot(uint32_t pid) {
+    uint32_t i = ((pid >> 2) ^ (pid >> 13)) % GPU_PID_SLOTS;
+    while (g_s.proc_gpu[i].pid && g_s.proc_gpu[i].pid != pid) i = (i + 1) % GPU_PID_SLOTS;
+    return &g_s.proc_gpu[i];
+}
+
+static void attribute_gpu(TmProc *p) {
+    if (!g_s.proc_gpu_count || !p->pid) return;
+    const TmProcGpu *pg = gpu_slot(p->pid);
+    if (pg->pct < 0.05) return;
+    static const char *eng_labels[] = { "3D", "Copy", "Video Decode", "Video Processing" };
+    p->gpu_pct = pg->pct > 100.0 ? 100.0 : pg->pct;
+    snprintf(p->gpu_engine, sizeof(p->gpu_engine), "GPU %u - %s",
+             g_s.gpu_defs[pg->adapter].index, eng_labels[pg->engine]);
+}
+
+static void sample_gpus(TmSnap *b, bool performance) {
     uint32_t ng = g_s.gpu_count;
     if (ng > TM_MAX_GPUS) ng = TM_MAX_GPUS;
     double eng_sum[TM_MAX_GPUS][4];
@@ -6383,12 +6423,8 @@ static void sample_gpus(TmSnap *b) {
     memset(ded, 0, sizeof(ded));
     memset(shr, 0, sizeof(shr));
 
-    int acc_pid[512];
-    double acc_total[512];
-    int acc_gi[512], acc_eng[512];
-    double acc_best[512];
-    int acc_n = 0;
-
+    memset(g_s.proc_gpu, 0, sizeof(g_s.proc_gpu));
+    g_s.proc_gpu_count = 0;
     PdhArr *util = &g_s.pdh_arr[PD_GPU_UTIL];
     for (uint32_t i = 0; i < util->count; i++) {
         double val = util->items[i].val;
@@ -6401,31 +6437,33 @@ static void sample_gpus(TmSnap *b) {
         eng_sum[gi][eng] += val;
         int pid = parse_pid_from_instance(inst);
         if (pid > 0) {
-            int found = -1;
-            for (int k = 0; k < acc_n; k++) if (acc_pid[k] == pid) { found = k; break; }
-            if (found < 0 && acc_n < 512) {
-                found = acc_n++;
-                acc_pid[found] = pid;
-                acc_total[found] = 0.0;
-                acc_gi[found] = gi; acc_eng[found] = eng; acc_best[found] = 0.0;
+            TmProcGpu *pg = gpu_slot((uint32_t)pid);
+            if (!pg->pid) {
+                if (g_s.proc_gpu_count == TM_MAX_PROCS) continue;
+                pg->pid = (uint32_t)pid;
+                g_s.proc_gpu_count++;
             }
-            if (found >= 0) {
-                acc_total[found] += val;
-                if (val > acc_best[found]) { acc_best[found] = val; acc_gi[found] = gi; acc_eng[found] = eng; }
+            pg->pct += val;
+            if (val > pg->peak) {
+                pg->peak = val;
+                pg->adapter = (uint16_t)gi;
+                pg->engine = (uint16_t)eng;
             }
         }
     }
-    for (uint32_t i = 0; i < g_s.pdh_arr[PD_GPU_DED].count; i++) {
-        double val = g_s.pdh_arr[PD_GPU_DED].items[i].val;
-        if (!isfinite(val) || val <= 0.0) continue;
-        int gi = map_pdh_gpu(g_s.pdh_arr[PD_GPU_DED].items[i].name);
-        if (gi >= 0) ded[gi] += val;
-    }
-    for (uint32_t i = 0; i < g_s.pdh_arr[PD_GPU_SHR].count; i++) {
-        double val = g_s.pdh_arr[PD_GPU_SHR].items[i].val;
-        if (!isfinite(val) || val <= 0.0) continue;
-        int gi = map_pdh_gpu(g_s.pdh_arr[PD_GPU_SHR].items[i].name);
-        if (gi >= 0) shr[gi] += val;
+    if (performance) {
+        for (uint32_t i = 0; i < g_s.pdh_arr[PD_GPU_DED].count; i++) {
+            double val = g_s.pdh_arr[PD_GPU_DED].items[i].val;
+            if (!isfinite(val) || val <= 0.0) continue;
+            int gi = map_pdh_gpu(g_s.pdh_arr[PD_GPU_DED].items[i].name);
+            if (gi >= 0) ded[gi] += val;
+        }
+        for (uint32_t i = 0; i < g_s.pdh_arr[PD_GPU_SHR].count; i++) {
+            double val = g_s.pdh_arr[PD_GPU_SHR].items[i].val;
+            if (!isfinite(val) || val <= 0.0) continue;
+            int gi = map_pdh_gpu(g_s.pdh_arr[PD_GPU_SHR].items[i].name);
+            if (gi >= 0) shr[gi] += val;
+        }
     }
 
     for (uint32_t gi = 0; gi < ng; gi++) {
@@ -6439,10 +6477,12 @@ static void sample_gpus(TmSnap *b) {
             if (pct > max_eng) max_eng = pct;
         }
         g->util_pct = max_eng;
-        g->ded_used = ded[gi] > 0.0 ? (uint64_t)ded[gi] : 0;
-        g->shared_used = shr[gi] > 0.0 ? (uint64_t)shr[gi] : 0;
+        if (performance) {
+            g->ded_used = ded[gi] > 0.0 ? (uint64_t)ded[gi] : 0;
+            g->shared_used = shr[gi] > 0.0 ? (uint64_t)shr[gi] : 0;
+        }
     }
-    nvml_query(g_s.gpu_defs, ng);
+    if (performance) nvml_query(g_s.gpu_defs, ng);
     double max_gpu = 0.0;
     for (uint32_t gi = 0; gi < ng; gi++) {
         TmGpu *g = &g_s.gpu_defs[gi];
@@ -6450,26 +6490,11 @@ static void sample_gpus(TmSnap *b) {
         if (g->util_pct < 0.0) g->util_pct = 0.0;
         if (g->util_pct > 100.0) g->util_pct = 100.0;
         if (g->util_pct > max_gpu) max_gpu = g->util_pct;
+        if (!performance) continue;
         hist_push(g_s.h_gpu_util[gi], (float)g->util_pct);
         for (int e = 0; e < 4; e++) hist_push(g_s.h_gpu_eng[gi][e], (float)g->eng_pct[e]);
         hist_push(g_s.h_gpu_ded[gi], (float)g->ded_used);
         hist_push(g_s.h_gpu_shr[gi], (float)g->shared_used);
-    }
-
-    static const char *eng_labels[4] = { "3D", "Copy", "Video Decode", "Video Processing" };
-    g_s.proc_gpu_count = 0;
-    for (int k = 0; k < acc_n && g_s.proc_gpu_count < 512; k++) {
-        double pct = acc_total[k];
-        if (pct < 0.05) continue;
-        if (pct > 100.0) pct = 100.0;
-        int gi = acc_gi[k];
-        uint32_t label_idx = gi >= 0 && gi < (int)ng ? g_s.gpu_defs[gi].index : (uint32_t)gi;
-        TmProcGpu *pg = &g_s.proc_gpu[g_s.proc_gpu_count++];
-        pg->pid = (uint32_t)acc_pid[k];
-        pg->pct = pct;
-        int eng = acc_eng[k];
-        if (eng < 0 || eng > 3) eng = 0;
-        snprintf(pg->label, sizeof(pg->label), "GPU %u - %s", label_idx, eng_labels[eng]);
     }
 
     b->gpu_count = ng;
@@ -6744,14 +6769,7 @@ static void sample_processes(TmSnap *b, double dt, bool valid_dt, double total_p
         else if (_stricmp(p->name, "crashpad_handler.exe") == 0 && _stricmp(p->display, p->name) == 0) scopy(p->display, sizeof(p->display), "Crashpad Handler");
         apply_service_label(p);
 
-        // GPU attribution
-        for (uint32_t g = 0; g < g_s.proc_gpu_count; g++) {
-            if (g_s.proc_gpu[g].pid == p->pid) {
-                p->gpu_pct = g_s.proc_gpu[g].pct;
-                scopy(p->gpu_engine, sizeof(p->gpu_engine), g_s.proc_gpu[g].label);
-                break;
-            }
-        }
+        attribute_gpu(p);
 
         if (p->is_uwp && p->desc[0] == 0 && p->is_app) compute_proc_display(p);
     }
@@ -6820,16 +6838,16 @@ static void sample_tick_ex(bool fast_start, bool force) {
     TmSnap *b = g_back;
     if (!b) return;
 
-    int32_t active_tab;
     AcquireSRWLockShared(&g_lock);
-    active_tab = g_opt.active_tab;
+    int32_t active_tab = g_opt.active_tab;
+    bool table_gpu = table_gpu_needed(&g_opt);
+    bool show_all_hist = g_opt.show_all_hist;
     ReleaseSRWLockShared(&g_lock);
     bool perf_tab = (active_tab == 1);
 
-    // PDH, GPU engine counters and NVML are only touched while the Performance tab is visible.
+    if (g_s.gpu_count && (perf_tab || table_gpu)) pdh_collect(true);
     if (perf_tab) {
-        pdh_init();
-        pdh_collect();
+        pdh_collect(false);
         if (!g_s.nvml_tried) nvml_init();
     }
 
@@ -6838,9 +6856,9 @@ static void sample_tick_ex(bool fast_start, bool force) {
     double total_phys = 0.0;
     sample_disks(b, dt, valid_dt, &total_phys, perf_tab);
     sample_nets(b, dt, valid_dt, perf_tab);
-    if (perf_tab) {
-        sample_gpus(b);
-        g_s.perf_sampled = true;
+    if (perf_tab || table_gpu) {
+        sample_gpus(b, perf_tab);
+        if (perf_tab) g_s.perf_sampled = true;
     } else {
         g_s.proc_gpu_count = 0;
         uint32_t ng = g_s.gpu_count < TM_MAX_GPUS ? g_s.gpu_count : TM_MAX_GPUS;
@@ -6901,7 +6919,7 @@ static void sample_tick_ex(bool fast_start, bool force) {
         if (GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, DATE_SHORTDATE, &st_then, NULL, wdate, 64, NULL) > 0 && wdate[0]) {
             char d8[64];
             utf16_to_utf8(wdate, wcslen(wdate), d8, sizeof(d8));
-            snprintf(b->history_since, sizeof(b->history_since), g_opt.show_all_hist ? "Resource usage since %s for current user and system accounts." : "Resource usage since %s for current user account.", d8);
+            snprintf(b->history_since, sizeof(b->history_since), show_all_hist ? "Resource usage since %s for current user and system accounts." : "Resource usage since %s for current user account.", d8);
         } else {
             snprintf(b->history_since, sizeof(b->history_since), "Resource usage since %02u/%02u/%04u for current user and system accounts.", st_then.wDay, st_then.wMonth, st_then.wYear);
         }
@@ -7136,7 +7154,7 @@ void tm_sys_start(void) {
     g_s.nvml_ok = false;
     g_s.wlan_tried = false;
     g_s.wlan_mod = NULL;
-    g_s.pdh_q = NULL;
+    g_s.pdh_perf = g_s.pdh_engines = NULL;
     AcquireSRWLockExclusive(&g_lock);
     opt_defaults(&g_opt);
     atomic_store(&g_opt_ver, 0);
