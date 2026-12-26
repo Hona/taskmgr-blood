@@ -6,3 +6,6 @@
 *.mp3
 *.m4a
 video/out/
+pkg/
+.blood-src/
+dist/

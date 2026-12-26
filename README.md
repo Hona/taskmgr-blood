@@ -2,7 +2,43 @@
 
 A native Windows 11 Task Manager replica built in [Blood](https://github.com/anomalyco/blood) (`pkg/ui`) with a zero-GPU-DLL software CPU renderer (`pkg_ui_sw`).
 
-> **Note:** Built and verified against Blood `v0.0.12` (split `pkg/ui_*` workspace layout). The upstream `pkg/` directory is not vendored here; place `pkg/abi` and `pkg/ui*` from Blood `v0.0.12` alongside `apps/` (with `pkg_ui_sw/` overlaid into `pkg/ui/win/` and `pkg/ui/package.blood`) to build.
+> **Build:** Blood `v0.0.23` on Windows, with `git` on the path: `./build.ps1` writes `taskmgr-blood.exe`. `pkg/` is not vendored here: `fetch-pkg.ps1` takes `abi` and `ui` from Blood `v0.0.19` and lays `pkg_ui_sw/` over them.
+
+![Processes tab](docs/processes.png)
+
+![Performance: CPU](docs/performance-cpu.png)
+
+## Install
+
+Download `taskmgr-blood-windows-x64.exe` from Releases and run it. It is a single file for 64-bit Windows 11; there is nothing to install. To build it yourself, `./build.ps1`.
+
+## Release
+
+Set `TM_VERSION` in `apps/taskmgr/c/tm_win.c`, add `docs/releases/v<version>.md`, merge, then push the tag `v<version>`. `release.yml` builds, checks and publishes; on a pull request it builds and checks only.
+
+## Command line
+
+| Option | Effect |
+|---|---|
+| `--tab <name>` | Open on `processes`, `performance`, `app-history`, `startup`, `users`, `details`, `services` or `settings` |
+| `--sub <n>` | Performance page: `0` CPU, `1` Memory, `2`+ disks, `18`+ networks, `34`+ GPUs |
+| `--screenshot <file>` | Save a PNG of the chosen view without showing a window, then exit |
+| `--delay <samples>` | One-second readings to collect before `--screenshot` (default 4) |
+| `--admin` | Restart as administrator |
+| `--version` | Print the version |
+| `--help` | Print the options |
+
+```powershell
+.\taskmgr-blood.exe --tab performance --sub 34 --screenshot gpu.png --delay 20
+```
+
+A screenshot shows your own process names and, on network pages, your IP addresses. Look before sharing one.
+
+## Live readings
+
+CPU, memory, disk, network and GPU are read from Windows each second; the GPU engine graphs, per-process GPU and temperature come from the display driver's own counters.
+
+Per-process **network** is the one reading Windows only gives administrators. Start the app as administrator (`--admin`, or right-click, Run as administrator) to fill that column; otherwise it shows a dash.
 
 ## Benchmarks
 
