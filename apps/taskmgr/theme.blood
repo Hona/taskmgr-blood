@@ -223,35 +223,31 @@ pub fn f_icon(pt: f32) -> ui.Font       { ui.Font.aligned(pt, FACE_ICONS, ui.Tex
 
 // Compact reusable UI helpers (pure)
 pub fn draw_txt<Msg>(mut v: ui.View<Msg>, key: str, text: str, font: ui.Font, col: ui.Color) {
-    v.text_box(key, text, .Hug, .Hug, font)
-    v.style(ui.Style { ink_color: .Some(col), text_trim: ui.TextTrim.Cap })
+    v.text_box(key, text, .Hug, .Hug, v.style(ui.Style { font: font, color: .Some(col), text_trim: ui.TextTrim.Cap }))
 }
 
 pub fn draw_txt_fill<Msg>(mut v: ui.View<Msg>, key: str, text: str, font: ui.Font, col: ui.Color) {
-    v.text_box(key, text, .Fill, .Hug, font)
-    v.style(ui.Style { ink_color: .Some(col), clip_children: true, text_trim: ui.TextTrim.Cap })
+    v.text_box(key, text, .Fill, .Hug, v.style(ui.Style { font: font, color: .Some(col), clip_children: true, text_trim: ui.TextTrim.Cap }))
 }
 
 pub fn draw_txt_fixed<Msg>(mut v: ui.View<Msg>, key: str, text: str, w: f32, font: ui.Font, col: ui.Color) {
-    v.text_box(key, text, .Fixed { pt: w }, .Hug, font)
-    v.style(ui.Style { ink_color: .Some(col), clip_children: true, text_trim: ui.TextTrim.Cap })
+    v.text_box(key, text, .Fixed { pt: w }, .Hug, v.style(ui.Style { font: font, color: .Some(col), clip_children: true, text_trim: ui.TextTrim.Cap }))
 }
 
 pub fn draw_glyph<Msg>(mut v: ui.View<Msg>, key: str, glyph: str, box_pt: f32, font_pt: f32, col: ui.Color) {
-    v.text_box(key, glyph, .Fixed { pt: box_pt }, .Fixed { pt: box_pt }, f_icon(font_pt))
-    v.style(ui.Style { ink_color: .Some(col) })
+    v.text_box(key, glyph, .Fixed { pt: box_pt }, .Fixed { pt: box_pt }, v.style(ui.Style { font: f_icon(font_pt), color: .Some(col) }))
 }
 
 pub fn draw_hline<Msg>(mut v: ui.View<Msg>, key: str, col: ui.Color) {
-    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, bg: col }, |mut v| {})
+    v.rect(key, ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(col) }) })
 }
 
 pub fn draw_vline<Msg>(mut v: ui.View<Msg>, key: str, h: f32, col: ui.Color) {
-    v.row(key, ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: h }, bg: col }, |mut v| {})
+    v.rect(key, ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: h }, style: v.style(ui.Style { bg: .Some(col) }) })
 }
 
 pub fn draw_vline_fill<Msg>(mut v: ui.View<Msg>, key: str, col: ui.Color) {
-    v.row(key, ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, bg: col }, |mut v| {})
+    v.rect(key, ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(col) }) })
 }
 
 pub fn draw_icon_img<Msg>(mut v: ui.View<Msg>, key: str, slot: i64, size: f32, icons: Vec<ui.ImageId>) {
@@ -272,7 +268,8 @@ pub fn draw_cmd_btn<Msg>(mut v: ui.View<Msg>, key: str, glyph: str, label: str, 
 
 pub fn draw_cmd_btn_pt<Msg>(mut v: ui.View<Msg>, key: str, glyph: str, label: str, enabled: bool, gpt: f32, move msg: Msg) {
     let ink = if enabled { c_text() } else { c_text_disabled() }
-    v.stack(key, ui.Box { w: .Hug, h: .Fixed { pt: 32.0 }, radius: 4.0 }, |mut v| {
+    v.stack(key, ui.Box { w: .Hug, h: .Fixed { pt: 32.0 }, style: v.style(ui.Style { radius: 4.0 }) }, |mut v| {
+        if enabled { v.on_click(move msg) }
         v.row("in", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 0.0 }, gap: 8.0, align: .Center }, |mut v| {
             if glyph.len > 0 {
                 draw_glyph(mut v, "ic", glyph, 16.0, gpt, ink)
@@ -283,17 +280,14 @@ pub fn draw_cmd_btn_pt<Msg>(mut v: ui.View<Msg>, key: str, glyph: str, label: st
                 })
             }
         })
-        if enabled {
-            v.button_box("hit", "", .Fill, .Fill, f_cmd(), move msg)
-            v.style(ui.Style { fill_color: .Some(ui.Color.clear()), border_w: 0.0, border_color: .Some(ui.Color.clear()) })
-        }
     })
 }
 
 pub fn draw_cmd_btn_hov<Msg>(mut v: ui.View<Msg>, key: str, glyph: str, label: str, enabled: bool, hovered: bool, icon_pt: f32, move msg: Msg) {
     let ink = if enabled { c_text() } else { c_text_disabled() }
     let bg = if enabled && hovered { c_cmd_hover() } else { ui.Color.clear() }
-    v.stack(key, ui.Box { w: .Hug, h: .Fixed { pt: 32.0 }, radius: 4.0, bg: bg }, |mut v| {
+    v.stack(key, ui.Box { w: .Hug, h: .Fixed { pt: 32.0 }, style: v.style(ui.Style { radius: 4.0, bg: .Some(bg) }) }, |mut v| {
+        if enabled { v.on_click(move msg) }
         v.row("in", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 0.0 }, gap: 8.0, align: .Center }, |mut v| {
             if glyph.len > 0 {
                 draw_glyph(mut v, "ic", glyph, 16.0, icon_pt, ink)
@@ -304,15 +298,11 @@ pub fn draw_cmd_btn_hov<Msg>(mut v: ui.View<Msg>, key: str, glyph: str, label: s
                 })
             }
         })
-        if enabled {
-            v.button_box("hit", "", .Fill, .Fill, f_cmd(), move msg)
-            v.style(ui.Style { fill_color: .Some(ui.Color.clear()), border_w: 0.0, border_color: .Some(ui.Color.clear()) })
-        }
     })
 }
 
 pub fn draw_cmd_sep<Msg>(mut v: ui.View<Msg>, key: str) {
-    v.row(key, ui.Box { w: .Fixed { pt: 1.3333 }, h: .Fixed { pt: 30.6667 }, bg: c_divider() }, |mut v| {})
+    v.rect(key, ui.Box { w: .Fixed { pt: 1.3333 }, h: .Fixed { pt: 30.6667 }, style: v.style(ui.Style { bg: .Some(c_divider()) }) })
 }
 
 pub fn draw_cmd_more<Msg>(mut v: ui.View<Msg>, key: str, move msg: Msg) {
@@ -321,12 +311,11 @@ pub fn draw_cmd_more<Msg>(mut v: ui.View<Msg>, key: str, move msg: Msg) {
 
 pub fn draw_cmd_more_hov<Msg>(mut v: ui.View<Msg>, key: str, hovered: bool, move msg: Msg) {
     let bg: ui.Color = if hovered { c_cmd_hover() } else { ui.Color.clear() }
-    v.stack(key, ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, radius: 4.0, bg: bg }, |mut v| {
+    v.stack(key, ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, style: v.style(ui.Style { radius: 4.0, bg: .Some(bg) }) }, |mut v| {
+        v.on_click(move msg)
         v.row("in", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 7.3333, top: 0.0, right: 0.0, bottom: 0.0 }, align: .Center }, |mut v| {
             draw_glyph(mut v, "ic", IC_MORE, 24.0, 19.5, c_text())
         })
-        v.button_box("hit", "", .Fill, .Fill, f_cmd(), move msg)
-        v.style(ui.Style { fill_color: .Some(ui.Color.clear()), border_w: 0.0, border_color: .Some(ui.Color.clear()) })
     })
 }
 
@@ -341,10 +330,6 @@ pub fn draw_cmd_bar<Msg>(mut v: ui.View<Msg>, key: str, title: str, right: |mut 
     draw_hline(mut v, "${key}_div", c_divider())
 }
 
-pub fn draw_hit_overlay<Msg>(mut v: ui.View<Msg>, key: str, move msg: Msg) {
-    v.button_box(key, "", .Fill, .Fill, f_small(), move msg)
-    v.style(ui.Style { fill_color: .Some(ui.Color.clear()), border_w: 0.0, border_color: .Some(ui.Color.clear()) })
-}
 
 // Centered muted empty-state message for a zero-row search result (keeps headers visible).
 pub fn draw_empty_state<Msg>(mut v: ui.View<Msg>, key: str, msg: str) {

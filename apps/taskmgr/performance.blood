@@ -51,16 +51,10 @@ priv fn perf_c_sub() -> ui.Color      { rgb(0xCDCDCDu32) } // REF sub-label / KP
 
 pub fn draw_performance(s: App, mut v: ui.View<Msg>) {
     let cw: f32 = card_w(s)
-    let sub_idx: u32 = perf_eff_sub(s)
+    let sub_idx = s.perf_sub
     let gsum: bool = s.perf_graph_summary
     let sview: bool = s.perf_summary_view
-    let side_w: f32 = if gsum {
-        perf_max_f32(cw - 2.6667, 200.0)
-    } else if cw < 680.0 {
-        172.0
-    } else {
-        PERF_SIDE_W
-    }
+    let side_w = perf_side_width(s)
     let det_outer: f32 = if gsum {
         0.0
     } else if sview {
@@ -74,7 +68,7 @@ pub fn draw_performance(s: App, mut v: ui.View<Msg>) {
     let more_y: f32 = TITLEBAR_H + 1.3333 + CMDBAR_H - 2.0
     let det_left: f32 = rail_w(s) + 1.3333 + (if sview { 0.0 } else { side_w })
     let det_x: f32 = det_left + PERF_DET_PAD_L
-    v.col("perf_root", ui.Box { w: .Fill, h: .Fill, gap: 0.0, bg: c_card_bg() }, |mut v| {
+    v.col("perf_root", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: v.style(ui.Style { bg: .Some(c_card_bg()) }) }, |mut v| {
         draw_perf_cmd_bar(mut v, more_x, more_y, sub_idx)
         v.row("perf_body", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }, |mut v| {
             if gsum {
@@ -107,7 +101,8 @@ priv fn draw_perf_cmd_bar(mut v: ui.View<Msg>, more_x: f32, more_y: f32, sub_idx
             draw_txt(mut v, "title", "Performance", f_page_title(), c_text())
         })
         v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
-        v.stack("run", ui.Box { w: .Hug, h: .Fixed { pt: 32.0 }, radius: 4.0 }, |mut v| {
+        v.stack("run", ui.Box { w: .Hug, h: .Fixed { pt: 32.0 }, style: v.style(ui.Style { radius: 4.0 }) }, |mut v| {
+            v.on_click(Msg.OpenModal { kind: ModalKind.RunNewTask, pid: 0u64, title: "Create new task" })
             v.row("in", ui.Box {
                 w: .Hug, h: .Fill,
                 pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 0.0 },
@@ -116,18 +111,17 @@ priv fn draw_perf_cmd_bar(mut v: ui.View<Msg>, more_x: f32, more_y: f32, sub_idx
                 draw_glyph(mut v, "ic", IC_RUN_TASK, 16.0, 15.5, c_text())
                 draw_txt(mut v, "lb", "Run new task", f_cmd(), c_text())
             })
-            v.button_box("hit", "", .Fill, .Fill, f_cmd(), Msg.OpenModal { kind: ModalKind.RunNewTask, pid: 0u64, title: "Create new task" })
-            v.style(ui.Style { fill_color: .Some(ui.Color.clear()), border_w: 0.0, border_color: .Some(ui.Color.clear()) })
         })
         v.spacer("sp_sep_l", .Fixed { pt: 5.3333 }, .Fixed { pt: 1.0 })
         v.col("sepw", ui.Box {
             w: .Fixed { pt: 1.333 }, h: .Fill, align: .Start,
         }, |mut v| {
             v.spacer("st", .Fixed { pt: 1.0 }, .Fixed { pt: 8.667 })
-            v.row("sep", ui.Box { w: .Fill, h: .Fixed { pt: 30.667 }, bg: c_divider() }, |mut v| {})
+            v.rect("sep", ui.Box { w: .Fill, h: .Fixed { pt: 30.667 }, style: v.style(ui.Style { bg: .Some(c_divider()) }) })
         })
         v.spacer("sp_sep_r", .Fixed { pt: 6.0 }, .Fixed { pt: 1.0 })
-        v.stack("more", ui.Box { w: .Hug, h: .Fixed { pt: 32.0 }, radius: 4.0 }, |mut v| {
+        v.stack("more", ui.Box { w: .Hug, h: .Fixed { pt: 32.0 }, style: v.style(ui.Style { radius: 4.0 }) }, |mut v| {
+            v.on_click(Msg.OpenMenu { kind: MenuKind.PerfMore, x: more_x, y: more_y, pid: 0u64, idx: sub_idx, text: "" })
             v.row("in", ui.Box {
                 w: .Hug, h: .Fill,
                 pad: ui.Insets { left: 5.0, top: 0.0, right: 6.0, bottom: 0.0 },
@@ -135,11 +129,9 @@ priv fn draw_perf_cmd_bar(mut v: ui.View<Msg>, more_x: f32, more_y: f32, sub_idx
             }, |mut v| {
                 draw_glyph(mut v, "ic", IC_MORE, 24.0, 19.5, c_text())
             })
-            v.button_box("hit", "", .Fill, .Fill, f_cmd(), Msg.OpenMenu { kind: MenuKind.PerfMore, x: more_x, y: more_y, pid: 0u64, idx: sub_idx, text: "" })
-            v.style(ui.Style { fill_color: .Some(ui.Color.clear()), border_w: 0.0, border_color: .Some(ui.Color.clear()) })
         })
     })
-    v.row("perf_cmd_div", ui.Box { w: .Fill, h: .Fixed { pt: PERF_CMD_DIV_H }, bg: c_divider() }, |mut v| {})
+    v.rect("perf_cmd_div", ui.Box { w: .Fill, h: .Fixed { pt: PERF_CMD_DIV_H }, style: v.style(ui.Style { bg: .Some(c_divider()) }) })
 }
 
 priv fn perf_max_f32(a: f32, b: f32) -> f32 {
@@ -173,26 +165,14 @@ priv fn perf_kind_of(sub: u32) -> u32 {
     }
 }
 
-// Validate perf_sub against the live sidebar items: unknown ids fall back to CPU.
-priv fn perf_eff_sub(s: App) -> u32 {
-    let n: u64 = s.snap.perf_sides.len()
-    if s.perf_sub == 0u32 || s.perf_sub == 1u32 || n == 0u64 {
-        return s.perf_sub
-    }
-    let i: u64 = 0u64
-    while i < n {
-        if s.snap.perf_sides[i].id == s.perf_sub {
-            return s.perf_sub
-        }
-        i += 1u64
-    }
-    0u32
+priv fn label_or(text: str, fallback: str) -> view str {
+    if text.len > 0 { text } else { fallback }
 }
 
 // Safe access to the active sub-view string table ("" when out of range).
-priv fn pv(s: App, i: u64) -> str {
+priv fn pv(s: App, i: u64) -> view str {
     if i < s.snap.perf_vals.len() {
-        s.snap.perf_vals[i].clone()
+        s.snap.perf_vals[i]
     } else {
         ""
     }
@@ -210,101 +190,173 @@ priv fn perf_side_item_hx(line2: str, hide_g: bool) -> f32 {
     }
 }
 
+
 // Thin 4pt #606060 overlay scrollbar thumb at the right edge of the sidebar.
-priv fn perf_side_scrollbar<Msg>(mut v: ui.View<Msg>, side_w: f32, view_h: f32, total_h: f32, scroll: f32, max_scroll: f32) {
+priv fn perf_side_scrollbar(mut v: ui.View<Msg>, view_h: f32, total_h: f32, scroll: f32, max_scroll: f32) {
     let track_top: f32 = 4.0
     let track_h: f32 = perf_max_f32(view_h - 8.0, 16.0)
     let thumb_h: f32 = perf_clamp_f32(track_h * view_h / total_h, 24.0, track_h)
     let frac: f32 = if max_scroll > 0.0 { perf_clamp_f32(scroll / max_scroll, 0.0, 1.0) } else { 0.0 }
     let thumb_y: f32 = track_top + (track_h - thumb_h) * frac
-    let sb_x: f32 = perf_max_f32(side_w - 5.0, 0.0)
-    v.col("perf_sb_w", ui.Box { w: .Fill, h: .Fill }, |mut v| {
-        v.spacer("sbt", .Fixed { pt: 1.0 }, .Fixed { pt: thumb_y })
-        v.row("sbr", ui.Box { w: .Fill, h: .Fixed { pt: thumb_h } }, |mut v| {
-            v.spacer("sbl", .Fixed { pt: sb_x }, .Fixed { pt: 1.0 })
-            v.row("sbtb", ui.Box { w: .Fixed { pt: 4.0 }, h: .Fixed { pt: thumb_h }, bg: rgb(0x606060u32), radius: 2.0 }, |mut v| {})
+    v.row("perf_sb_w", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+        v.spacer("gutter", .Fill, .Fixed { pt: 1.0 })
+        v.col("track", ui.Box { w: .Fixed { pt: 8.0 }, h: .Fill, align: .Center }, |mut v| {
+            bind_scrollbar(mut v, 1, track_top, thumb_y - track_top, thumb_h)
+            v.spacer("top", .Fixed { pt: 1.0 }, .Fixed { pt: thumb_y })
+            v.rect("thumb", ui.Box { w: .Fixed { pt: 4.0 }, h: .Fixed { pt: thumb_h }, style: v.style(ui.Style { bg: .Some(rgb(0x606060u32)), radius: 2.0 }) })
         })
     })
 }
 
-// Left sidebar: one card per performance counter (60.67pt with 1 line, 70pt
-// with 2 lines), a 60x(40..49.33) sparkline and a top-aligned text block.
-// Selected item uses #272727; hovered unselected item uses #222222.
-// Driven by s.perf_side_scroll (clamped); scroll == 0 renders identically to
-// the locked reference layout. When gsum is true the sidebar expands across
-// the full body width (Graph summary view) and renders a wide graph per item.
-priv fn draw_perf_side(mut v: ui.View<Msg>, s: App, side_w: f32, sub_idx: u32, gsum: bool) {
-    let mx: f32 = s.mouse_x
-    let my: f32 = s.mouse_y
-    let overlays_open: bool = !(s.menu_kind is MenuKind.None) || !(s.modal is ModalKind.None)
-    let hide_g: bool = s.perf_hide_graphs
-    let bg_w: f32 = if side_w < 200.0 { side_w - 12.0 } else { PERF_SIDE_BG_W }
-    let n: u64 = s.snap.perf_sides.len()
-    let view_h: f32 = perf_view_h(s)
-    let base_y: f32 = PERF_CARD_TOP + CMDBAR_H + PERF_CMD_DIV_H
+priv const SUMMARY_ROW_H: f32 = 92.0
+priv const SUMMARY_GAP: f32 = 8.0
+priv const SUMMARY_PAD: f32 = 10.0
 
-    if gsum {
-        let padl: f32 = 16.0
-        let padr: f32 = 16.0
-        let padt: f32 = 10.0
-        let padb: f32 = 10.0
-        let row_h: f32 = 92.0
-        let row_gap: f32 = 8.0
-        let gtotal_h: f32 = padt + padb + n.to_f32() * row_h + (if n > 1u64 { (n - 1u64).to_f32() * row_gap } else { 0.0 })
-        let gmax_scroll: f32 = perf_max_f32(gtotal_h - view_h, 0.0)
-        let gscroll: f32 = perf_clamp_f32(s.perf_side_scroll, 0.0, gmax_scroll)
-        let gfirst: u64 = n
-        let glead: f32 = 0.0
-        let gcum: f32 = padt
-        let i0: u64 = 0u64
-        while i0 < n {
-            if gcum + row_h > gscroll {
-                gfirst = i0
-                let ly: f32 = gcum - gscroll
-                glead = if ly > 0.0 { ly } else { 0.0 }
-                break
-            }
-            gcum += row_h + row_gap
-            i0 += 1u64
+fn perf_side_width(s: App) -> f32 {
+    if s.perf_graph_summary { return perf_max_f32(card_w(s) - 2.6667, 200.0) }
+    if s.perf_summary_view { return 0.0 }
+    if card_w(s) < 680.0 { 172.0 } else { PERF_SIDE_W }
+}
+
+priv fn side_top(s: App) -> f32 {
+    if s.perf_graph_summary { SUMMARY_PAD } else { PERF_SIDE_PAD_T }
+}
+
+priv fn side_row_h(s: App, i: u64) -> f32 {
+    if s.perf_graph_summary { SUMMARY_ROW_H } else {
+        perf_side_item_hx(s.snap.perf_sides[i].line2, s.perf_hide_graphs)
+    }
+}
+
+priv fn side_total_h(s: App) -> f32 {
+    let n = s.snap.perf_sides.len()
+    if s.perf_graph_summary {
+        let gaps = if n > 0 { (n - 1).to_f32() * SUMMARY_GAP } else { 0.0 }
+        return 2.0 * SUMMARY_PAD + n.to_f32() * SUMMARY_ROW_H + gaps
+    }
+    let h = PERF_SIDE_PAD_T + PERF_SIDE_PAD_B
+    for i in 0u64..n { h += side_row_h(s, i) }
+    h
+}
+
+fn perf_side_max_scroll(s: App) -> f32 {
+    perf_max_f32(side_total_h(s) - perf_view_h(s), 0.0)
+}
+
+fn perf_side_at(s: App, x: f32, y: f32) -> i64 {
+    let left = rail_w(s) + 1.3333
+    let top = PERF_CARD_TOP + CMDBAR_H + PERF_CMD_DIV_H
+    if x < left || x >= left + perf_side_width(s) || y < top || y >= top + perf_view_h(s) { return -1 }
+    let local = y - top + perf_clamp_f32(s.perf_side_scroll, 0.0, perf_side_max_scroll(s))
+    let pos = side_top(s)
+    for i in 0u64..s.snap.perf_sides.len() {
+        if local < pos { return -1 }
+        pos += side_row_h(s, i)
+        if local < pos { return i.to_i64() }
+        if s.perf_graph_summary { pos += SUMMARY_GAP }
+    }
+    -1
+}
+
+fn reveal_perf_side(mut s: App, i: u64) {
+    let start = side_top(s)
+    for k in 0u64..i {
+        start += side_row_h(s, k)
+        if s.perf_graph_summary { start += SUMMARY_GAP }
+    }
+    let bottom = start + side_row_h(s, i)
+    if s.perf_side_scroll > start { s.perf_side_scroll = if i == 0 { 0.0 } else { start } }
+    if s.perf_side_scroll + perf_view_h(s) < bottom { s.perf_side_scroll = bottom - perf_view_h(s) }
+}
+
+// Move by visible cards, not by hardware ID: device IDs can be sparse.
+fn move_perf_selection(mut s: App, code: i64) {
+    let n = s.snap.perf_sides.len()
+    if n == 0 { return }
+    let i = 0u64
+    while i < n && s.snap.perf_sides[i].id != s.perf_sub { i += 1 }
+    if code == 14 {
+        i = n - 1
+    } else if code == 13 || i == n {
+        i = 0
+    } else if code == 9 {
+        i = if i == 0 { n - 1 } else { i - 1 }
+    } else if code == 10 {
+        i = if i + 1 == n { 0 } else { i + 1 }
+    } else {
+        let down = code == 12
+        let page = perf_view_h(s)
+        let gap = if s.perf_graph_summary { SUMMARY_GAP } else { 0.0 }
+        let distance = 0.0f32
+        while (down && i + 1 < n) || (!down && i > 0) {
+            let next = if down { i + 1 } else { i - 1 }
+            let step = side_row_h(s, if down { i } else { next }) + gap
+            if distance > 0.0 && distance + step > page { break }
+            distance += step
+            i = next
         }
-        let text_w: f32 = if side_w > 660.0 { 240.0 } else { 180.0 }
-        let graph_w: f32 = perf_max_f32(side_w - 70.0 - text_w, 120.0)
-        let graph_h: f32 = row_h - 20.0
-        let hx0: f32 = rail_w(s) + 1.3333
-        let hx1: f32 = hx0 + side_w
-        v.stack("perf_side_root", ui.Box { w: .Fixed { pt: side_w }, h: .Fill, clip: true }, |mut v| {
+    }
+    let id = s.snap.perf_sides[i].id
+    if id != s.perf_sub {
+        s.perf_sub = id
+        s.want_refresh = true
+    }
+    if i == 0 { s.perf_side_scroll = 0.0 } else if i + 1 == n { s.perf_side_scroll = perf_side_max_scroll(s) } else { reveal_perf_side(mut s, i) }
+}
+
+// Cards share one scroll offset with keyboard focus and hit testing. A partially
+// visible first card is clipped, not shifted down over the last row.
+priv fn draw_perf_side(mut v: ui.View<Msg>, s: App, side_w: f32, sub_idx: u32, gsum: bool) {
+    let hide_g = s.perf_hide_graphs
+    let bg_w = if side_w < 200.0 { side_w - 12.0 } else { PERF_SIDE_BG_W }
+    let text_w = if side_w > 660.0 { 240.0f32 } else { 180.0f32 }
+    let graph_w = perf_max_f32(side_w - 70.0 - text_w, 120.0)
+    let view_h = perf_view_h(s)
+    let total_h = side_total_h(s)
+    let max_scroll = perf_max_f32(total_h - view_h, 0.0)
+    let scroll = perf_clamp_f32(s.perf_side_scroll, 0.0, max_scroll)
+    let pad_l = if gsum { 16.0 } else { PERF_SIDE_PAD_L }
+    let pad_r = if gsum { 16.0 } else { PERF_SIDE_PAD_R }
+    let gap = if gsum { SUMMARY_GAP } else { 0.0 }
+    let n = s.snap.perf_sides.len()
+    let start = side_top(s) - scroll
+    let first: u64 = 0
+    while first < n && start + side_row_h(s, first) <= 0.0 {
+        start += side_row_h(s, first) + gap
+        first += 1
+    }
+    let lead = perf_max_f32(0.0, start)
+    let cut = perf_max_f32(0.0, -start)
+    let hit = if s.menu_kind is MenuKind.None && s.modal is ModalKind.None {
+        perf_side_at(s, s.mouse_x, s.mouse_y)
+    } else { -1i64 }
+    v.stack("perf_side_root", ui.Box { w: .Fixed { pt: side_w }, h: .Fill, style: v.style(ui.Style { clip_children: true }) }, |mut v| {
+        v.row("clip", ui.Box { w: .Fill, h: .Fill, align: .End }, |mut v| {
             v.col("perf_side", ui.Box {
-                w: .Fill, h: .Fill,
-                pad: ui.Insets { left: padl, top: 0.0, right: padr, bottom: 0.0 },
-                gap: 0.0, clip: true, align: .Start,
+                w: .Fill, h: .Fixed { pt: view_h + cut },
+                pad: ui.Insets { left: pad_l, top: lead, right: pad_r, bottom: 0.0 }, gap, align: .Start
             }, |mut v| {
-                let start_y: f32 = 0.0
-                if gfirst < n && glead > 0.0 {
-                    v.spacer("gsum_lead", .Fixed { pt: 1.0 }, .Fixed { pt: glead })
-                    start_y = glead
-                }
-                if gfirst < n {
-                    let ri: u64 = gfirst
-                    let ry: f32 = start_y
-                    while ri < n {
-                        let id: u32 = s.snap.perf_sides[ri].id
-                        let is_sel: bool = id == sub_idx
-                        let title: str = s.snap.perf_sides[ri].title
-                        let line1: str = s.snap.perf_sides[ri].line1
-                        let line2: str = s.snap.perf_sides[ri].line2
-                        let hist: [f32; 60] = s.snap.perf_sides[ri].hist
-                        let iy_abs: f32 = base_y + ry
-                        let hov: bool = (!overlays_open) && (!is_sel) && mx >= hx0 && mx < hx1 && my >= iy_abs && my < iy_abs + row_h
-                        let bgc: ui.Color = if is_sel { c_side_sel() } else if hov { c_side_hover() } else { ui.Color.clear() }
-                        v.stack("gs_${ri}", ui.Box { w: .Fill, h: .Fixed { pt: row_h }, bg: bgc, radius: 6.0 }, |mut v| {
+                let y = start
+                for i in first..n {
+                    if y >= view_h { break }
+                    let id = s.snap.perf_sides[i].id
+                    let title = s.snap.perf_sides[i].title
+                    let line1 = s.snap.perf_sides[i].line1
+                    let line2 = s.snap.perf_sides[i].line2
+                    let ih = side_row_h(s, i)
+                    let is_sel = id == sub_idx
+                    let bgc = if is_sel { c_side_sel() } else if hit == i.to_i64() { c_side_hover() } else { ui.Color.clear() }
+                    if gsum {
+                        v.stack("gs_${i}", ui.Box { w: .Fill, h: .Fixed { pt: ih }, style: v.style(ui.Style { bg: .Some(bgc), radius: 6.0 }) }, |mut v| {
+                            v.on_click(Msg.SelectPerfSub { sub: id })
                             v.row("in", ui.Box {
                                 w: .Fill, h: .Fill,
                                 pad: ui.Insets { left: 12.0, top: 0.0, right: 12.0, bottom: 0.0 },
                                 gap: 14.0, align: .Center,
                             }, |mut v| {
-                                v.col("gtxt", ui.Box { w: .Fixed { pt: text_w }, h: .Hug, gap: 0.0, clip: true, align: .Start }, |mut v| {
+                                v.col("gtxt", ui.Box { w: .Fixed { pt: text_w }, h: .Hug, gap: 0.0, align: .Start, style: v.style(ui.Style { clip_children: true }) }, |mut v| {
                                     draw_txt_fill(mut v, "t", title, perf_f_side_t(), c_text())
-                                    v.col("gtxt2", ui.Box { w: .Fill, h: .Hug, gap: 0.667, clip: true, align: .Start }, |mut v| {
+                                    v.col("gtxt2", ui.Box { w: .Fill, h: .Hug, gap: 0.667, align: .Start, style: v.style(ui.Style { clip_children: true }) }, |mut v| {
                                         draw_txt_fill(mut v, "l1", line1, perf_f_side_s(), perf_c_side_sub())
                                         if line2.len > 0 {
                                             draw_txt_fill(mut v, "l2", line2, perf_f_side_s(), perf_c_side_sub())
@@ -313,156 +365,94 @@ priv fn draw_perf_side(mut v: ui.View<Msg>, s: App, side_w: f32, sub_idx: u32, g
                                 })
                                 v.col("gmgw", ui.Box { w: .Fill, h: .Fill, align: .Start }, |mut v| {
                                     v.row("gmgc", ui.Box { w: .Fill, h: .Fill, align: .Center }, |mut v| {
-                                        draw_mini_graph(mut v, "mg", graph_w, graph_h, hist, s.dpi_scale)
+                                        draw_mini_graph(mut v, "mg", graph_w, ih - 20.0, s.snap.perf_sides[i].hist, s.dpi_scale)
                                     })
                                 })
                             })
-                            draw_hit_overlay(mut v, "hit", Msg.SelectPerfSub { sub: id })
                         })
-                        ry += row_h + row_gap
-                        ri += 1u64
+                    } else {
+                        let mh: f32 = ih - PERF_MINI_VPAD
+                        let tpad: f32 = if hide_g {
+                            if line2.len > 0 { 0.0 } else { 3.0 }
+                        } else {
+                            6.27
+                        }
+                        v.stack("ps_${i}", ui.Box {
+                            w: .Fill, h: .Fixed { pt: ih },
+                        }, |mut v| {
+                            v.on_click(Msg.SelectPerfSub { sub: id })
+                            // Highlight card width clamps at compact sidebar widths;
+                            // 305px at the default 222pt sidebar (REF x=369..673).
+                            v.rect("bg", ui.Box { w: .Fixed { pt: bg_w }, h: .Fill, style: v.style(ui.Style { bg: .Some(bgc) }) })
+                            if hide_g {
+                                v.row("in", ui.Box {
+                                    w: .Fill, h: .Fill,
+                                    pad: ui.Insets { left: 10.0, top: 0.0, right: 0.0, bottom: 0.0 },
+                                    gap: 0.0, align: .Center,
+                                }, |mut v| {
+                                    v.col("txtw", ui.Box {
+                                        w: .Fill, h: .Fill, pad: ui.Insets { left: 0.0, top: tpad, right: 0.0, bottom: 0.0 }, align: .Start,
+                                        style: v.style(ui.Style { clip_children: true })
+                                    }, |mut v| {
+                                        v.col("txt", ui.Box { w: .Fill, h: .Hug, gap: 0.0, align: .Start, style: v.style(ui.Style { clip_children: true }) }, |mut v| {
+                                            draw_txt_fill(mut v, "t", title, perf_f_side_t(), c_text())
+                                            v.col("txt2", ui.Box {
+                                                w: .Fill, h: .Hug, pad: ui.Insets { left: 1.3333, top: 0.0, right: 0.0, bottom: 0.0 }, gap: 0.667, align: .Start,
+                                                style: v.style(ui.Style { clip_children: true })
+                                            }, |mut v| {
+                                                draw_txt_fill(mut v, "l1", line1, perf_f_side_s(), perf_c_side_sub())
+                                                if line2.len > 0 {
+                                                    draw_txt_fill(mut v, "l2", line2, perf_f_side_s(), perf_c_side_sub())
+                                                }
+                                            })
+                                        })
+                                    })
+                                })
+                            } else {
+                                v.row("in", ui.Box {
+                                    w: .Fill, h: .Fill,
+                                    pad: ui.Insets { left: 10.0, top: 0.0, right: 0.0, bottom: 0.0 }, gap: 10.0, align: .Center,
+                                }, |mut v| {
+                                    v.col("mgw", ui.Box {
+                                        w: .Fixed { pt: PERF_MINI_W }, h: .Fill, align: .Start,
+                                    }, |mut v| {
+                                        v.row("mgc", ui.Box {
+                                            w: .Fill, h: .Fill,
+                                            pad: ui.Insets { left: 0.0, top: 0.667, right: 0.0, bottom: 0.0 },
+                                            align: .Center,
+                                        }, |mut v| {
+                                            let m_sc: u32 = if id == 0u32 { 0x39B8E3u32 } else if id == 1u32 { 0x5C9EFAu32 } else if id < 18u32 { 0x4DB865u32 } else if id < 34u32 { 0xDB5B81u32 } else { 0xD966ECu32 }
+                                            let m_fc: u32 = if id == 0u32 { 0x162D38u32 } else if id == 1u32 { 0x19273Eu32 } else if id < 18u32 { 0x172D1Eu32 } else if id < 34u32 { 0x381924u32 } else { 0x351B3Au32 }
+                                            draw_mini_graph_col(mut v, "mg", PERF_MINI_W, mh, s.snap.perf_sides[i].hist, s.dpi_scale, m_sc, m_fc)
+                                        })
+                                    })
+                                    v.col("txtw", ui.Box {
+                                        w: .Fill, h: .Fill, pad: ui.Insets { left: 0.0, top: tpad, right: 0.0, bottom: 0.0 }, align: .Start,
+                                        style: v.style(ui.Style { clip_children: true })
+                                    }, |mut v| {
+                                        v.col("txt", ui.Box { w: .Fill, h: .Hug, gap: 0.0, align: .Start, style: v.style(ui.Style { clip_children: true }) }, |mut v| {
+                                            draw_txt_fill(mut v, "t", title, perf_f_side_t(), c_text())
+                                            v.col("txt2", ui.Box {
+                                                w: .Fill, h: .Hug, pad: ui.Insets { left: 1.3333, top: 0.0, right: 0.0, bottom: 0.0 }, gap: 0.667, align: .Start,
+                                                style: v.style(ui.Style { clip_children: true })
+                                            }, |mut v| {
+                                                draw_txt_fill(mut v, "l1", line1, perf_f_side_s(), perf_c_side_sub())
+                                                if line2.len > 0 {
+                                                    draw_txt_fill(mut v, "l2", line2, perf_f_side_s(), perf_c_side_sub())
+                                                }
+                                            })
+                                        })
+                                    })
+                                })
+                            }
+                        })
                     }
+                    y += ih + gap
                 }
             })
-            if gtotal_h > view_h {
-                perf_side_scrollbar(mut v, side_w, view_h, gtotal_h, gscroll, gmax_scroll)
-            }
-        })
-        return
-    }
-
-    let sum_ih: f32 = 0.0
-    let k: u64 = 0u64
-    while k < n {
-        sum_ih += perf_side_item_hx(s.snap.perf_sides[k].line2, hide_g)
-        k += 1u64
-    }
-    let total_h: f32 = PERF_SIDE_PAD_T + sum_ih + PERF_SIDE_PAD_B
-    let max_scroll: f32 = perf_max_f32(total_h - view_h, 0.0)
-    let scroll: f32 = perf_clamp_f32(s.perf_side_scroll, 0.0, max_scroll)
-    let first: u64 = n
-    let lead: f32 = 0.0
-    let cum: f32 = PERF_SIDE_PAD_T
-    let i0: u64 = 0u64
-    while i0 < n {
-        let ih0: f32 = perf_side_item_hx(s.snap.perf_sides[i0].line2, hide_g)
-        if cum + ih0 > scroll {
-            first = i0
-            let ly: f32 = cum - scroll
-            lead = if ly > 0.0 { ly } else { 0.0 }
-            break
-        }
-        cum += ih0
-        i0 += 1u64
-    }
-    let hx0: f32 = rail_w(s) + 1.3333 + PERF_SIDE_PAD_L
-    let hx1: f32 = hx0 + bg_w
-    let pad_top: f32 = if scroll > 0.0 { 0.0 } else { PERF_SIDE_PAD_T }
-    let pad_bot: f32 = if scroll > 0.0 { 0.0 } else { PERF_SIDE_PAD_B }
-    v.stack("perf_side_root", ui.Box { w: .Fixed { pt: side_w }, h: .Fill, clip: true }, |mut v| {
-        v.col("perf_side", ui.Box {
-            w: .Fill, h: .Fill,
-            pad: ui.Insets { left: PERF_SIDE_PAD_L, top: pad_top, right: PERF_SIDE_PAD_R, bottom: pad_bot },
-            gap: 0.0, clip: true, align: .Start,
-        }, |mut v| {
-            let cur_y: f32 = 0.0
-            if first < n && scroll > 0.0 {
-                if lead > 0.0 {
-                    v.spacer("scroll_lead", .Fixed { pt: 1.0 }, .Fixed { pt: lead })
-                    cur_y = lead
-                }
-            }
-            if first < n {
-                let i: u64 = first
-                while i < n {
-                    let id: u32 = s.snap.perf_sides[i].id
-                    let is_sel: bool = id == sub_idx
-                    let title: str = s.snap.perf_sides[i].title
-                    let line1: str = s.snap.perf_sides[i].line1
-                    let line2: str = s.snap.perf_sides[i].line2
-                    let hist: [f32; 60] = s.snap.perf_sides[i].hist
-                    let ih: f32 = perf_side_item_hx(line2, hide_g)
-                    let iy_abs: f32 = base_y + pad_top + cur_y
-                    let hov: bool = (!overlays_open) && (!is_sel) && mx >= hx0 && mx < hx1 && my >= iy_abs && my < iy_abs + ih
-                    let bgc: ui.Color = if is_sel { c_side_sel() } else if hov { c_side_hover() } else { ui.Color.clear() }
-                    let mh: f32 = ih - PERF_MINI_VPAD
-                    let tpad: f32 = if hide_g {
-                        if line2.len > 0 { 0.0 } else { 3.0 }
-                    } else {
-                        6.27
-                    }
-                    v.stack("ps_${i}", ui.Box {
-                        w: .Fill, h: .Fixed { pt: ih },
-                    }, |mut v| {
-                        // Highlight card width clamps at compact sidebar widths;
-                        // 305px at the default 222pt sidebar (REF x=369..673).
-                        v.row("bg", ui.Box { w: .Fixed { pt: bg_w }, h: .Fill, bg: bgc }, |mut v| {})
-                        if hide_g {
-                            v.row("in", ui.Box {
-                                w: .Fill, h: .Fill,
-                                pad: ui.Insets { left: 10.0, top: 0.0, right: 0.0, bottom: 0.0 },
-                                gap: 0.0, align: .Center,
-                            }, |mut v| {
-                                v.col("txtw", ui.Box {
-                                    w: .Fill, h: .Fill,
-                                    pad: ui.Insets { left: 0.0, top: tpad, right: 0.0, bottom: 0.0 },
-                                    clip: true, align: .Start,
-                                }, |mut v| {
-                                    v.col("txt", ui.Box { w: .Fill, h: .Hug, gap: 0.0, clip: true, align: .Start }, |mut v| {
-                                        draw_txt_fill(mut v, "t", title, perf_f_side_t(), c_text())
-                                        v.col("txt2", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 1.3333, top: 0.0, right: 0.0, bottom: 0.0 }, gap: 0.667, clip: true, align: .Start }, |mut v| {
-                                            draw_txt_fill(mut v, "l1", line1, perf_f_side_s(), perf_c_side_sub())
-                                            if line2.len > 0 {
-                                                draw_txt_fill(mut v, "l2", line2, perf_f_side_s(), perf_c_side_sub())
-                                            }
-                                        })
-                                    })
-                                })
-                            })
-                        } else {
-                            v.row("in", ui.Box {
-                                w: .Fill, h: .Fill,
-                                pad: ui.Insets { left: 10.0, top: 0.0, right: 0.0, bottom: 0.0 }, gap: 10.0, align: .Center,
-                            }, |mut v| {
-                                v.col("mgw", ui.Box {
-                                    w: .Fixed { pt: PERF_MINI_W }, h: .Fill, align: .Start,
-                                }, |mut v| {
-                                    v.row("mgc", ui.Box {
-                                        w: .Fill, h: .Fill,
-                                        pad: ui.Insets { left: 0.0, top: 0.667, right: 0.0, bottom: 0.0 },
-                                        align: .Center,
-                                    }, |mut v| {
-                                        let m_sc: u32 = if id == 0u32 { 0x39B8E3u32 } else if id == 1u32 { 0x5C9EFAu32 } else if id < 18u32 { 0x4DB865u32 } else if id < 34u32 { 0xDB5B81u32 } else { 0xD966ECu32 }
-                                        let m_fc: u32 = if id == 0u32 { 0x162D38u32 } else if id == 1u32 { 0x19273Eu32 } else if id < 18u32 { 0x172D1Eu32 } else if id < 34u32 { 0x381924u32 } else { 0x351B3Au32 }
-                                        draw_mini_graph_col(mut v, "mg", PERF_MINI_W, mh, hist, s.dpi_scale, m_sc, m_fc)
-                                    })
-                                })
-                                v.col("txtw", ui.Box {
-                                    w: .Fill, h: .Fill,
-                                    pad: ui.Insets { left: 0.0, top: tpad, right: 0.0, bottom: 0.0 },
-                                    clip: true, align: .Start,
-                                }, |mut v| {
-                                    v.col("txt", ui.Box { w: .Fill, h: .Hug, gap: 0.0, clip: true, align: .Start }, |mut v| {
-                                        draw_txt_fill(mut v, "t", title, perf_f_side_t(), c_text())
-                                        v.col("txt2", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 1.3333, top: 0.0, right: 0.0, bottom: 0.0 }, gap: 0.667, clip: true, align: .Start }, |mut v| {
-                                            draw_txt_fill(mut v, "l1", line1, perf_f_side_s(), perf_c_side_sub())
-                                            if line2.len > 0 {
-                                                draw_txt_fill(mut v, "l2", line2, perf_f_side_s(), perf_c_side_sub())
-                                            }
-                                        })
-                                    })
-                                })
-                            })
-                        }
-                        draw_hit_overlay(mut v, "hit", Msg.SelectPerfSub { sub: id })
-                    })
-                    cur_y += ih
-                    i += 1u64
-                }
-            }
         })
         if total_h > view_h {
-            perf_side_scrollbar(mut v, side_w, view_h, total_h, scroll, max_scroll)
+            perf_side_scrollbar(mut v, view_h, total_h, scroll, max_scroll)
         }
     })
 }
@@ -471,9 +461,8 @@ priv fn draw_perf_side(mut v: ui.View<Msg>, s: App, side_w: f32, sub_idx: u32, g
 priv fn draw_perf_detail<Msg>(mut v: ui.View<Msg>, s: App, sub_idx: u32, det_x: f32, avail_w: f32, avail_h: f32) {
     let kind: u32 = perf_kind_of(sub_idx)
     v.col("perf_det", ui.Box {
-        w: .Fill, h: .Fill, gap: 0.0,
-        pad: ui.Insets { left: PERF_DET_PAD_L - 2.0, top: PERF_DET_PAD_T, right: PERF_DET_PAD_R, bottom: PERF_DET_PAD_B },
-        clip: true, align: .Start,
+        w: .Fill, h: .Fill, gap: 0.0, pad: ui.Insets { left: PERF_DET_PAD_L - 2.0, top: PERF_DET_PAD_T, right: PERF_DET_PAD_R, bottom: PERF_DET_PAD_B }, align: .Start,
+        style: v.style(ui.Style { clip_children: true })
     }, |mut v| {
         if kind == 0u32 {
             draw_perf_cpu(mut v, s, avail_w, avail_h)
@@ -550,7 +539,7 @@ priv fn draw_signal_row<Msg>(mut v: ui.View<Msg>, key: str, label: str, bars: i6
                 let top_sp: f32 = 17.0 - bh
                 v.col("bw_${bi}", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fixed { pt: 17.0 }, gap: 0.0 }, |mut v| {
                     if top_sp > 0.0 { v.spacer("bs_${bi}", .Fixed { pt: 1.0 }, .Fixed { pt: top_sp }) }
-                    v.row("b_${bi}", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fixed { pt: bh }, bg: bc }, |mut v| {})
+                    v.rect("b_${bi}", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fixed { pt: bh }, style: v.style(ui.Style { bg: .Some(bc) }) })
                 })
             }
         })
@@ -603,21 +592,21 @@ priv fn draw_graph_row_col<Msg>(mut v: ui.View<Msg>, key: str, w: f32, h: f32, h
 // ---------------------------------------------------------------------------
 priv fn draw_perf_cpu<Msg>(mut v: ui.View<Msg>, s: App, avail_w: f32, avail_h: f32) {
     let brand: str = s.snap.cpu_brand
-    let v0: str = pv(s, 0u64)
-    let v1: str = pv(s, 1u64)
-    let v2: str = pv(s, 2u64)
-    let v3: str = pv(s, 3u64)
-    let v4: str = pv(s, 4u64)
-    let v5: str = pv(s, 5u64)
-    let v6: str = pv(s, 6u64)
-    let v7: str = pv(s, 7u64)
-    let v8: str = pv(s, 8u64)
-    let v9: str = pv(s, 9u64)
-    let v10: str = pv(s, 10u64)
-    let v11: str = pv(s, 11u64)
-    let v12: str = pv(s, 12u64)
-    let v13: str = pv(s, 13u64)
-    let v14: str = pv(s, 14u64)
+    let v0 = pv(s, 0u64)
+    let v1 = pv(s, 1u64)
+    let v2 = pv(s, 2u64)
+    let v3 = pv(s, 3u64)
+    let v4 = pv(s, 4u64)
+    let v5 = pv(s, 5u64)
+    let v6 = pv(s, 6u64)
+    let v7 = pv(s, 7u64)
+    let v8 = pv(s, 8u64)
+    let v9 = pv(s, 9u64)
+    let v10 = pv(s, 10u64)
+    let v11 = pv(s, 11u64)
+    let v12 = pv(s, 12u64)
+    let v13 = pv(s, 13u64)
+    let v14 = pv(s, 14u64)
     let h1: [f32; 60] = s.snap.perf_h1
     let h2: [f32; 60] = s.snap.perf_h2
     let grid_off: i64 = s.snap.grid_offset
@@ -705,29 +694,39 @@ priv fn perf_comp_breakdown(comp: [f32; 4]) -> str {
     "In use: ${p0}%  Modified: ${p1}%  Standby: ${p2}%  Free: ${p3}%"
 }
 
+priv fn memory_graph_h(avail_h: f32) -> f32 {
+    let min_h: f32 = if avail_h < 420.0 { 76.0 } else if avail_h < 500.0 { 96.0 } else { 160.0 }
+    perf_max_f32(avail_h - 368.6667, min_h)
+}
+
+fn perf_memory_hover(s: App, x: f32, y: f32) -> bool {
+    if s.perf_sub != 1 || s.perf_graph_summary { return false }
+    let left = rail_w(s) + 1.3333 + perf_side_width(s) + PERF_DET_PAD_L
+    let top = perf_comp_bar_y(memory_graph_h(perf_view_h(s)))
+    x >= left && x < s.win_w - PERF_DET_AVAIL_W_PAD + PERF_DET_PAD_L && y >= top && y < top + PERF_COMP_BAR_H
+}
+
 priv fn draw_perf_mem<Msg>(mut v: ui.View<Msg>, s: App, det_x: f32, avail_w: f32, avail_h: f32) {
     let hdr_r: str = s.snap.mem_hdr_right
     let top_scale: str = s.snap.mem_top_scale
-    let v0: str = pv(s, 0u64)
-    let v1: str = pv(s, 1u64)
-    let v2: str = pv(s, 2u64)
-    let v3: str = pv(s, 3u64)
-    let v4: str = pv(s, 4u64)
-    let v5: str = pv(s, 5u64)
-    let v6: str = pv(s, 6u64)
-    let v7: str = pv(s, 7u64)
-    let v8: str = pv(s, 8u64)
-    let v9: str = pv(s, 9u64)
+    let v0 = pv(s, 0u64)
+    let v1 = pv(s, 1u64)
+    let v2 = pv(s, 2u64)
+    let v3 = pv(s, 3u64)
+    let v4 = pv(s, 4u64)
+    let v5 = pv(s, 5u64)
+    let v6 = pv(s, 6u64)
+    let v7 = pv(s, 7u64)
+    let v8 = pv(s, 8u64)
+    let v9 = pv(s, 9u64)
     let h1: [f32; 60] = s.snap.perf_h1
     let comp: [f32; 4] = s.snap.mem_comp
     let grid_off: i64 = s.snap.grid_offset
-    let min_gh: f32 = if avail_h < 420.0 { 76.0 } else if avail_h < 500.0 { 96.0 } else { 160.0 }
-    let gh: f32 = perf_max_f32(avail_h - 368.6667, min_gh)
+    let gh = memory_graph_h(avail_h)
     let stw: f32 = perf_stats_w(avail_w)
     let spad: f32 = perf_stats_pad_h(avail_h)
     let krg: f32 = perf_kpi_gap_h(avail_h)
-    let comp_y: f32 = perf_comp_bar_y(gh)
-    let comp_hov: bool = s.mouse_x >= det_x && s.mouse_x < det_x + avail_w && s.mouse_y >= comp_y && s.mouse_y < comp_y + PERF_COMP_BAR_H && (s.menu_kind is MenuKind.None) && (s.modal is ModalKind.None)
+    let comp_hov = perf_memory_hover(s, s.mouse_x, s.mouse_y) && (s.menu_kind is MenuKind.None) && (s.modal is ModalKind.None)
 
     perf_hdr_row(mut v, "mem_hdr", "Memory", hdr_r)
     perf_sub_row(mut v, "mem_sub", "Memory usage", top_scale, PERF_SUB_PAD_T)
@@ -742,8 +741,9 @@ priv fn draw_perf_mem<Msg>(mut v: ui.View<Msg>, s: App, det_x: f32, avail_w: f32
         v.stack("comp_host", ui.Box { w: .Fixed { pt: avail_w }, h: .Fixed { pt: PERF_COMP_BAR_H } }, |mut v| {
             draw_mem_comp_bar(mut v, "mem_comp_bar", avail_w, PERF_COMP_BAR_H, comp, s.dpi_scale)
             if comp_hov {
-                let pv10: str = pv(s, 10u64)
-                let tip_txt: str = if pv10.len > 0u64 { pv10 } else { perf_comp_breakdown(comp) }
+                let pv10 = pv(s, 10u64)
+                let breakdown = if pv10.len == 0 { perf_comp_breakdown(comp) } else { "" }
+                let tip_txt = label_or(pv10, breakdown)
                 let tlen: u64 = tip_txt.len
                 let tip_w: f32 = perf_clamp_f32(tlen.to_f32() * 5.7 + 22.0, 140.0, perf_max_f32(avail_w - 8.0, 140.0))
                 let tip_x: f32 = perf_clamp_f32(s.mouse_x - det_x + 10.0, 4.0, perf_max_f32(avail_w - tip_w - 4.0, 4.0))
@@ -754,11 +754,8 @@ priv fn draw_perf_mem<Msg>(mut v: ui.View<Msg>, s: App, det_x: f32, avail_w: f32
                     v.row("tipr", ui.Box { w: .Fill, h: .Hug }, |mut v| {
                         v.spacer("tx", .Fixed { pt: tip_x }, .Fixed { pt: 1.0 })
                         v.row("tip", ui.Box {
-                            w: .Fixed { pt: tip_w }, h: .Fixed { pt: tip_h },
-                            bg: rgb(0x2C2C2Cu32), border_w: 1.0, border_color: rgb(0x454545u32),
-                            radius: 4.0,
-                            pad: ui.Insets { left: 10.0, top: 0.0, right: 8.0, bottom: 0.0 },
-                            align: .Center,
+                            w: .Fixed { pt: tip_w }, h: .Fixed { pt: tip_h }, pad: ui.Insets { left: 10.0, top: 0.0, right: 8.0, bottom: 0.0 }, align: .Center,
+                            style: v.style(ui.Style { bg: .Some(rgb(0x2C2C2Cu32)), border_w: 1.0, border: .Some(rgb(0x454545u32)), radius: 4.0 })
                         }, |mut v| {
                             draw_txt_fixed(mut v, "tipt", tip_txt, tip_w - 18.0, ui.Font.sized(11.5, ui.FACE_REGULAR), c_text())
                         })
@@ -795,18 +792,18 @@ priv fn draw_perf_mem<Msg>(mut v: ui.View<Msg>, s: App, det_x: f32, avail_w: f32
 // Sub-views 2..17: Disk
 // ---------------------------------------------------------------------------
 priv fn draw_perf_disk<Msg>(mut v: ui.View<Msg>, s: App, avail_w: f32, avail_h: f32) {
-    let v0: str = pv(s, 0u64)
-    let v1: str = pv(s, 1u64)
-    let v2: str = pv(s, 2u64)
-    let v3: str = pv(s, 3u64)
-    let v4: str = pv(s, 4u64)
-    let v5: str = pv(s, 5u64)
-    let v6: str = pv(s, 6u64)
-    let v7: str = pv(s, 7u64)
-    let v8: str = pv(s, 8u64)
-    let v9: str = pv(s, 9u64)
-    let v10: str = pv(s, 10u64)
-    let v11: str = pv(s, 11u64)
+    let v0 = pv(s, 0u64)
+    let v1 = pv(s, 1u64)
+    let v2 = pv(s, 2u64)
+    let v3 = pv(s, 3u64)
+    let v4 = pv(s, 4u64)
+    let v5 = pv(s, 5u64)
+    let v6 = pv(s, 6u64)
+    let v7 = pv(s, 7u64)
+    let v8 = pv(s, 8u64)
+    let v9 = pv(s, 9u64)
+    let v10 = pv(s, 10u64)
+    let v11 = pv(s, 11u64)
     let h1: [f32; 60] = s.snap.perf_h1
     let h2: [f32; 60] = s.snap.perf_h2
     let h3: [f32; 60] = s.snap.perf_h3
@@ -833,13 +830,13 @@ priv fn draw_perf_disk<Msg>(mut v: ui.View<Msg>, s: App, avail_w: f32, avail_h: 
         })
         v.row("r2", ui.Box { w: .Hug, h: .Hug, gap: krg, align: .Start }, |mut v| {
             v.row("k2w", ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Start }, |mut v| {
-                v.row("b2", ui.Box { w: .Fixed { pt: 1.333 }, h: .Fixed { pt: 36.0 }, bg: rgb(0x4DB865u32) }, |mut v| {})
+                v.rect("b2", ui.Box { w: .Fixed { pt: 1.333 }, h: .Fixed { pt: 36.0 }, style: v.style(ui.Style { bg: .Some(rgb(0x4DB865u32)) }) })
                 draw_kpi(mut v, "k2", "Read speed", v4)
             })
             v.row("k3w", ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Start }, |mut v| {
                 v.col("b3", ui.Box { w: .Fixed { pt: 1.333 }, h: .Fixed { pt: 36.0 }, gap: 2.0 }, |mut v| {
                     for di in 0u64..8u64 {
-                        v.row("d_${di}", ui.Box { w: .Fixed { pt: 1.333 }, h: .Fixed { pt: 2.5 }, bg: rgb(0x4DB865u32) }, |mut v| {})
+                        v.rect("d_${di}", ui.Box { w: .Fixed { pt: 1.333 }, h: .Fixed { pt: 2.5 }, style: v.style(ui.Style { bg: .Some(rgb(0x4DB865u32)) }) })
                     }
                 })
                 draw_kpi(mut v, "k3", "Write speed", v5)
@@ -860,16 +857,16 @@ priv fn draw_perf_disk<Msg>(mut v: ui.View<Msg>, s: App, avail_w: f32, avail_h: 
 // Sub-views 18..33: Network (Wi-Fi / Ethernet)
 // ---------------------------------------------------------------------------
 priv fn draw_perf_net<Msg>(mut v: ui.View<Msg>, s: App, avail_w: f32, avail_h: f32) {
-    let v0: str = pv(s, 0u64)
-    let v1: str = pv(s, 1u64)
-    let v2: str = pv(s, 2u64)
-    let v3: str = pv(s, 3u64)
-    let v4: str = pv(s, 4u64)
-    let v5: str = pv(s, 5u64)
-    let v6: str = pv(s, 6u64)
-    let v7: str = pv(s, 7u64)
-    let v8: str = pv(s, 8u64)
-    let v9: str = pv(s, 9u64)
+    let v0 = pv(s, 0u64)
+    let v1 = pv(s, 1u64)
+    let v2 = pv(s, 2u64)
+    let v3 = pv(s, 3u64)
+    let v4 = pv(s, 4u64)
+    let v5 = pv(s, 5u64)
+    let v6 = pv(s, 6u64)
+    let v7 = pv(s, 7u64)
+    let v8 = pv(s, 8u64)
+    let v9 = pv(s, 9u64)
     let h1: [f32; 60] = s.snap.perf_h1
     let h2: [f32; 60] = s.snap.perf_h2
     let grid_off: i64 = s.snap.grid_offset
@@ -877,8 +874,6 @@ priv fn draw_perf_net<Msg>(mut v: ui.View<Msg>, s: App, avail_w: f32, avail_h: f
     let is_wifi: bool = s.snap.net_is_wifi
     let stw: f32 = perf_stats_w(avail_w)
     let spad: f32 = perf_stats_pad_h(avail_h)
-    let krg: f32 = perf_kpi_gap_h(avail_h)
-
     perf_hdr_row(mut v, "net_hdr", v0, v1)
     perf_sub_row(mut v, "net_sub", "Throughput", v4, PERF_SUB_PAD_T)
     draw_graph_row_col(mut v, "net_gw", avail_w, gh, h1, h2, true, grid_off, s.dpi_scale, 0xDB5B81u32, 0x381924u32)
@@ -886,11 +881,11 @@ priv fn draw_perf_net<Msg>(mut v: ui.View<Msg>, s: App, avail_w: f32, avail_h: f
     let _gsr = open_stats_row(mut v, "net_stats", stw, spad)
     let _gsk = open_stats_kpis(mut v)
         v.row("r1", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Start }, |mut v| {
-            v.row("bar1", ui.Box { w: .Fixed { pt: 1.333 }, h: .Fixed { pt: 36.0 }, bg: rgb(0xDB5B81u32) }, |mut v| {})
+            v.rect("bar1", ui.Box { w: .Fixed { pt: 1.333 }, h: .Fixed { pt: 36.0 }, style: v.style(ui.Style { bg: .Some(rgb(0xDB5B81u32)) }) })
             draw_kpi(mut v, "k0", "Send", v2)
         })
         v.row("r2", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Start }, |mut v| {
-            v.row("bar2", ui.Box { w: .Fixed { pt: 1.333 }, h: .Fixed { pt: 36.0 }, bg: rgb(0xDB5B81u32) }, |mut v| {})
+            v.rect("bar2", ui.Box { w: .Fixed { pt: 1.333 }, h: .Fixed { pt: 36.0 }, style: v.style(ui.Style { bg: .Some(rgb(0xDB5B81u32)) }) })
             draw_kpi(mut v, "k1", "Receive", v3)
         })
         v.end(move _gsk)
@@ -930,28 +925,27 @@ priv fn draw_gpu_eng<Msg>(mut v: ui.View<Msg>, key: str, label: str, w: f32, gh:
 }
 
 priv fn draw_perf_gpu<Msg>(mut v: ui.View<Msg>, s: App, avail_w: f32, avail_h: f32) {
-    let v0: str = pv(s, 0u64)
-    let v1: str = pv(s, 1u64)
-    let v2: str = pv(s, 2u64)
-    let v3: str = pv(s, 3u64)
-    let v4: str = pv(s, 4u64)
-    let v5: str = pv(s, 5u64)
-    let v6: str = pv(s, 6u64)
-    let v7: str = pv(s, 7u64)
-    let v8: str = pv(s, 8u64)
-    let v9: str = pv(s, 9u64)
-    let v10: str = pv(s, 10u64)
-    let v11: str = pv(s, 11u64)
-    let v12: str = pv(s, 12u64)
-    let v13: str = pv(s, 13u64)
-    let v14: str = pv(s, 14u64)
-    let v15: str = pv(s, 15u64)
-    let v16: str = pv(s, 16u64)
-    let v17: str = pv(s, 17u64)
-    let e0: str = if v13.len > 0 { v13 } else { "3D" }
-    let e1: str = if v14.len > 0 { v14 } else { "Copy" }
-    let e2: str = if v15.len > 0 { v15 } else { "Video Decode" }
-    let e3: str = if v16.len > 0 { v16 } else { "Video Processing" }
+    let v1 = pv(s, 1u64)
+    let v2 = pv(s, 2u64)
+    let v3 = pv(s, 3u64)
+    let v4 = pv(s, 4u64)
+    let v5 = pv(s, 5u64)
+    let v6 = pv(s, 6u64)
+    let v7 = pv(s, 7u64)
+    let v8 = pv(s, 8u64)
+    let v9 = pv(s, 9u64)
+    let v10 = pv(s, 10u64)
+    let v11 = pv(s, 11u64)
+    let v12 = pv(s, 12u64)
+    let v13 = pv(s, 13u64)
+    let v14 = pv(s, 14u64)
+    let v15 = pv(s, 15u64)
+    let v16 = pv(s, 16u64)
+    let v17 = pv(s, 17u64)
+    let e0 = label_or(v13, "3D")
+    let e1 = label_or(v14, "Copy")
+    let e2 = label_or(v15, "Video Decode")
+    let e3 = label_or(v16, "Video Processing")
     let h1: [f32; 60] = s.snap.perf_h1
     let h2: [f32; 60] = s.snap.perf_h2
     let h3: [f32; 60] = s.snap.perf_h3
@@ -1008,7 +1002,7 @@ priv fn draw_perf_gpu<Msg>(mut v: ui.View<Msg>, s: App, avail_w: f32, avail_h: f
                 })
             }
         } else {
-            let tstr: str = if v6.len > 0u64 { v6 } else { "N/A" }
+            let tstr = label_or(v6, "N/A")
             v.row("r1", ui.Box { w: .Hug, h: .Hug, gap: gkrg, align: .Start }, |mut v| {
                 draw_kpi(mut v, "k0", "Utilization", v2)
                 draw_kpi(mut v, "k2", "Shared GPU memory", v4)

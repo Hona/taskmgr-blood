@@ -7,16 +7,16 @@ impl ui.App<Msg> for App {
     fn draw(s: App, mut v: ui.View<Msg>) {
         v.stack("root", ui.Box { w: .Fill, h: .Fill }, |mut v| {
             draw_shell(s, mut v)
-            if !(s.menu_kind is MenuKind.None) || !(s.modal is ModalKind.None) || (s.toast_ticks > 0u32 && s.toast_msg.len > 0u64) {
+            if !(s.menu_kind is MenuKind.None) || !(s.modal is ModalKind.None) || s.toast_msg.len > 0 {
                 draw_overlays(s, mut v)
             }
         })
     }
 
-    fn on(mut s: App, msg: Msg) -> ui.Cmd<Msg> {
+    fn on(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         match msg {
             Msg.Noop => {}
-            Msg.Quit => { return ui.Cmd.One { effect: ui.Effect.Quit } }
+            Msg.Quit => { cmds.quit() }
 
             // ---- Window controls ----
             Msg.WinMin => { queue_act(mut s, 1u32, 0u64, 0u64) }
@@ -111,7 +111,7 @@ impl ui.App<Msg> for App {
                 s.want_refresh = true
             }
             Msg.ProcSort { col } => {
-                if s.suppress_sort || (s.col_drag_mode != 0i64 && (s.col_drag_moved || s.col_drag_mode == 2i64)) { s.suppress_sort = false; return ui.Cmd.none<Msg>() }
+                if s.suppress_sort || (s.col_drag_mode != 0i64 && (s.col_drag_moved || s.col_drag_mode == 2i64)) { s.suppress_sort = false; return }
                 if s.proc_sort_col == col {
                     s.proc_sort_asc = !s.proc_sort_asc
                 } else {
@@ -132,7 +132,7 @@ impl ui.App<Msg> for App {
                 close_menu_state(mut s)
             }
             Msg.DetailSort { col } => {
-                if s.suppress_sort || (s.col_drag_mode != 0i64 && (s.col_drag_moved || s.col_drag_mode == 2i64)) { s.suppress_sort = false; return ui.Cmd.none<Msg>() }
+                if s.suppress_sort || (s.col_drag_mode != 0i64 && (s.col_drag_moved || s.col_drag_mode == 2i64)) { s.suppress_sort = false; return }
                 if s.detail_sort_col == col {
                     s.detail_sort_asc = !s.detail_sort_asc
                 } else {
@@ -170,7 +170,7 @@ impl ui.App<Msg> for App {
                 close_menu_state(mut s)
             }
             Msg.SvcSort { col } => {
-                if s.suppress_sort || (s.col_drag_mode != 0i64 && (s.col_drag_moved || s.col_drag_mode == 2i64)) { s.suppress_sort = false; return ui.Cmd.none<Msg>() }
+                if s.suppress_sort || (s.col_drag_mode != 0i64 && (s.col_drag_moved || s.col_drag_mode == 2i64)) { s.suppress_sort = false; return }
                 if s.svc_sort_col == col {
                     s.svc_sort_asc = !s.svc_sort_asc
                 } else {
@@ -205,7 +205,7 @@ impl ui.App<Msg> for App {
                 close_menu_state(mut s)
             }
             Msg.StartupSort { col } => {
-                if s.suppress_sort || (s.col_drag_mode != 0i64 && (s.col_drag_moved || s.col_drag_mode == 2i64)) { s.suppress_sort = false; return ui.Cmd.none<Msg>() }
+                if s.suppress_sort || (s.col_drag_mode != 0i64 && (s.col_drag_moved || s.col_drag_mode == 2i64)) { s.suppress_sort = false; return }
                 if s.startup_sort_col == col {
                     s.startup_sort_asc = !s.startup_sort_asc
                 } else {
@@ -237,7 +237,7 @@ impl ui.App<Msg> for App {
                 s.want_refresh = true
             }
             Msg.UserSort { col } => {
-                if s.suppress_sort || (s.col_drag_mode != 0i64 && (s.col_drag_moved || s.col_drag_mode == 2i64)) { s.suppress_sort = false; return ui.Cmd.none<Msg>() }
+                if s.suppress_sort || (s.col_drag_mode != 0i64 && (s.col_drag_moved || s.col_drag_mode == 2i64)) { s.suppress_sort = false; return }
                 if s.user_sort_col == col {
                     s.user_sort_asc = !s.user_sort_asc
                 } else {
@@ -262,7 +262,7 @@ impl ui.App<Msg> for App {
                 close_menu_state(mut s)
             }
             Msg.HistSort { col } => {
-                if s.suppress_sort || (s.col_drag_mode != 0i64 && (s.col_drag_moved || s.col_drag_mode == 2i64)) { s.suppress_sort = false; return ui.Cmd.none<Msg>() }
+                if s.suppress_sort || (s.col_drag_mode != 0i64 && (s.col_drag_moved || s.col_drag_mode == 2i64)) { s.suppress_sort = false; return }
                 if s.hist_sort_col == col {
                     s.hist_sort_asc = !s.hist_sort_asc
                 } else {
@@ -487,16 +487,19 @@ impl ui.App<Msg> for App {
             }
             Msg.TogglePerfSummary => {
                 s.perf_summary_view = !s.perf_summary_view
+                s.perf_side_scroll = 0.0
                 if s.perf_summary_view { s.perf_graph_summary = false }
                 close_menu_state(mut s)
             }
             Msg.TogglePerfGraphSummary => {
                 s.perf_graph_summary = !s.perf_graph_summary
+                s.perf_side_scroll = 0.0
                 if s.perf_graph_summary { s.perf_summary_view = false }
                 close_menu_state(mut s)
             }
             Msg.TogglePerfHideGraphs => {
                 s.perf_hide_graphs = !s.perf_hide_graphs
+                s.perf_side_scroll = 0.0
                 close_menu_state(mut s)
             }
 
@@ -767,17 +770,15 @@ impl ui.App<Msg> for App {
             }
             Msg.DismissToast => {
                 s.toast_msg = ""
-                s.toast_ticks = 0u32
+                s.toast_until_ns = 0
                 s.toast_is_err = false
             }
             Msg.ScrollBy { dy } => {
                 apply_scroll(mut s, dy)
-                s.want_refresh = true
+                if !(s.tab is Tab.Settings) && !(s.tab is Tab.Performance) { s.want_refresh = true }
             }
-            Msg.ScrollToFrac { tab_id, frac } => {
-                s.sb_drag_tab = tab_id
-                apply_scroll_frac(mut s, tab_id, frac)
-                s.want_refresh = true
+            Msg.ScrollDrag { tab_id, y, top, height, travel, start } => {
+                drag_scrollbar(mut s, tab_id, y, top, height, travel, start)
             }
             Msg.ToggleCol { tab_id, col } => {
                 let cn: u32 = col_count_for(tab_id)
@@ -816,7 +817,6 @@ impl ui.App<Msg> for App {
                 s.want_refresh = true
             }
         }
-        ui.Cmd.none<Msg>()
     }
 }
 
@@ -865,11 +865,11 @@ priv fn tab_hdr_y0(tab: Tab) -> f32 {
 priv fn tab_hdr_y1(tab: Tab) -> f32 {
     match tab {
         Tab.Processes => 156.0
-        Tab.AppHistory => 200.0
-        Tab.Startup => 189.3333
-        Tab.Users => 156.0
-        Tab.Details => 124.6667
-        Tab.Services => 126.6667
+        Tab.AppHistory => table_body_top(2)
+        Tab.Startup => table_body_top(3)
+        Tab.Users => table_body_top(4)
+        Tab.Details => table_body_top(5)
+        Tab.Services => table_body_top(6)
         _ => -1.0
     }
 }
@@ -954,66 +954,32 @@ priv fn reset_col_widths(mut s: App, tab_id: i64) {
 }
 
 priv fn main_max_hscroll(s: App, tid: i64) -> f32 {
-    if tid < 0i64 { return 0.0 }
-    let vc: u32 = col_vis_count(s, tid)
-    if vc <= 1u32 { return 0.0 }
-    let avail: f32 = col_avail_w(s)
-    if avail <= 1.0 { return 0.0 }
-    let div: f32 = col_div_w(tid)
-    let total: f32 = 0.0
-    let i: u32 = 0u32
-    while i < vc {
-        let col: u32 = col_vis_id(s, tid, i)
-        total = total + col_eff_w(s, tid, col, avail) + div
-        i += 1u32
-    }
-    let m: f32 = total - avail
-    if m > 0.0 { m } else { 0.0 }
+    if tid < 0 { return 0.0 }
+    let cols = table_columns(s, tid)
+    let avail = col_avail_w(s)
+    if avail <= 1.0 || cols.total_w <= avail { 0.0 } else { cols.total_w - avail }
 }
 
 priv fn col_hit_at(s: App, tid: i64, lx: f32, avail_w: f32) -> ColGeom {
-    let vc: u32 = col_vis_count(s, tid)
-    if vc == 0u32 { return col_geom_none() }
-    let div: f32 = col_div_w(tid)
-    let hs: f32 = s.hscroll
+    let cols = table_columns(s, tid)
+    let div = col_div_w(tid)
     let x: f32 = 0.0
-    let sx: f32 = 0.0
-    let slot: u32 = 0u32
-    while slot < vc {
-        let col: u32 = col_vis_id(s, tid, slot)
-        let cw: f32 = col_eff_w(s, tid, col, avail_w)
-        if slot == 0u32 {
-            // First visible column (Name / User) stays pinned to the left edge.
-            let x0: f32 = 0.0
-            let x1: f32 = cw
-            if lx >= x1 - 4.0 && lx <= x1 + 4.0 {
-                return ColGeom { found: true, on_div: true, col: col, slot: slot, x0: x0, x1: x1, cw: cw }
-            }
-            if lx >= x0 && lx < x1 {
-                return ColGeom { found: true, on_div: false, col: col, slot: slot, x0: x0, x1: x1, cw: cw }
-            }
-            x = x1 + div
-            if col != 0u32 { sx = cw + div }
-        } else {
-            if hs > 0.0 && sx < hs {
-                // Column has scrolled out behind the pinned left column.
-                sx = sx + cw + div
-            } else {
-                let x0: f32 = x
-                let x1: f32 = x + cw
-                if lx >= x1 - 4.0 && lx <= x1 + 4.0 {
-                    return ColGeom { found: true, on_div: true, col: col, slot: slot, x0: x0, x1: x1, cw: cw }
-                }
-                if lx >= x0 && lx < x1 {
-                    return ColGeom { found: true, on_div: false, col: col, slot: slot, x0: x0, x1: x1, cw: cw }
-                }
-                x = x1 + div
-                sx = sx + cw + div
-            }
+    for i in 0u64..cols.len {
+        let col = cols.ids[i]
+        let cw = cols.widths[i]
+        if col == cols.fill {
+            cw = avail_w - (cols.shown_w - cw)
+            if cw < 0.0 { cw = 0.0 }
         }
-        slot += 1u32
+        let slot = if i == 0 { 0u32 } else { cols.first_scroll + i.to_u32() - 1u32 }
+        let right = x + cw
+        let on_div = lx >= right - 4.0 && lx <= right + 4.0
+        if on_div || (lx >= x && lx < right) {
+            return ColGeom { found: true, on_div, col, slot, x0: x, x1: right, cw }
+        }
+        x = right + div
     }
-    return col_geom_none()
+    col_geom_none()
 }
 
 priv fn col_want_resize_cursor(s: App) -> bool {
@@ -1242,7 +1208,7 @@ priv fn load_col_order(mut s: App, tab_id: i64) needs { TmHost } {
     if n == 0u32 || n > 20u32 { return }
     let csv: str = c_str(266u32, tab_id.to_u32(), 0u32)
     if csv.len == 0u64 { return }
-    let bytes = ui.engine.shell_bytes(csv)
+    let bytes: [u8] = csv
     let vals: Vec<u32> = parse_order_bytes(bytes, csv.len, n)
     if vals.len() != n.to_u64() { return }
     let seen: u32 = 0u32
@@ -1285,123 +1251,71 @@ priv fn apply_scroll(mut s: App, dy: f32) {
         Tab.Users => { s.user_scroll = clamp0(s.user_scroll + dy) }
         Tab.AppHistory => { s.hist_scroll = clamp0(s.hist_scroll + dy) }
         Tab.Performance => {
-            if s.mouse_x < rail_w(s) + 230.0 || s.perf_graph_summary {
-                let max_s: f32 = perf_side_max_scroll(s)
-                s.perf_side_scroll = clamp0(s.perf_side_scroll + dy * 20.0)
-                if s.perf_side_scroll > max_s { s.perf_side_scroll = max_s }
-                if s.perf_side_scroll < 0.0 { s.perf_side_scroll = 0.0 }
+            if s.mouse_x >= rail_w(s) && s.mouse_x < rail_w(s) + perf_side_width(s) {
+                s.perf_side_scroll = hk_clamp(s.perf_side_scroll + dy * 20.0, 0.0, perf_side_max_scroll(s))
             }
         }
         Tab.Settings => {
-            s.settings_scroll = clamp0(s.settings_scroll + dy * 40.0)
-            if s.settings_scroll > 1200.0 { s.settings_scroll = 1200.0 }
+            s.settings_scroll = hk_clamp(s.settings_scroll + dy * 40.0, 0.0, settings_max_scroll(s))
         }
     }
 }
 
-priv fn perf_side_total_h(s: App) -> f32 {
-    let total: f32 = 0.0
-    let n: u64 = s.snap.perf_sides.len()
-    let i: u64 = 0u64
-    while i < n {
-        let ih: f32 = if s.snap.perf_sides[i].line2.len > 0u64 { 70.0 } else { 60.67 }
-        total += ih
-        i += 1u64
+
+// Blood captures this track at press time, even when the pointer leaves it.
+// Use the presented rectangle, not a mouse position saved by a previous draw.
+fn bind_scrollbar(mut v: ui.View<Msg>, tab_id: i64, pad: f32, top: f32, height: f32) {
+    v.on_drag { ev =>
+        let travel = ev.rect.h - 2.0 * pad - height
+        if ev.kind is .Cancel || travel <= 0.0 { return .None }
+        .Some(Msg.ScrollDrag { tab_id, y: ev.y - ev.rect.y - pad, top, height, travel, start: ev.kind is .Start })
     }
-    total
 }
 
-priv fn perf_side_max_scroll(s: App) -> f32 {
-    let total_h: f32 = perf_side_total_h(s)
-    let view_h: f32 = card_h(s) - CMDBAR_H - 21.3333
-    let m: f32 = total_h - view_h
-    if m > 0.0 { m } else { 0.0 }
-}
-
-priv fn apply_scroll_frac(mut s: App, tab_id: i64, frac: f32) {
-    let f: f32 = hk_clamp(frac, 0.0, 1.0)
+fn drag_scrollbar(mut s: App, tab_id: i64, y: f32, top: f32, height: f32, travel: f32, start: bool) {
+    if start {
+        if y >= top && y < top + height {
+            s.scroll_grab = y - top
+            return
+        }
+        // A track press centers the thumb; grabbing the thumb preserves its offset.
+        s.scroll_grab = height * 0.5
+    }
+    let target = hk_clamp(y - s.scroll_grab, 0.0, travel)
+    if target == top { return }
+    let f = target / travel
+    if tab_id != 1 && tab_id != 7 { s.want_refresh = true }
     if tab_id == 0i64 {
         let total: u32 = s.snap.proc_total_rows
-        let vis: u32 = visible_rows_for(card_h(s) - CMDBAR_H - PROC_HDR_H, PROC_ROW_H)
-        let maxf: u32 = if total > vis { total - vis + 1u32 } else { 0u32 }
+        let maxf = last_first(total, process_page_rows(s))
         s.proc_scroll = f * maxf.to_f32()
     } else if tab_id == 2i64 {
         let total: u32 = s.snap.hist_total
-        let vis: u32 = visible_rows_for(card_h(s) - CMDBAR_H - 59.3333 - TBL_HDR_H - 2.6667, PROC_ROW_H)
-        let maxf: u32 = if total > vis { total - vis + 1u32 } else { 0u32 }
+        let maxf = last_first(total, table_page_rows(s, 2))
         s.hist_scroll = f * maxf.to_f32()
     } else if tab_id == 3i64 {
         let total: u32 = s.snap.startup_total
-        let vis: u32 = visible_rows_for(card_h(s) - CMDBAR_H - 48.6667 - TBL_HDR_H - 2.6667, PROC_ROW_H)
-        let maxf: u32 = if total > vis { total - vis + 1u32 } else { 0u32 }
+        let maxf = last_first(total, table_page_rows(s, 3))
         s.startup_scroll = f * maxf.to_f32()
     } else if tab_id == 4i64 {
         let total: u32 = s.snap.user_total
-        let vis: u32 = visible_rows_for(card_h(s) - CMDBAR_H - 52.6667 - 2.6667, PROC_ROW_H)
-        let maxf: u32 = if total > vis { total - vis + 1u32 } else { 0u32 }
+        let maxf = last_first(total, table_page_rows(s, 4))
         s.user_scroll = f * maxf.to_f32()
     } else if tab_id == 5i64 {
         let total: u32 = s.snap.detail_total
-        let vis: u32 = visible_rows_for(card_h(s) - CMDBAR_H - 21.3333 - 2.6667, 19.3333)
-        let maxf: u32 = if total > vis { total - vis + 1u32 } else { 0u32 }
+        let maxf = last_first(total, table_page_rows(s, 5))
         s.detail_scroll = f * maxf.to_f32()
     } else if tab_id == 6i64 {
         let total: u32 = s.snap.svc_total
-        let vis: u32 = visible_rows_for(card_h(s) - CMDBAR_H - 23.3333 - 2.6667, 21.3333)
-        let maxf: u32 = if total > vis { total - vis + 1u32 } else { 0u32 }
+        let maxf = last_first(total, table_page_rows(s, 6))
         s.svc_scroll = f * maxf.to_f32()
     } else if tab_id == 1i64 {
         s.perf_side_scroll = f * perf_side_max_scroll(s)
     } else if tab_id == 7i64 {
-        s.settings_scroll = f * 1200.0
+        s.settings_scroll = f * settings_max_scroll(s)
     }
 }
 
-priv fn scroll_frac_at_mouse(s: App, tab_id: i64) -> f32 {
-    let my: f32 = s.mouse_y
-    if tab_id == 0i64 {
-        let track_h: f32 = s.win_h - 156.0 - 34.6667
-        if track_h <= 1.0 { return 0.0 }
-        let f: f32 = (my - 156.0 - 17.3333) / track_h
-        return hk_clamp(f, 0.0, 1.0)
-    }
-    let inner_h: f32 = card_h(s) - 2.667
-    if inner_h < 0.0 { return 0.0 }
-    if tab_id == 2i64 || tab_id == 3i64 || tab_id == 4i64 {
-        let top_local: f32 = if tab_id == 2i64 {
-            CMDBAR_H + 1.333 + 59.3333 + (TBL_HDR_H + 1.333 + 0.3334)
-        } else if tab_id == 3i64 {
-            CMDBAR_H + 1.333 + 48.667 + (TBL_HDR_H + 1.333)
-        } else {
-            CMDBAR_H + 1.333 + (51.6667 + 1.333)
-        }
-        let y0: f32 = TITLEBAR_H + 1.333 + top_local
-        let body_h: f32 = inner_h - top_local
-        let usable: f32 = body_h - 36.0
-        if usable < 1.0 { return 0.0 }
-        let f: f32 = (my - y0 - 18.0) / usable
-        return hk_clamp(f, 0.0, 1.0)
-    }
-    if tab_id == 5i64 || tab_id == 6i64 {
-        let track_top: f32 = TITLEBAR_H + 1.333 + CMDBAR_H + 1.333
-        let track_h: f32 = inner_h - (CMDBAR_H + 1.333)
-        let usable: f32 = track_h - 36.0
-        if usable < 1.0 { return 0.0 }
-        let f: f32 = (my - track_top - 18.0) / usable
-        return hk_clamp(f, 0.0, 1.0)
-    }
-    if tab_id == 1i64 {
-        let max_s: f32 = perf_side_max_scroll(s)
-        if max_s <= 1.0 { return 0.0 }
-        let f: f32 = (my - 111.3333) / max_s
-        return hk_clamp(f, 0.0, 1.0)
-    }
-    if tab_id == 7i64 {
-        let f: f32 = (my - TITLEBAR_H) / 400.0
-        return hk_clamp(f, 0.0, 1.0)
-    }
-    return 0.0
-}
 
 priv fn name_for_pid(s: App, pid: u64) -> str {
     let k: u64 = 0u64
@@ -1639,34 +1553,14 @@ priv fn handle_rclick(mut s: App, rx: f32, ry: f32) needs { TmHost } {
         }
         Tab.Performance => {
             let rw: f32 = rail_w(s)
-            let side_w: f32 = if card_w(s) < 700.0 { 180.0 } else { PERF_SIDE_W }
-            let side_top: f32 = 111.3333
-            if rx < rw {
-                close_menu_state(mut s)
-                return
-            }
-            if rx < rw + side_w {
-                if ry >= side_top {
-                    let y: f32 = side_top
-                    let hit_i: u64 = 0xFFFFFFFFu64
-                    let i: u64 = 0u64
-                    while i < s.snap.perf_sides.len() {
-                        let ih: f32 = if s.snap.perf_sides[i].line2.len > 0u64 { 70.0 } else { 60.67 }
-                        if ry >= y && ry < y + ih {
-                            hit_i = i
-                            break
-                        }
-                        y += ih
-                        i += 1u64
-                    }
-                    if hit_i < s.snap.perf_sides.len() {
-                        let side = s.snap.perf_sides[hit_i]
-                        if s.perf_sub != side.id {
-                            s.perf_sub = side.id
-                            s.want_refresh = true
-                        }
-                        close_menu_state(mut s)
-                        return
+            let side_w = perf_side_width(s)
+            if rx < rw + 1.3333 + side_w {
+                let hit = perf_side_at(s, rx, ry)
+                if hit >= 0 {
+                    let id = s.snap.perf_sides[hit.to_u64()].id
+                    if s.perf_sub != id {
+                        s.perf_sub = id
+                        s.want_refresh = true
                     }
                 }
                 close_menu_state(mut s)
@@ -1681,7 +1575,7 @@ priv fn handle_rclick(mut s: App, rx: f32, ry: f32) needs { TmHost } {
             }
         }
         Tab.Details => {
-            let top: f32 = 124.6667
+            let top = table_body_top(5)
             if ry >= top {
                 let slot: u32 = ((ry - top) / COMPACT_ROW_H).to_u32()
                 if slot.to_u64() < s.snap.details.len() {
@@ -1698,7 +1592,7 @@ priv fn handle_rclick(mut s: App, rx: f32, ry: f32) needs { TmHost } {
             close_menu_state(mut s)
         }
         Tab.Services => {
-            let top: f32 = 126.6667
+            let top = table_body_top(6)
             if ry >= top {
                 let slot: u32 = ((ry - top) / 21.333).to_u32()
                 if slot.to_u64() < s.snap.svcs.len() {
@@ -1713,7 +1607,7 @@ priv fn handle_rclick(mut s: App, rx: f32, ry: f32) needs { TmHost } {
             close_menu_state(mut s)
         }
         Tab.Startup => {
-            let top: f32 = 189.3333
+            let top = table_body_top(3)
             if ry >= top {
                 let slot: u32 = ((ry - top) / PROC_ROW_H).to_u32()
                 if slot.to_u64() < s.snap.startups.len() {
@@ -1728,7 +1622,7 @@ priv fn handle_rclick(mut s: App, rx: f32, ry: f32) needs { TmHost } {
             close_menu_state(mut s)
         }
         Tab.Users => {
-            let top: f32 = 156.0
+            let top = table_body_top(4)
             if ry >= top {
                 let slot: u32 = ((ry - top) / PROC_ROW_H).to_u32()
                 if slot.to_u64() < s.snap.users.len() {
@@ -1743,7 +1637,7 @@ priv fn handle_rclick(mut s: App, rx: f32, ry: f32) needs { TmHost } {
             close_menu_state(mut s)
         }
         Tab.AppHistory => {
-            let top: f32 = 200.0
+            let top = table_body_top(2)
             if ry >= top {
                 let slot: u32 = ((ry - top) / PROC_ROW_H).to_u32()
                 if slot.to_u64() < s.snap.hists.len() {
@@ -1784,7 +1678,7 @@ priv fn handle_dblclick(mut s: App, dx: f32, dy: f32) {
         }
         Tab.Users => {
             if dx < rail_w(s) + 34.0 { return }
-            let top: f32 = 156.0
+            let top = table_body_top(4)
             if dy >= top {
                 let slot: u32 = ((dy - top) / PROC_ROW_H).to_u32()
                 if slot.to_u64() < s.snap.users.len() {
@@ -1800,6 +1694,8 @@ priv fn handle_dblclick(mut s: App, dx: f32, dy: f32) {
         Tab.Performance => {
             if dx >= rail_w(s) + 1.3333 && dy >= TITLEBAR_H + 1.3333 + CMDBAR_H {
                 s.perf_graph_summary = !s.perf_graph_summary
+                s.perf_side_scroll = 0.0
+                if s.perf_graph_summary { s.perf_summary_view = false }
                 close_menu_state(mut s)
             }
         }
@@ -1870,8 +1766,7 @@ priv fn key_move_rows(mut s: App, code: i64) needs { TmHost } {
         if total <= 0i64 { return }
         let local: i64 = proc_cur_local(s)
         let cur: i64 = if local >= 0i64 { s.snap.proc_first.to_i64() + local } else { -1i64 }
-        let vis_n_i: i64 = s.snap.procs.len().to_i64()
-        let step: i64 = if vis_n_i < 1i64 { 1i64 } else { vis_n_i }
+        let step = process_page_rows(s).to_i64()
         let target: i64 = nav_target(cur, total, step, code)
         if target < 0i64 { return }
         let dir: i64 = if code == 9i64 || code == 11i64 || code == 14i64 { -1i64 } else { 1i64 }
@@ -1882,7 +1777,7 @@ priv fn key_move_rows(mut s: App, code: i64) needs { TmHost } {
         }
         if target < 0i64 || target >= total { return }
         select_proc_abs(mut s, target.to_u32())
-        let vn: i64 = if vis_n_i < 1i64 { 1i64 } else { vis_n_i }
+        let vn = step
         let first: i64 = s.snap.proc_first.to_i64()
         if target < first {
             s.proc_scroll = target.to_f32()
@@ -1899,8 +1794,7 @@ priv fn key_move_rows(mut s: App, code: i64) needs { TmHost } {
         let total: i64 = if total_i > 0i64 { total_i } else { 0i64 }
         if total <= 0i64 { return }
         let cur: i64 = if s.detail_sel_pid != 0u64 { c_i64(43u32, s.detail_sel_pid.to_u32(), 0u32) } else { -1i64 }
-        let vis_n_i: i64 = s.snap.details.len().to_i64()
-        let step: i64 = if vis_n_i < 1i64 { 1i64 } else { vis_n_i }
+        let step = table_page_rows(s, 5).to_i64()
         let target: i64 = nav_target(cur, total, step, code)
         if target < 0i64 { return }
         let pid_i: i64 = c_i64(210u32, target.to_u32(), 0u32)
@@ -1910,7 +1804,7 @@ priv fn key_move_rows(mut s: App, code: i64) needs { TmHost } {
             s.detail_sel_prio = c_i64(312u32, pid_i.to_u32(), 0u32)
             s.detail_sel_suspended = (c_i64(210u32, target.to_u32(), 2u32) == 1i64)
         }
-        let vn: i64 = if vis_n_i < 1i64 { 1i64 } else { vis_n_i }
+        let vn = step
         let first: i64 = s.snap.detail_first.to_i64()
         if target < first {
             s.detail_scroll = target.to_f32()
@@ -1936,17 +1830,16 @@ priv fn key_move_rows(mut s: App, code: i64) needs { TmHost } {
             }
             i += 1u64
         }
-        let vis_n_i: i64 = s.snap.svcs.len().to_i64()
-        let step: i64 = if vis_n_i < 1i64 { 1i64 } else { vis_n_i }
+        let step = table_page_rows(s, 6).to_i64()
         let target: i64 = nav_target(cur, total, step, code)
         if target < 0i64 { return }
         let sname: str = c_str(120u32, target.to_u32(), 0u32)
         if sname.len > 0u64 {
-            s.svc_sel_name = sname.clone()
+            s.svc_sel_name = move sname
             s.svc_sel_active = true
         }
         s.svc_sel_running = c_i64(220u32, target.to_u32(), 1u32)
-        let vn: i64 = if vis_n_i < 1i64 { 1i64 } else { vis_n_i }
+        let vn = step
         let first: i64 = s.snap.svc_first.to_i64()
         if target < first {
             s.svc_scroll = target.to_f32()
@@ -1972,14 +1865,13 @@ priv fn key_move_rows(mut s: App, code: i64) needs { TmHost } {
             }
             i += 1u64
         }
-        let vis_n_i: i64 = s.snap.startups.len().to_i64()
-        let step: i64 = if vis_n_i < 1i64 { 1i64 } else { vis_n_i }
+        let step = table_page_rows(s, 3).to_i64()
         let target: i64 = nav_target(cur, total, step, code)
         if target < 0i64 { return }
         let oi: i64 = c_i64(230u32, target.to_u32(), 3u32)
         s.startup_sel_idx = oi.to_u64()
         s.startup_sel_enabled = c_i64(230u32, target.to_u32(), 0u32) != 0i64
-        let vn: i64 = if vis_n_i < 1i64 { 1i64 } else { vis_n_i }
+        let vn = step
         let first: i64 = s.snap.startup_first.to_i64()
         if target < first {
             s.startup_scroll = target.to_f32()
@@ -2005,13 +1897,12 @@ priv fn key_move_rows(mut s: App, code: i64) needs { TmHost } {
             }
             i += 1u64
         }
-        let vis_n_i: i64 = s.snap.users.len().to_i64()
-        let step: i64 = if vis_n_i < 1i64 { 1i64 } else { vis_n_i }
+        let step = table_page_rows(s, 4).to_i64()
         let target: i64 = nav_target(cur, total, step, code)
         if target < 0i64 { return }
         s.user_sel_kind = c_i64(240u32, target.to_u32(), 0u32)
         s.user_sel_id = c_i64(240u32, target.to_u32(), 1u32).to_u64()
-        let vn: i64 = if vis_n_i < 1i64 { 1i64 } else { vis_n_i }
+        let vn = step
         let first: i64 = s.snap.user_first.to_i64()
         if target < first {
             s.user_scroll = target.to_f32()
@@ -2028,13 +1919,12 @@ priv fn key_move_rows(mut s: App, code: i64) needs { TmHost } {
         let total: i64 = if total_i > 0i64 { total_i } else { 0i64 }
         if total <= 0i64 { return }
         let cur: i64 = if s.hist_sel_idx != 0xFFFFFFFFu32 && s.hist_sel_idx.to_i64() < total { s.hist_sel_idx.to_i64() } else { -1i64 }
-        let vis_n_i: i64 = s.snap.hists.len().to_i64()
-        let step: i64 = if vis_n_i < 1i64 { 1i64 } else { vis_n_i }
+        let step = table_page_rows(s, 2).to_i64()
         let target: i64 = nav_target(cur, total, step, code)
         if target < 0i64 { return }
         s.hist_sel_idx = target.to_u32()
         s.hist_sel_name = c_str(150u32, target.to_u32(), 0u32)
-        let vn: i64 = if vis_n_i < 1i64 { 1i64 } else { vis_n_i }
+        let vn = step
         let first: i64 = s.snap.hist_first.to_i64()
         if target < first {
             s.hist_scroll = target.to_f32()
@@ -2047,32 +1937,9 @@ priv fn key_move_rows(mut s: App, code: i64) needs { TmHost } {
         return
     }
     if s.tab is Tab.Performance {
-        if code == 9i64 || code == 10i64 {
-            let n: u64 = s.snap.perf_sides.len()
-            if n > 0u64 {
-                let cur_i: i64 = -1i64
-                let i: u64 = 0u64
-                while i < n {
-                    if s.snap.perf_sides[i].id == s.perf_sub {
-                        cur_i = i.to_i64()
-                        break
-                    }
-                    i += 1u64
-                }
-                let ni: i64 = if cur_i < 0i64 {
-                    0i64
-                } else if code == 9i64 {
-                    if cur_i == 0i64 { n.to_i64() - 1i64 } else { cur_i - 1i64 }
-                } else {
-                    if cur_i + 1i64 >= n.to_i64() { 0i64 } else { cur_i + 1i64 }
-                }
-                if ni >= 0i64 && ni < n.to_i64() {
-                    s.perf_sub = s.snap.perf_sides[ni.to_u64()].id
-                    s.want_refresh = true
-                }
-            }
-        }
-        return
+        move_perf_selection(mut s, code)
+    } else if s.tab is Tab.Settings {
+        move_settings_scroll(mut s, code)
     }
 }
 
@@ -2551,7 +2418,7 @@ priv fn search_field_id() -> ui.Id {
 }
 
 priv fn run_field_id() -> ui.Id {
-    ui.key("root").child("ov_modal").child("mv_vc").child("mv_hc").child("dlg_run").child("body").child("orow").child("run_wrap").child("rin").child("run_in")
+    ui.key("root").child("ov_modal").child("mv_run_pos").child("dlg_run").child("body").child("orow").child("run_wrap").child("rin").child("run_in")
 }
 
 // ============================================================================
@@ -2580,7 +2447,6 @@ priv fn refresh_snap(mut s: App, force_static: bool) needs { TmHost } {
     if force_static || s.snap.hist_since.len == 0u64 {
         s.snap.hist_since = c_str(261u32, 0u32, 0u32)
     }
-    s.snap.grid_offset = c_i64(320u32, 0u32, 0u32)
     let cl_all = c_i64(113u32, 0u32, 0u32)
     if cl_all > 0i64 { s.snap.cpu_logical = cl_all.to_u32() }
     match s.tab {
@@ -2618,8 +2484,8 @@ priv fn refresh_snap(mut s: App, force_static: bool) needs { TmHost } {
 priv fn refresh_procs(mut s: App) needs { TmHost } {
     let total_i = c_i64(100u32, 0u32, 0u32)
     let total: u32 = if total_i > 0 { total_i.to_u32() } else { 0u32 }
-    let vis: u32 = visible_rows_for(card_h(s) - CMDBAR_H - PROC_HDR_H, PROC_ROW_H)
-    let max_first: u32 = if total > vis { total - vis + 1u32 } else { 0u32 }
+    let page = process_page_rows(s)
+    let max_first = last_first(total, page)
     if s.proc_scroll < 0.0 { s.proc_scroll = 0.0 }
     if s.proc_scroll > max_first.to_f32() { s.proc_scroll = max_first.to_f32() }
     let f0: u32 = s.proc_scroll.to_u32()
@@ -2627,7 +2493,7 @@ priv fn refresh_procs(mut s: App) needs { TmHost } {
     s.snap.proc_total_rows = total
     s.snap.proc_first = first
     s.snap.procs.clear()
-    let end_i: u32 = first + vis
+    let end_i: u32 = first + page + 1
     let last: u32 = if total < end_i { total } else { end_i }
     let a: u32 = first
     let pm: u32 = s.proc_col_mask
@@ -2680,15 +2546,21 @@ priv fn push_perf_vals(mut s: App, cat: u32, idx: u32) needs { TmHost } {
     }
 }
 
+fn perf_side_exists(snap: Snap, id: u32) -> bool {
+    if id < 2 { return true }
+    if id < 18 { return id - 2 < snap.disk_count }
+    if id < 34 { return id - 18 < snap.net_count }
+    id - 34 < snap.gpu_count
+}
+
 priv fn refresh_perf(mut s: App, force_static: bool) needs { TmHost } {
     let dc_i = c_i64(110u32, 0u32, 0u32)
     let nc_i = c_i64(111u32, 0u32, 0u32)
     let gc_i = c_i64(112u32, 0u32, 0u32)
-    let cl_i = c_i64(113u32, 0u32, 0u32)
+    s.snap.grid_offset = c_i64(320u32, 0u32, 0u32)
     s.snap.disk_count = if dc_i > 0 { dc_i.to_u32() } else { 0u32 }
     s.snap.net_count = if nc_i > 0 { nc_i.to_u32() } else { 0u32 }
     s.snap.gpu_count = if gc_i > 0 { gc_i.to_u32() } else { 0u32 }
-    s.snap.cpu_logical = if cl_i > 0 { cl_i.to_u32() } else { 1u32 }
     if force_static || s.snap.cpu_brand.len == 0u64 {
         s.snap.cpu_brand = c_str(9u32, 0u32, 0u32)
     }
@@ -2769,50 +2641,41 @@ priv fn refresh_perf(mut s: App, force_static: bool) needs { TmHost } {
         gi += 1u32
     }
     // Active sub-view
+    s.perf_side_scroll = hk_clamp(s.perf_side_scroll, 0.0, perf_side_max_scroll(s))
     s.snap.perf_vals.clear()
-    s.snap.perf_h1 = zero_hist()
-    s.snap.perf_h2 = zero_hist()
-    s.snap.perf_h3 = zero_hist()
-    s.snap.perf_h4 = zero_hist()
-    s.snap.perf_h5 = zero_hist()
-    s.snap.perf_h6 = zero_hist()
     s.snap.cpu_cores.clear()
     s.snap.net_is_wifi = false
     s.snap.net_signal_bars = 0i64
-    let sub: u32 = s.perf_sub
-    if sub == 0u32 {
+    // A launch argument or hot-unplug can refer to a side that no longer exists.
+    if !perf_side_exists(s.snap, s.perf_sub) { s.perf_sub = 0 }
+    let sub = s.perf_sub
+    if sub == 0 {
         push_perf_vals(mut s, 210u32, 0u32)
-        s.snap.perf_h1 = c_hist60(1u32, 0u32, 0u32)
-        s.snap.perf_h2 = c_hist60(2u32, 0u32, 0u32)
+        s.snap.perf_h1 = s.snap.perf_sides[0].hist
+        s.snap.perf_h2 = s.snap.perf_sides[0].hist2
         if s.show_logical_cpu {
-            let ci: u32 = 0u32
-            while ci < s.snap.cpu_logical {
-                let h = c_hist60(3u32, ci, 0u32)
-                let j: u64 = 0u64
-                while j < 60u64 {
-                    s.snap.cpu_cores.push(h[j])
-                    j += 1u64
-                }
-                ci += 1u32
+            for ci in 0u32..s.snap.cpu_logical {
+                s.snap.cpu_cores.push(c_hist60(3u32, ci, 0u32))
             }
         }
     } else if sub == 1u32 {
         push_perf_vals(mut s, 220u32, 0u32)
-        s.snap.perf_h1 = c_hist60(4u32, 0u32, 0u32)
+        s.snap.perf_h1 = s.snap.perf_sides[1].hist
         let comp: [f32; 4] = [0.25f32, 0.02f32, 0.30f32, 0.43f32]
         let _ = TmHost.get_f32s(5u32, 0u32, 0u32, mut comp)
         s.snap.mem_comp = comp
     } else if sub >= 2u32 && sub < 18u32 {
         let d: u32 = sub - 2u32
         push_perf_vals(mut s, 230u32, d)
-        s.snap.perf_h1 = c_hist60(6u32, d, 0u32)
+        s.snap.perf_h1 = s.snap.perf_sides[sub.to_u64()].hist
         s.snap.perf_h2 = c_hist60(7u32, d, 0u32)
         s.snap.perf_h3 = c_hist60(8u32, d, 0u32)
     } else if sub >= 18u32 && sub < 34u32 {
         let n: u32 = sub - 18u32
         push_perf_vals(mut s, 240u32, n)
-        s.snap.perf_h1 = c_hist60(9u32, n, 0u32)
-        s.snap.perf_h2 = c_hist60(10u32, n, 0u32)
+        let side = (2u32 + s.snap.disk_count + n).to_u64()
+        s.snap.perf_h1 = s.snap.perf_sides[side].hist
+        s.snap.perf_h2 = s.snap.perf_sides[side].hist2
         s.snap.net_is_wifi = c_i64(321u32, n, 0u32) != 0i64
         s.snap.net_signal_bars = c_i64(322u32, n, 0u32)
     } else if sub >= 34u32 {
@@ -2830,8 +2693,8 @@ priv fn refresh_perf(mut s: App, force_static: bool) needs { TmHost } {
 priv fn refresh_details(mut s: App) needs { TmHost } {
     let total_i = c_i64(105u32, 0u32, 0u32)
     let total: u32 = if total_i > 0 { total_i.to_u32() } else { 0u32 }
-    let vis: u32 = visible_rows_for(card_h(s) - CMDBAR_H - 21.3333 - 2.6667, 19.3333)
-    let max_first: u32 = if total > vis { total - vis + 1u32 } else { 0u32 }
+    let page = table_page_rows(s, 5)
+    let max_first = last_first(total, page)
     if s.detail_scroll < 0.0 { s.detail_scroll = 0.0 }
     if s.detail_scroll > max_first.to_f32() { s.detail_scroll = max_first.to_f32() }
     let f0: u32 = s.detail_scroll.to_u32()
@@ -2839,7 +2702,7 @@ priv fn refresh_details(mut s: App) needs { TmHost } {
     s.snap.detail_total = total
     s.snap.detail_first = first
     s.snap.details.clear()
-    let end_i: u32 = first + vis
+    let end_i: u32 = first + page + 1
     let last: u32 = if total < end_i { total } else { end_i }
     let a: u32 = first
     let dm: u32 = s.detail_col_mask
@@ -2883,8 +2746,8 @@ priv fn refresh_details(mut s: App) needs { TmHost } {
 priv fn refresh_services(mut s: App) needs { TmHost } {
     let total_i = c_i64(106u32, 0u32, 0u32)
     let total: u32 = if total_i > 0 { total_i.to_u32() } else { 0u32 }
-    let vis: u32 = visible_rows_for(card_h(s) - CMDBAR_H - 23.3333 - 2.6667, 21.3333)
-    let max_first: u32 = if total > vis { total - vis + 1u32 } else { 0u32 }
+    let page = table_page_rows(s, 6)
+    let max_first = last_first(total, page)
     if s.svc_scroll < 0.0 { s.svc_scroll = 0.0 }
     if s.svc_scroll > max_first.to_f32() { s.svc_scroll = max_first.to_f32() }
     let f0: u32 = s.svc_scroll.to_u32()
@@ -2892,7 +2755,7 @@ priv fn refresh_services(mut s: App) needs { TmHost } {
     s.snap.svc_total = total
     s.snap.svc_first = first
     s.snap.svcs.clear()
-    let end_i: u32 = first + vis
+    let end_i: u32 = first + page + 1
     let last: u32 = if total < end_i { total } else { end_i }
     let a: u32 = first
     while a < last {
@@ -2912,8 +2775,8 @@ priv fn refresh_services(mut s: App) needs { TmHost } {
 priv fn refresh_startup(mut s: App) needs { TmHost } {
     let total_i = c_i64(107u32, 0u32, 0u32)
     let total: u32 = if total_i > 0 { total_i.to_u32() } else { 0u32 }
-    let vis: u32 = visible_rows_for(card_h(s) - CMDBAR_H - 48.6667 - TBL_HDR_H - 2.6667, PROC_ROW_H)
-    let max_first: u32 = if total > vis { total - vis + 1u32 } else { 0u32 }
+    let page = table_page_rows(s, 3)
+    let max_first = last_first(total, page)
     if s.startup_scroll < 0.0 { s.startup_scroll = 0.0 }
     if s.startup_scroll > max_first.to_f32() { s.startup_scroll = max_first.to_f32() }
     let f0: u32 = s.startup_scroll.to_u32()
@@ -2921,7 +2784,7 @@ priv fn refresh_startup(mut s: App) needs { TmHost } {
     s.snap.startup_total = total
     s.snap.startup_first = first
     s.snap.startups.clear()
-    let end_i: u32 = first + vis
+    let end_i: u32 = first + page + 1
     let last: u32 = if total < end_i { total } else { end_i }
     let a: u32 = first
     let sm: u32 = s.startup_col_mask
@@ -2947,8 +2810,8 @@ priv fn refresh_startup(mut s: App) needs { TmHost } {
 priv fn refresh_users(mut s: App) needs { TmHost } {
     let total_i = c_i64(108u32, 0u32, 0u32)
     let total: u32 = if total_i > 0 { total_i.to_u32() } else { 0u32 }
-    let vis: u32 = visible_rows_for(card_h(s) - CMDBAR_H - 52.6667 - 2.6667, PROC_ROW_H)
-    let max_first: u32 = if total > vis { total - vis + 1u32 } else { 0u32 }
+    let page = table_page_rows(s, 4)
+    let max_first = last_first(total, page)
     if s.user_scroll < 0.0 { s.user_scroll = 0.0 }
     if s.user_scroll > max_first.to_f32() { s.user_scroll = max_first.to_f32() }
     let f0: u32 = s.user_scroll.to_u32()
@@ -2956,7 +2819,7 @@ priv fn refresh_users(mut s: App) needs { TmHost } {
     s.snap.user_total = total
     s.snap.user_first = first
     s.snap.users.clear()
-    let end_i: u32 = first + vis
+    let end_i: u32 = first + page + 1
     let last: u32 = if total < end_i { total } else { end_i }
     let a: u32 = first
     let um: u32 = s.user_col_mask
@@ -2986,8 +2849,8 @@ priv fn refresh_users(mut s: App) needs { TmHost } {
 priv fn refresh_history(mut s: App) needs { TmHost } {
     let total_i = c_i64(109u32, 0u32, 0u32)
     let total: u32 = if total_i > 0 { total_i.to_u32() } else { 0u32 }
-    let vis: u32 = visible_rows_for(card_h(s) - CMDBAR_H - 59.3333 - TBL_HDR_H - 2.6667, PROC_ROW_H)
-    let max_first: u32 = if total > vis { total - vis + 1u32 } else { 0u32 }
+    let page = table_page_rows(s, 2)
+    let max_first = last_first(total, page)
     if s.hist_scroll < 0.0 { s.hist_scroll = 0.0 }
     if s.hist_scroll > max_first.to_f32() { s.hist_scroll = max_first.to_f32() }
     let f0: u32 = s.hist_scroll.to_u32()
@@ -2995,7 +2858,7 @@ priv fn refresh_history(mut s: App) needs { TmHost } {
     s.snap.hist_total = total
     s.snap.hist_first = first
     s.snap.hists.clear()
-    let end_i: u32 = first + vis
+    let end_i: u32 = first + page + 1
     let last: u32 = if total < end_i { total } else { end_i }
     let a: u32 = first
     let hm: u32 = s.hist_col_mask
@@ -3172,7 +3035,7 @@ priv fn hover_key(s: App, mx: f32, my: f32) -> i64 {
             }
         }
         Tab.Details => {
-            let top: f32 = 124.6667
+            let top = table_body_top(5)
             if mx >= rw && mx < ww && my >= top {
                 let slot: i64 = ((my - top) / COMPACT_ROW_H).to_u32().to_i64()
                 if slot >= 0i64 && slot.to_u64() < s.snap.details.len() {
@@ -3181,7 +3044,7 @@ priv fn hover_key(s: App, mx: f32, my: f32) -> i64 {
             }
         }
         Tab.Services => {
-            let top: f32 = 126.6667
+            let top = table_body_top(6)
             if mx >= rw && mx < ww && my >= top {
                 let slot: i64 = ((my - top) / 21.333).to_u32().to_i64()
                 if slot >= 0i64 && slot.to_u64() < s.snap.svcs.len() {
@@ -3190,7 +3053,7 @@ priv fn hover_key(s: App, mx: f32, my: f32) -> i64 {
             }
         }
         Tab.Startup => {
-            let top: f32 = 189.3333
+            let top = table_body_top(3)
             if mx >= rw && mx < ww && my >= top {
                 let slot: i64 = ((my - top) / PROC_ROW_H).to_u32().to_i64()
                 if slot >= 0i64 && slot.to_u64() < s.snap.startups.len() {
@@ -3199,7 +3062,7 @@ priv fn hover_key(s: App, mx: f32, my: f32) -> i64 {
             }
         }
         Tab.Users => {
-            let top: f32 = 156.0
+            let top = table_body_top(4)
             if mx >= rw && mx < ww && my >= top {
                 let slot: i64 = ((my - top) / PROC_ROW_H).to_u32().to_i64()
                 if slot >= 0i64 && slot.to_u64() < s.snap.users.len() {
@@ -3208,7 +3071,7 @@ priv fn hover_key(s: App, mx: f32, my: f32) -> i64 {
             }
         }
         Tab.AppHistory => {
-            let top: f32 = 200.0
+            let top = table_body_top(2)
             if mx >= rw && mx < ww && my >= top {
                 let slot: i64 = ((my - top) / PROC_ROW_H).to_u32().to_i64()
                 if slot >= 0i64 && slot.to_u64() < s.snap.hists.len() {
@@ -3217,24 +3080,9 @@ priv fn hover_key(s: App, mx: f32, my: f32) -> i64 {
             }
         }
         Tab.Performance => {
-            let side_w: f32 = if card_w(s) < 700.0 { 180.0 } else { PERF_SIDE_W }
-            let hx0: f32 = rw + 4.0
-            let inner: f32 = side_w - 19.0
-            let hx1: f32 = if inner < 80.0 { hx0 + 80.0 } else { hx0 + inner }
-            let top: f32 = 111.3333
-            if mx >= hx0 && mx <= hx1 && my >= top {
-                let y: f32 = top
-                let i: u64 = 0u64
-                while i < s.snap.perf_sides.len() {
-                    let ih: f32 = if s.snap.perf_sides[i].line2.len > 0u64 { 70.0 } else { 60.67 }
-                    if my >= y && my < y + ih {
-                        key = 3000i64 + i.to_u32().to_i64()
-                        break
-                    }
-                    y += ih
-                    i += 1u64
-                }
-            }
+            let idx = perf_side_at(s, mx, my)
+            if idx >= 0 { return 3000 + idx }
+            if perf_memory_hover(s, mx, my) { return 3200 + (mx / 4.0).to_i64() }
         }
         Tab.Settings => {
             if mx >= rw && mx < ww && my >= TITLEBAR_H && my < wh {
@@ -3306,6 +3154,8 @@ priv fn sync_opts(mut s: App, mock_on: bool) needs { TmHost } {
     }
 }
 
+const TOAST_DURATION_NS: u64 = 4500000000
+
 priv fn drain_pending(mut s: App) -> bool needs { TmHost } {
     if s.pending.len() == 0u64 {
         return false
@@ -3316,7 +3166,7 @@ priv fn drain_pending(mut s: App) -> bool needs { TmHost } {
         if pa.act == 999u32 {
             let idx: i64 = c_i64(43u32, pa.a.to_u32(), 0u32)
             if idx >= 0i64 {
-                let vis: u32 = visible_rows_for(card_h(s) - CMDBAR_H - 21.3333 - 2.6667, 19.3333)
+                let vis = table_page_rows(s, 5)
                 let half: i64 = (vis / 2u32).to_i64()
                 let target: i64 = if idx > half { idx - half } else { 0i64 }
                 s.detail_scroll = target.to_f32()
@@ -3347,7 +3197,7 @@ priv fn drain_pending(mut s: App) -> bool needs { TmHost } {
             if rc == 0i64 {
                 s.toast_msg = "No services hosted by this process."
                 s.toast_is_err = false
-                s.toast_ticks = 45u32
+                s.toast_until_ns = std.perf.now_ns() + TOAST_DURATION_NS
                 s.snap.last_msg = s.toast_msg.clone()
             }
         }
@@ -3360,15 +3210,12 @@ priv fn drain_pending(mut s: App) -> bool needs { TmHost } {
     true
 }
 
-pub fn on_send_title(move ch: ui.FieldChange) -> Msg { Msg.UserSendMsgTitleChange { ev: ch } }
-pub fn on_send_body(move ch: ui.FieldChange) -> Msg { Msg.UserSendMsgBodyChange { ev: ch } }
-
 pub fn main() -> u8 {
     provide { ui.WindowHost, TmHost } { run() }
 }
 
 pub fn run() -> u8 needs { ui.WindowHost, TmHost } {
-    let sh = ui.Window.open(1200.0, 900.0, "Task Manager", ui_tokens.Theme.Dark, ui.SurfaceMode.Standard { unified_toolbar: true, min_w_pt: 700.0, min_h_pt: 500.0 })
+    let sh = ui.Window.open(1200.0, 900.0, "Task Manager", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard { unified_toolbar: true, min_w_pt: 700.0, min_h_pt: 500.0 })
     if !sh.is_open() { return 1u8 }
     let _ = sh.font(FACE_ICONS, "Segoe Fluent Icons", 0u8)
     if !sh.font(FACE_VAR_REG, "Segoe UI Variable Text", 0u8) {
@@ -3541,8 +3388,8 @@ pub fn run() -> u8 needs { ui.WindowHost, TmHost } {
     let ig0: i64 = c_i64(118u32, 0u32, 0u32)
     let last_icon_gen: i64 = if pending_icons { -1i64 } else { ig0 }
     let last_tab_v: u32 = tab_to_u32(app.tab)
-    let last_hover: i64 = 0i64
-    let tick: u64 = 0u64
+    app.want_refresh = false
+    let last_hover = hover_key(app, app.mouse_x, app.mouse_y)
     let prev_lbtn: bool = false
     let prev_resize_cursor: bool = false
     let suppress_hold_ticks: u64 = 0u64
@@ -3559,7 +3406,12 @@ pub fn run() -> u8 needs { ui.WindowHost, TmHost } {
 
     let open: bool = !w.quit
     while open {
-        let wait_ms: u64 = if app.col_drag_mode != 0i64 || app.sb_drag_tab >= 0i64 { 8u64 } else if w.wants_frame() || sh.has_pending_submit() || pending_icons || app.toast_ticks > 0u32 { 16u64 } else { 500u64 }
+        let wait_ms: u64 = if app.col_drag_mode != 0i64 { 8u64 } else if w.wants_frame() || sh.has_pending_submit() || pending_icons { 16u64 } else { 500u64 }
+        if app.toast_until_ns != 0 {
+            let now = std.perf.now_ns()
+            let left = if now >= app.toast_until_ns { 0u64 } else { (app.toast_until_ns - now + 999999) / 1000000 }
+            if left < wait_ms { wait_ms = left }
+        }
         open = {
             let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 32u64)
             sh.poll_inputs(wait_ms, mut into, mut w, mut app, text)
@@ -3584,6 +3436,8 @@ pub fn run() -> u8 needs { ui.WindowHost, TmHost } {
             if ww.to_f32() != app.win_w || wh.to_f32() != app.win_h {
                 app.win_w = ww.to_f32()
                 app.win_h = wh.to_f32()
+                app.settings_scroll = hk_clamp(app.settings_scroll, 0.0, settings_max_scroll(app))
+                app.perf_side_scroll = hk_clamp(app.perf_side_scroll, 0.0, perf_side_max_scroll(app))
                 app.opts_dirty = true
                 app.want_refresh = true
                 dirty = true
@@ -3595,21 +3449,15 @@ pub fn run() -> u8 needs { ui.WindowHost, TmHost } {
             dirty = true
         }
         if sync_dpi(mut app) { dirty = true }
-        tick += 1u64
-        if (tick % 10u64) == 0u64 {
-            let acc: u32 = c_i64(10u32, 0u32, 0u32).to_u32()
-            if acc != app.accent_rgb {
-                app.accent_rgb = acc
-                dirty = true
-            }
+        let acc = c_i64(10, 0, 0).to_u32()
+        if acc != app.accent_rgb {
+            app.accent_rgb = acc
+            dirty = true
         }
-        // Toast countdown (~100 ms per tick; 45 ticks ~ 4.5 s)
-        if app.toast_ticks > 0u32 && (tick % 6u64) == 0u64 {
-            app.toast_ticks -= 1u32
-            if app.toast_ticks == 0u32 {
-                app.toast_msg = ""
-                app.toast_is_err = false
-            }
+        if app.toast_until_ns != 0 && std.perf.now_ns() >= app.toast_until_ns {
+            app.toast_until_ns = 0
+            app.toast_msg = ""
+            app.toast_is_err = false
             dirty = true
         }
 
@@ -3637,14 +3485,11 @@ pub fn run() -> u8 needs { ui.WindowHost, TmHost } {
             }
         }
         // Column header drag / resize state machine.
-        if lbtn && !prev_lbtn {
-            if col_mouse_down(mut app) { dirty = true }
-        }
+        if lbtn && !prev_lbtn && col_mouse_down(mut app) { dirty = true }
         if lbtn && app.col_drag_mode != 0i64 {
             if col_drag_update(mut app) { dirty = true }
         }
         if !lbtn && prev_lbtn && app.col_drag_mode != 0i64 {
-            let was_sup: bool = app.suppress_sort
             if col_mouse_up(mut app) { dirty = true }
             if app.suppress_sort { suppress_hold_ticks = 6u64 }
         }
@@ -3658,10 +3503,8 @@ pub fn run() -> u8 needs { ui.WindowHost, TmHost } {
         if nk != last_hover {
             last_hover = nk
             dirty = true
-        } else if !(app.menu_kind is MenuKind.None) || !(app.modal is ModalKind.None) || app.sb_drag_tab >= 0i64 || lbtn || app.col_drag_mode != 0i64 {
-            if mouse_moved {
-                if !(app.modal is ModalKind.None) || app.col_drag_mode != 0i64 { dirty = true }
-            }
+        } else if mouse_moved && (!(app.modal is ModalKind.None) || app.col_drag_mode != 0i64) {
+            dirty = true
         }
 
         // Mouse wheel -> rows (~3 rows per notch)
@@ -3676,9 +3519,7 @@ pub fn run() -> u8 needs { ui.WindowHost, TmHost } {
                 app.mouse_x = mx
                 app.mouse_y = my
                 apply_scroll(mut app, rows)
-                app.mouse_x = mx
-                app.mouse_y = my
-                app.want_refresh = true
+                if !(app.tab is Tab.Settings) && !(app.tab is Tab.Performance) { app.want_refresh = true }
                 dirty = true
             }
         }
@@ -3718,19 +3559,6 @@ pub fn run() -> u8 needs { ui.WindowHost, TmHost } {
             dirty = true
         }
 
-        // Scrollbar thumb dragging
-        if app.sb_drag_tab >= 0i64 {
-            if c_i64(42u32, 0u32, 0u32) == 0i64 {
-                app.sb_drag_tab = -1i64
-            } else {
-                app.mouse_x = mx
-                app.mouse_y = my
-                let frac: f32 = scroll_frac_at_mouse(app, app.sb_drag_tab)
-                apply_scroll_frac(mut app, app.sb_drag_tab, frac)
-                app.want_refresh = true
-                dirty = true
-            }
-        }
 
         // External tab switch / --nav (single-instance / launch args)
         let eseq: i64 = c_i64(18u32, 0u32, 0u32)
@@ -3778,9 +3606,9 @@ pub fn run() -> u8 needs { ui.WindowHost, TmHost } {
             app.last_msg_seq = mseq
             let msg: str = c_str(7u32, 0u32, 0u32)
             app.snap.last_msg = msg.clone()
-            app.toast_msg = msg.clone()
+            app.toast_msg = move msg
             app.toast_is_err = c_i64(40u32, 0u32, 0u32) != 0i64
-            app.toast_ticks = 45u32
+            app.toast_until_ns = std.perf.now_ns() + TOAST_DURATION_NS
             dirty = true
         }
 
@@ -3875,6 +3703,7 @@ pub fn run() -> u8 needs { ui.WindowHost, TmHost } {
     }
 
     TmHost.shutdown()
+    w.close()
     sh.close()
     0u8
 }
