@@ -1,79 +1,78 @@
 param(
+  [string]$BloodSource = "$PSScriptRoot\build\upstream",
+  [switch]$PrepareOnly,
+  [switch]$Verify,
   [switch]$Dev,
   [switch]$PatchGui,
   [ValidateSet('off', 'thin', 'full')][string]$Lto = 'thin',
   [ValidateRange(0, 3)][int]$Opt = 2,
-  [string]$Headless = "",
-  [int]$Frames = 4
+  [string]$Headless = '',
+  [ValidateRange(1, 10000)][int]$Frames = 4
 )
 $ErrorActionPreference = 'Stop'
-$src = "C:\Users\Lukem\code\taskmgr-blood"
-$mesh = "C:\Users\Lukem\AppData\Local\Programs\mesh\mesh.exe"
-& $mesh cp "$src\workspace.blood" "blade:C:\blood-work\taskmgr-blood\workspace.blood"
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-& $mesh exec blade -c "New-Item -ItemType Directory -Force -Path C:\blood-work\taskmgr-blood\apps | Out-Null"
-& $mesh cp -r "$src\apps" "blade:C:\blood-work\taskmgr-blood\apps"
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-$buildArgs = if ($Dev) { "--dev" } else { "--release --opt=$Opt --lto=$Lto" }
-$hl = ""
-if ($Headless -ne "") {
-  $hl = @"
-& C:\blood-work\taskmgr-blood\taskmgr.exe --headless-render '$Headless' --frames $Frames 2>&1
-Write-Output "HEADLESS_EXIT=`$LASTEXITCODE"
-if (Test-Path '$Headless') { Get-Item '$Headless' | Select-Object Name, Length }
-"@
+$revision = 'f3fc22cb0beab5bef698feaf274a7d472deb61af' # anomalyco/blood v0.0.23
+$version = & blood --version
+if ($LASTEXITCODE -ne 0 -or $version -notmatch '^blood 0\.0\.23( |$)') {
+  throw "Expected Blood 0.0.23, got: $version"
 }
-$guiBlock = ""
-if ($PatchGui) {
-  $guiBlock = @'
-if (Test-Path C:\blood-work\taskmgr-blood\taskmgr.exe) {
-  Copy-Item -Force C:\blood-work\taskmgr-blood\taskmgr.exe C:\blood-work\taskmgr-blood\taskmgr-gui.exe
-  $g = [System.IO.File]::ReadAllBytes('C:\blood-work\taskmgr-blood\taskmgr-gui.exe')
-  $pe = [BitConverter]::ToInt32($g, 0x3C)
-  $sig = [BitConverter]::ToUInt32($g, $pe)
-  if ($sig -ne 0x00004550) { Write-Output ("PATCH_GUI_FAIL not a PE file at 0x{0:X}" -f $pe); exit 2 }
-  $magic = [BitConverter]::ToUInt16($g, $pe + 0x18)
-  if ($magic -ne 0x20B -and $magic -ne 0x10B) { Write-Output ("PATCH_GUI_FAIL unknown PE magic 0x{0:X}" -f $magic); exit 2 }
-  $subOff = $pe + 0x5C
-  $cur = [BitConverter]::ToUInt16($g, $subOff)
-  if ($cur -eq 3) {
-    $g[$subOff] = 2
-    $g[$subOff + 1] = 0
-    [System.IO.File]::WriteAllBytes('C:\blood-work\taskmgr-blood\taskmgr-gui.exe', $g)
-    Write-Output ("PATCH_GUI taskmgr-gui.exe Subsystem CUI(3)->GUI(2) at 0x{0:X}" -f $subOff)
-  } elseif ($cur -eq 2) {
-    Write-Output "PATCH_GUI taskmgr-gui.exe Subsystem already GUI(2)"
-  } else {
-    Write-Output ("PATCH_GUI_FAIL unexpected PE Subsystem {0}" -f $cur)
-    exit 2
+
+if ($PrepareOnly -and ($Verify -or $PatchGui -or $Headless)) {
+  throw '-PrepareOnly cannot be combined with -Verify, -PatchGui or -Headless.'
+}
+$oldCC = $env:BLOOD_CC
+Push-Location -LiteralPath $PSScriptRoot
+try {
+  # Export committed sources only. Never overlay an existing hand-managed pkg/.
+  $marker = 'pkg\.taskmgr-source'
+  if (!(Test-Path -LiteralPath 'pkg')) {
+    if (!(Test-Path -LiteralPath $BloodSource -PathType Container)) {
+      throw 'Pass -BloodSource pointing to a local anomalyco/blood v0.0.23 checkout (see README).'
+    }
+    $stage = Join-Path $PSScriptRoot ('build\stage-' + [guid]::NewGuid())
+    New-Item -ItemType Directory -Path $stage -Force | Out-Null
+    try {
+      $archive = Join-Path $stage 'source.tar'
+      & git -C $BloodSource archive --format=tar -o $archive $revision pkg/abi pkg/ui
+      if ($LASTEXITCODE -ne 0) { throw 'Could not export Blood v0.0.23 from the supplied checkout.' }
+      & tar.exe -xf $archive -C $stage
+      if ($LASTEXITCODE -ne 0) { throw 'Could not extract Blood sources.' }
+      Set-Content -LiteralPath (Join-Path $stage $marker) -Encoding Ascii -Value $revision
+      Move-Item -LiteralPath (Join-Path $stage 'pkg') -Destination 'pkg'
+    } finally {
+      Remove-Item -Recurse -Force -LiteralPath $stage
+    }
   }
-  $gfi = Get-Item C:\blood-work\taskmgr-blood\taskmgr-gui.exe
-  $gn = $gfi.Length
-  Write-Output ("SIZE taskmgr-gui.exe bytes={0} KiB={1:F2} MiB={2:F4}" -f $gn, ($gn / 1KB), ($gn / 1MB))
+  if (!(Test-Path -LiteralPath $marker) -or (Get-Content -LiteralPath $marker -Raw).Trim() -ne $revision) {
+    throw 'Existing pkg/ is not a managed Blood 0.0.23 export. Move it aside before preparing this workspace.'
+  }
+  Copy-Item -LiteralPath 'pkg_ui_sw\package.blood' -Destination 'pkg\ui\package.blood' -Force
+  Copy-Item -Path 'pkg_ui_sw\*.c','pkg_ui_sw\*.h' -Destination 'pkg\ui\win' -Force
+  if ($PrepareOnly) { return }
+
+  if (!$env:BLOOD_CC -and (Test-Path -LiteralPath "$env:ProgramFiles\LLVM\bin\clang.exe")) {
+    $env:BLOOD_CC = "$env:ProgramFiles\LLVM\bin\clang.exe"
+  }
+  if ($Verify) {
+    & blood --no-color check taskmgr.main
+    if ($LASTEXITCODE -ne 0) { throw 'Blood check failed' }
+    & blood --no-color lint apps/taskmgr
+    if ($LASTEXITCODE -ne 0) { throw 'Blood lint failed' }
+    & blood --no-color test apps/taskmgr/model_tests.blood
+    if ($LASTEXITCODE -ne 0) { throw 'Blood model tests failed' }
+    & .\tests\native.ps1
+  }
+  $flags = if ($Dev) { @('--dev') } else { @('--release', "--opt=$Opt", "--lto=$Lto") }
+  & blood --no-color build taskmgr.main @flags -o taskmgr.exe
+  if ($LASTEXITCODE -ne 0) { throw "Blood build failed ($LASTEXITCODE)" }
+  if ($PatchGui) {
+    Copy-Item -LiteralPath 'taskmgr.exe' -Destination 'taskmgr-gui.exe' -Force
+    & .\patch_subsystem.ps1 -ExePath (Join-Path $PSScriptRoot 'taskmgr-gui.exe')
+  }
+  if ($Headless) {
+    & .\taskmgr.exe --headless-render $Headless --frames $Frames
+    if ($LASTEXITCODE -ne 0) { throw "Headless render failed ($LASTEXITCODE)" }
+  }
+} finally {
+  $env:BLOOD_CC = $oldCC
+  Pop-Location
 }
-'@
-}
-$remote = @"
-`$ErrorActionPreference = 'Continue'
-Set-Location C:\blood-work\taskmgr-blood
-# Guard against mesh cp -r nesting apps/apps
-if (Test-Path C:\blood-work\taskmgr-blood\apps\apps) {
-  Copy-Item -Recurse -Force C:\blood-work\taskmgr-blood\apps\apps\* C:\blood-work\taskmgr-blood\apps\
-  Remove-Item -Recurse -Force C:\blood-work\taskmgr-blood\apps\apps
-}
-`$env:BLOOD_STD_STORE = 'C:\blood-work\v0012\bin\share\blood\std-store'
-`$sw = [System.Diagnostics.Stopwatch]::StartNew()
-& C:\blood-work\v0012\bin\bin\blood.exe --no-color build taskmgr.main $buildArgs -o C:\blood-work\taskmgr-blood\taskmgr.exe 2>&1
-`$ec = `$LASTEXITCODE
-`$sw.Stop()
-Write-Output "BUILD_EXIT=`$ec ms=`$([math]::Round(`$sw.Elapsed.TotalMilliseconds,0))"
-if (`$ec -ne 0) { exit `$ec }
-`$fi = Get-Item C:\blood-work\taskmgr-blood\taskmgr.exe
-`$n = `$fi.Length
-Write-Output ("SIZE taskmgr.exe bytes={0} KiB={1:F2} MiB={2:F4}" -f `$n, (`$n / 1KB), (`$n / 1MB))
-`$fi | Select-Object Name, Length
-$guiBlock
-$hl
-"@
-$remote | & $mesh exec --timeout 180 --no-stall blade -s
-exit $LASTEXITCODE
