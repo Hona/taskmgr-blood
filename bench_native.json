@@ -1,0 +1,37 @@
+{
+  "baseline_commit": "14da18940d4dcf6d0d6d3461f73540b33b8df2a4",
+  "current_sampler_sha256": "0dbebcc55dd60ef125533bbd737fc4c8f094c3743e2f95ecb02dec532499e27b",
+  "compiler": "clang version 23.1.7 (https://github.com/llvm/llvm-project 6532c21545b74e8dbc62183785d397da73e2442e)",
+  "cpu": "13th Gen Intel(R) Core(TM) i5-13420H",
+  "method": "Median of 30 batches of 16 calls per operation; six alternating runs per version, one logical processor, clang -O2, assertions enabled.",
+  "workload": {
+    "processes": 384,
+    "services": 384,
+    "history": 256,
+    "gpu_engine_samples": 1152
+  },
+  "baseline": {
+    "affinity_mask": 4,
+    "snapshot_bytes": 1466536,
+    "median_us": {
+      "processes": 427.94,
+      "details": 688.356,
+      "ordered_details": 9.259,
+      "services": 898.769,
+      "history": 427.356,
+      "gpu": 344.075
+    }
+  },
+  "current": {
+    "affinity_mask": 4,
+    "snapshot_bytes": 1167016,
+    "median_us": {
+      "processes": 151.497,
+      "details": 95.681,
+      "ordered_details": 7.35,
+      "services": 104.928,
+      "history": 60.587,
+      "gpu": 87.638
+    }
+  }
+}
